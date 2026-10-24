@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Mac: binario universal (Intel + Apple Silicon), macOS 11 o superior.
+# Tiene que ir antes de project() para que el compilador lo tenga en cuenta.
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
+
 project(BeatShuffler VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -8,9 +13,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Runtime estatico en Windows: el .vst3 no depende de las DLL de Visual C++.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# Mac: binario universal (Intel + Apple Silicon), macOS 11 o superior.
-set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
 add_subdirectory(external/JUCE)
 
