@@ -1,0 +1,9 @@
+build/
+out/
+dist/
+.vs/
+*.user
+.DS_Store
+
+# JUCE se descarga en la compilacion de GitHub (version fijada en .github/workflows/build.yml)
+external/JUCE/

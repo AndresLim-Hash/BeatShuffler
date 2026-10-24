@@ -1,0 +1,124 @@
+# Compila BeatShuffler en Mac (VST3 + AU, binario universal Intel + Apple Silicon)
+# y en Windows (VST3), pasa las pruebas del motor y deja los plugins listos para
+# descargar. Con una etiqueta v* (p. ej. v0.7.0) crea ademas una "release".
+name: Compilar
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  JUCE_VERSION: "8.0.16"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-14
+            targets: BeatShuffler_VST3 BeatShuffler_AU BeatShufflerTests
+          - name: Windows
+            os: windows-latest
+            targets: BeatShuffler_VST3 BeatShufflerTests
+
+    steps:
+      - name: Codigo
+        uses: actions/checkout@v4
+
+      # Los modelos (LarsNet y la biblioteca de referencias) van en Git LFS; se
+      # guardan en cache para no gastar la cuota de descarga en cada compilacion.
+      - name: Lista de archivos LFS
+        shell: bash
+        run: git lfs ls-files -l | cut -d' ' -f1 | sort > .lfs-assets-id
+
+      - name: Cache LFS
+        uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+
+      - name: Modelos (Git LFS)
+        run: git lfs pull
+
+      - name: JUCE ${{ env.JUCE_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_VERSION }}
+          path: external/JUCE
+
+      - name: Configurar (Mac)
+        if: runner.os == 'macOS'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configurar (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -A x64
+
+      - name: Compilar
+        run: cmake --build build --config Release --parallel 4 --target ${{ matrix.targets }}
+
+      - name: Pruebas del motor
+        shell: bash
+        run: ./build/BeatShufflerTests_artefacts/Release/BeatShufflerTests
+
+      - name: Firmar y validar el Audio Unit (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          VST3="build/BeatShuffler_artefacts/Release/VST3/BeatShuffler.vst3"
+          AU="build/BeatShuffler_artefacts/Release/AU/BeatShuffler.component"
+          # Firma ad-hoc: sin ella macOS (Apple Silicon) no carga el plugin.
+          codesign --force --deep --sign - "$VST3"
+          codesign --force --deep --sign - "$AU"
+          lipo -info "$VST3/Contents/MacOS/BeatShuffler"
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$AU" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -a | grep -i beatshuffler || true
+          auval -v aufx Bsh1 Btsf
+
+      - name: Empaquetar (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist
+          cp install-mac.sh dist/
+          ditto "build/BeatShuffler_artefacts/Release/VST3/BeatShuffler.vst3" "dist/BeatShuffler.vst3"
+          ditto "build/BeatShuffler_artefacts/Release/AU/BeatShuffler.component" "dist/BeatShuffler.component"
+          cd dist && ditto -c -k --sequesterRsrc . ../BeatShuffler-mac.zip
+
+      - name: Empaquetar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item -Recurse build/BeatShuffler_artefacts/Release/VST3/BeatShuffler.vst3 dist/
+          Copy-Item install.ps1 dist/
+          Compress-Archive -Path dist/* -DestinationPath BeatShuffler-windows.zip
+
+      - name: Subir el plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeatShuffler-${{ matrix.name }}
+          path: BeatShuffler-*.zip
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: BeatShuffler-*.zip

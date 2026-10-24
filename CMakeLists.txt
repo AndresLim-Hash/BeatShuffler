@@ -1,0 +1,229 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(BeatShuffler VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Runtime estatico en Windows: el .vst3 no depende de las DLL de Visual C++.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Mac: binario universal (Intel + Apple Silicon), macOS 11 o superior.
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
+
+add_subdirectory(external/JUCE)
+
+juce_add_plugin(BeatShuffler
+    COMPANY_NAME "BeatShuffler"
+    BUNDLE_ID "com.beatshuffler.beatshuffler"
+    PLUGIN_MANUFACTURER_CODE Btsf
+    PLUGIN_CODE Bsh1
+    FORMATS VST3 AU
+    PRODUCT_NAME "BeatShuffler"
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    VST3_CATEGORIES Fx
+    AU_MAIN_TYPE kAudioUnitType_Effect
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+
+# Motor (sin interfaz): tambien lo usan las pruebas.
+set(BEATSHUFFLER_ENGINE_SOURCES
+    Source/dsp/SyncRecorder.cpp
+    Source/dsp/OnsetDetector.cpp
+    Source/dsp/HitClassifier.cpp
+    Source/dsp/NeuralClassifier.cpp
+    Source/dsp/UserLearning.cpp
+    Source/dsp/ReferenceLibrary.cpp
+    Source/dsp/StemSeparator.cpp
+    Source/dsp/LayerSeparator.cpp
+    Source/dsp/DrumAnalyzer.cpp
+    Source/dsp/PatternPlayer.cpp
+    Source/model/SessionState.cpp
+    Source/model/Pattern.cpp
+    Source/gen/Styles.cpp
+    Source/gen/GrooveLibrary.cpp
+    Source/gen/PatternGenerator.cpp
+    Source/export/Exporter.cpp)
+
+set(BEATSHUFFLER_UI_SOURCES
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
+    Source/ui/BeatShufflerLookAndFeel.cpp
+    Source/ui/RecordButton.cpp
+    Source/ui/IconButton.cpp
+    Source/ui/PeakCache.cpp
+    Source/ui/WaveformView.cpp
+    Source/ui/PatternView.cpp
+    Source/ui/ClassLegend.cpp
+    Source/ui/DiceButton.cpp
+    Source/ui/CandidatesBar.cpp
+    Source/ui/DragChip.cpp
+    Source/ui/MainView.cpp
+    Source/ui/UserSettings.cpp
+    Source/ui/LevelMeter.cpp
+    Source/ui/QuickGuide.cpp
+    Source/ui/Logo.cpp)
+
+target_sources(BeatShuffler PRIVATE ${BEATSHUFFLER_UI_SOURCES} ${BEATSHUFFLER_ENGINE_SOURCES})
+target_include_directories(BeatShuffler PRIVATE Source)
+
+target_compile_definitions(BeatShuffler PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_USE_FLAC=1)
+
+target_link_libraries(BeatShuffler
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_audio_formats
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+# Recursos que van dentro del plugin (Contents/Resources): modelo de separacion HQ
+# (LarsNet, CC BY-NC 4.0) y biblioteca de referencias de la IA.
+set(BEATSHUFFLER_RESOURCES)
+foreach(res larsnet.bsnn LARSNET_LICENSE.txt references.bsref)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
+        list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
+    endif()
+endforeach()
+
+if(BEATSHUFFLER_RESOURCES)
+    foreach(fmt VST3 AU)
+        if(TARGET BeatShuffler_${fmt})
+            add_custom_command(TARGET BeatShuffler_${fmt} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../Resources"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BEATSHUFFLER_RESOURCES} "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../Resources/")
+            # Mac: el paquete ha cambiado, hay que volver a firmarlo (firma ad-hoc)
+            if(APPLE)
+                add_custom_command(TARGET BeatShuffler_${fmt} POST_BUILD
+                    COMMAND codesign --force --deep --sign - "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../..")
+            endif()
+        endif()
+    endforeach()
+endif()
+
+# --- Prueba del motor (sin DAW) ------------------------------------------------
+option(BEATSHUFFLER_BUILD_TESTS "Compilar la prueba del motor" ON)
+
+if(BEATSHUFFLER_BUILD_TESTS)
+    juce_add_console_app(BeatShufflerTests PRODUCT_NAME "BeatShufflerTests")
+    target_sources(BeatShufflerTests PRIVATE tests/EngineTest.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerTests PRIVATE Source)
+    target_compile_definitions(BeatShufflerTests PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerTests
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
+    # Banco de prueba del clasificador (variantes sinteticas aisladas y en loops).
+    juce_add_console_app(BeatShufflerBench PRODUCT_NAME "BeatShufflerBench")
+    target_sources(BeatShufflerBench PRIVATE tests/ClassifierBench.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerBench PRIVATE Source)
+    target_compile_definitions(BeatShufflerBench PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerBench
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Entrenador de la red del clasificador (genera Source/dsp/ClassifierModel.inc).
+    juce_add_console_app(BeatShufflerTrain PRODUCT_NAME "BeatShufflerTrain")
+    target_sources(BeatShufflerTrain PRIVATE tools/TrainClassifier.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerTrain PRIVATE Source)
+    target_compile_definitions(BeatShufflerTrain PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerTrain
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Validacion de extremo a extremo de la IA con maquinas no vistas al entrenar.
+    juce_add_console_app(BeatShufflerValidate PRODUCT_NAME "BeatShufflerValidate")
+    target_sources(BeatShufflerValidate PRIVATE tests/AiValidation.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerValidate PRIVATE Source)
+    target_compile_definitions(BeatShufflerValidate PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerValidate
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Comprueba la separacion HQ con mezclas de golpes reales.
+    juce_add_console_app(BeatShufflerSepCheck PRODUCT_NAME "BeatShufflerSepCheck")
+    target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp)
+    target_include_directories(BeatShufflerSepCheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerSepCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(BeatShufflerSepCheck
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Procesador + interfaz reales con una sesion simulada; guarda capturas PNG.
+    juce_add_console_app(BeatShufflerUICheck PRODUCT_NAME "BeatShufflerUICheck")
+    target_sources(BeatShufflerUICheck PRIVATE
+        tests/UICheck.cpp
+        ${BEATSHUFFLER_UI_SOURCES}
+        ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerUICheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerUICheck PRIVATE
+        JucePlugin_Name="BeatShuffler"
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerUICheck
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_audio_formats
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
+    # Host minimo: carga el .vst3 compilado como lo haria un DAW.
+    juce_add_console_app(BeatShufflerLoadCheck PRODUCT_NAME "BeatShufflerLoadCheck")
+    target_sources(BeatShufflerLoadCheck PRIVATE tests/PluginLoadCheck.cpp)
+    target_compile_definitions(BeatShufflerLoadCheck PRIVATE
+        JUCE_PLUGINHOST_VST3=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_link_libraries(BeatShufflerLoadCheck
+        PRIVATE
+            juce::juce_audio_processors
+            juce::juce_gui_basics
+        PUBLIC
+            juce::juce_recommended_config_flags)
+endif()

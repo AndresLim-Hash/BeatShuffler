@@ -1,0 +1,724 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "dsp/DrumAnalyzer.h"
+#include "dsp/HitClassifier.h"
+#include "dsp/UserLearning.h"
+
+namespace
+{
+    const juce::Identifier stateId       { "BeatShufflerState" };
+    const juce::Identifier barsId        { "bars" };
+    const juce::Identifier sensitivityId { "sensitivity" };
+    const juce::Identifier listenId      { "listen" };
+    const juce::Identifier gridId        { "grid" };
+    const juce::Identifier swingId       { "swing" };
+    const juce::Identifier viewId        { "view" };
+    const juce::Identifier styleId       { "style" };      // version antigua (numero)
+    const juce::Identifier styleKeyId    { "styleKey" };
+    const juce::Identifier modeId        { "mode" };
+    const juce::Identifier intensityId   { "intensity" };
+    const juce::Identifier fillLengthId  { "fillLength" };
+    const juce::Identifier evolveBarsId  { "evolveBars" };
+    const juce::Identifier lockedId      { "locked" };
+    const juce::Identifier mutedId       { "muted" };
+    const juce::Identifier soloId        { "solo" };
+    const juce::Identifier separationId  { "separation" };
+}
+
+/** Accion deshacible: guarda los golpes y el patron antes y despues. */
+class BeatShufflerProcessor::EditAction : public juce::UndoableAction
+{
+public:
+    EditAction (BeatShufflerProcessor& p, EditState b, EditState a)
+        : processor (p), before (std::move (b)), after (std::move (a)) {}
+
+    bool perform() override  { processor.restoreEditState (after);  return true; }
+    bool undo() override     { processor.restoreEditState (before); return true; }
+    int getSizeInUnits() override { return (int) (before.pattern.hits.size() + after.pattern.hits.size()) + 1; }
+
+private:
+    BeatShufflerProcessor& processor;
+    EditState before, after;
+};
+
+BeatShufflerProcessor::BeatShufflerProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+{
+    startTimerHz (30);
+}
+
+BeatShufflerProcessor::~BeatShufflerProcessor()
+{
+    stopTimer();
+    analysisPool.removeAllJobs (true, 10000);
+}
+
+//==============================================================================
+bool BeatShufflerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
+        return false;
+
+    return layouts.getMainInputChannelSet() == out;
+}
+
+void BeatShufflerProcessor::prepareToPlay (double sampleRate, int)
+{
+    player.prepare (sampleRate);
+}
+
+void BeatShufflerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numInputs = getTotalNumInputChannels();
+    const int numOutputs = getTotalNumOutputChannels();
+    const int numSamples = buffer.getNumSamples();
+
+    for (int ch = numInputs; ch < numOutputs; ++ch)
+        buffer.clear (ch, 0, numSamples);
+
+    juce::Optional<juce::AudioPlayHead::PositionInfo> position;
+
+    if (auto* hostPlayHead = getPlayHead())
+        position = hostPlayHead->getPosition();
+
+    if (position.hasValue())
+        if (const auto bpm = position->getBpm(); bpm.hasValue() && *bpm > 0.0)
+            lastBpm = *bpm;
+
+    auto storePeak = [] (std::atomic<float>& target, float value)
+    {
+        float old = target.load();
+        while (value > old && ! target.compare_exchange_weak (old, value)) {}
+    };
+
+    storePeak (inputPeak, buffer.getMagnitude (0, numSamples));
+
+    recorder.process (buffer, numSamples, position, getSampleRate());
+
+    const auto recState = recorder.getState();
+    const bool recordingActive = recState == bs::SyncRecorder::State::Armed
+                              || recState == bs::SyncRecorder::State::Recording;
+
+    // Mientras se graba se escucha la entrada; despues, el patron nuevo.
+    const bool playPattern = ! recordingActive
+                          && listenMode.load() == ListenMode::Pattern
+                          && player.hasPattern();
+
+    if (playPattern)
+        buffer.clear();
+
+    player.process (buffer, position, playPattern);
+    storePeak (outputPeak, buffer.getMagnitude (0, numSamples));
+}
+
+//==============================================================================
+void BeatShufflerProcessor::startRecording()
+{
+    const int channels = juce::jmax (1, getTotalNumInputChannels());
+    recorder.arm (bars, getSampleRate() > 0.0 ? getSampleRate() : 44100.0, channels, lastBpm.load());
+    ++sessionVersion;
+}
+
+void BeatShufflerProcessor::cancelRecording()
+{
+    recorder.cancel();
+    ++sessionVersion;
+}
+
+void BeatShufflerProcessor::setBars (int newBars)
+{
+    bars = juce::jlimit (1, 64, newBars);
+}
+
+void BeatShufflerProcessor::setSensitivity (float newSensitivity)
+{
+    newSensitivity = juce::jlimit (0.0f, 1.0f, newSensitivity);
+
+    if (std::abs (newSensitivity - sensitivity) < 1.0e-4f)
+        return;
+
+    sensitivity = newSensitivity;
+
+    if (session.recording.isValid())
+        startAnalysis();
+}
+
+bs::HitFeatures BeatShufflerProcessor::featuresOf (int sliceIndex) const
+{
+    const auto& rec = session.recording;
+    const auto& s = session.slices[(size_t) sliceIndex];
+    const auto* src = rec.audioFor (s);
+    if (src == nullptr)
+        return {};
+
+    // Mono del trozo con lo que suena antes (para restar la cola anterior como en el analisis)
+    juce::int64 previous = 0;
+    if (! s.isLayer())
+        for (const auto& o : session.slices)
+            if (! o.isLayer() && o.start < s.start)
+                previous = juce::jmax (previous, o.start);
+
+    const auto from = s.isLayer() ? s.audioStart() : previous;
+    const auto to = juce::jmin ((juce::int64) src->getNumSamples(), s.audioStart() + s.length);
+    std::vector<float> mono ((size_t) juce::jmax ((juce::int64) 0, to - from), 0.0f);
+    for (int ch = 0; ch < src->getNumChannels(); ++ch)
+        for (size_t i = 0; i < mono.size(); ++i)
+            mono[i] += src->getSample (ch, (int) (from + (juce::int64) i)) / (float) src->getNumChannels();
+
+    bs::HitClassifier classifier (rec.sampleRate);
+    const auto start = s.audioStart() - from;
+    return classifier.extract (mono, start, s.length, start);
+}
+
+void BeatShufflerProcessor::setSliceClass (int sliceIndex, bs::DrumClass cls)
+{
+    if (! juce::isPositiveAndBelow (sliceIndex, (int) session.slices.size()))
+        return;
+
+    bs::UserLearning::getDefault().add (featuresOf (sliceIndex), cls);
+
+    EditState after { session.slices, session.pattern };
+    auto& s = after.slices[(size_t) sliceIndex];
+    s.cls = cls;
+    s.midiNote = bs::getInfo (cls).defaultMidiNote;
+    s.userLabelled = true;
+    s.confidence = 1.0f;
+    performEdit (std::move (after), "Cambiar tipo");
+}
+
+int BeatShufflerProcessor::countSameSound (int sliceIndex) const
+{
+    if (! juce::isPositiveAndBelow (sliceIndex, (int) session.slices.size()))
+        return 0;
+    const int group = session.slices[(size_t) sliceIndex].group;
+    if (group < 0)
+        return 1;
+    return (int) std::count_if (session.slices.begin(), session.slices.end(), [group] (const bs::Slice& s) { return s.group == group; });
+}
+
+void BeatShufflerProcessor::setGroupClass (int sliceIndex, bs::DrumClass cls)
+{
+    if (! juce::isPositiveAndBelow (sliceIndex, (int) session.slices.size()))
+        return;
+
+    const int group = session.slices[(size_t) sliceIndex].group;
+    if (group < 0)
+    {
+        setSliceClass (sliceIndex, cls);
+        return;
+    }
+
+    // Se aprende de los golpes mas fuertes del grupo (los mas limpios).
+    std::vector<int> members;
+    for (int i = 0; i < (int) session.slices.size(); ++i)
+        if (session.slices[(size_t) i].group == group)
+            members.push_back (i);
+    std::sort (members.begin(), members.end(), [this] (int a, int b)
+               { return session.slices[(size_t) a].velocity > session.slices[(size_t) b].velocity; });
+    for (size_t k = 0; k < members.size() && k < 3; ++k)
+        bs::UserLearning::getDefault().add (featuresOf (members[k]), cls);
+
+    EditState after { session.slices, session.pattern };
+    for (int i : members)
+    {
+        auto& s = after.slices[(size_t) i];
+        s.cls = cls;
+        s.midiNote = bs::getInfo (cls).defaultMidiNote;
+        s.userLabelled = true;
+        s.confidence = 1.0f;
+    }
+    performEdit (std::move (after), "Cambiar tipo (iguales)");
+}
+
+void BeatShufflerProcessor::setSeparation (bs::SeparationMode m)
+{
+    if (m == separation)
+        return;
+    separation = m;
+    if (session.recording.isValid())
+        startAnalysis();
+}
+
+juce::String BeatShufflerProcessor::getAnalysisStatus() const
+{
+    const juce::ScopedLock lock (analysisLock);
+    return analysisStatus;
+}
+
+int BeatShufflerProcessor::getLearnedCount() const
+{
+    return bs::UserLearning::getDefault().size();
+}
+
+void BeatShufflerProcessor::forgetLearning()
+{
+    bs::UserLearning::getDefault().clear();
+}
+
+void BeatShufflerProcessor::applyPatternEdit (const bs::Pattern& newPattern, const juce::String& actionName)
+{
+    performEdit ({ session.slices, newPattern }, actionName);
+}
+
+void BeatShufflerProcessor::resetToOriginal()
+{
+    if (session.recording.isValid() && ! session.slices.empty())
+        performEdit ({ session.slices, bs::PatternOps::makeOriginal (session.recording, session.slices) }, "Original");
+}
+
+void BeatShufflerProcessor::undo()
+{
+    cancelCandidates();
+    undoManager.undo();
+}
+
+void BeatShufflerProcessor::redo()
+{
+    cancelCandidates();
+    undoManager.redo();
+}
+
+void BeatShufflerProcessor::performEdit (EditState after, const juce::String& actionName)
+{
+    // Editar mientras se escuchan propuestas: la que suena se da por buena.
+    if (! candidates.empty())
+        acceptCandidate();
+
+    undoManager.beginNewTransaction (actionName);
+    undoManager.perform (new EditAction (*this, { session.slices, session.pattern }, std::move (after)));
+}
+
+void BeatShufflerProcessor::restoreEditState (const EditState& state)
+{
+    session.slices = state.slices;
+    session.pattern = state.pattern;
+
+    // Evolucionando: los cambios del usuario pasan a ser la base de las variaciones.
+    if (evolving)
+        evolveBase = state.pattern;
+
+    ++sessionVersion;
+    rebuildPlayback();
+}
+
+//==============================================================================
+void BeatShufflerProcessor::setGeneratorSettings (const bs::GeneratorSettings& s)
+{
+    const bool wasEvolving = genSettings.evolve;
+    genSettings = s;
+    genSettings.intensity = juce::jlimit (0.0f, 1.0f, genSettings.intensity);
+    ++sessionVersion;
+
+    if (genSettings.evolve && ! wasEvolving)
+        startEvolving();
+    else if (! genSettings.evolve && wasEvolving)
+        stopEvolving();
+    else if (evolving)
+        queueNextEvolution();   // nuevos ajustes: la siguiente variacion ya los usa
+}
+
+void BeatShufflerProcessor::toggleLock (bs::DrumClass c)
+{
+    auto s = genSettings;
+    s.lockedClasses ^= 1u << (int) c;
+    setGeneratorSettings (s);
+}
+
+bs::Pattern BeatShufflerProcessor::generate (const bs::Pattern& base, juce::uint32 seed) const
+{
+    return bs::PatternGenerator::generate (session, base, genSettings, session.selectionStart, session.selectionEnd, seed);
+}
+
+void BeatShufflerProcessor::rollDice()
+{
+    if (! session.recording.isValid() || session.slices.empty())
+        return;
+
+    if (! candidates.empty())
+        cancelCandidates();
+
+    performEdit ({ session.slices, generate (session.pattern, (juce::uint32) seedSource.nextInt()) },
+                 "Dado: " + bs::getModeName (genSettings.mode));
+}
+
+void BeatShufflerProcessor::makeCandidates (int count)
+{
+    if (! session.recording.isValid() || session.slices.empty())
+        return;
+
+    if (! candidates.empty())
+        cancelCandidates();
+
+    candidateBase = session.pattern;
+
+    for (int i = 0; i < count; ++i)
+        candidates.push_back (generate (candidateBase, (juce::uint32) seedSource.nextInt()));
+
+    auditionCandidate (0);
+}
+
+void BeatShufflerProcessor::auditionCandidate (int index)
+{
+    if (! juce::isPositiveAndBelow (index, (int) candidates.size()))
+        return;
+
+    activeCandidate = index;
+    session.pattern = candidates[(size_t) index];
+    ++sessionVersion;
+    rebuildPlayback();
+}
+
+void BeatShufflerProcessor::acceptCandidate()
+{
+    if (candidates.empty())
+        return;
+
+    auto chosen = session.pattern;
+    session.pattern = candidateBase;
+    candidates.clear();
+    activeCandidate = -1;
+
+    performEdit ({ session.slices, chosen }, "Dado: propuesta");
+}
+
+void BeatShufflerProcessor::cancelCandidates()
+{
+    if (candidates.empty())
+        return;
+
+    session.pattern = candidateBase;
+    candidates.clear();
+    activeCandidate = -1;
+    ++sessionVersion;
+    rebuildPlayback();
+}
+
+//==============================================================================
+// Evolucionar: cada N compases suena una variacion nueva de evolveBase. Se
+// prepara con antelacion y el reproductor la cambia justo al empezar el compas.
+
+void BeatShufflerProcessor::startEvolving()
+{
+    if (! candidates.empty())
+        acceptCandidate();
+
+    evolving = true;
+    evolveBase = session.pattern;
+    evolveStart = session.pattern;
+    evolveHasQueued = false;
+    evolveGeneration = 0;
+    lastQueuedSwitches = player.getQueuedSwitchCount();
+    queueNextEvolution();
+}
+
+void BeatShufflerProcessor::stopEvolving()
+{
+    if (! evolving)
+        return;
+
+    evolving = false;
+    evolveHasQueued = false;
+    player.queueSnapshot (nullptr, 0.0);
+    genSettings.evolve = false;
+
+    // Te quedas con lo que suena, y se puede deshacer hasta antes de empezar.
+    auto current = session.pattern;
+    session.pattern = evolveStart;
+    performEdit ({ session.slices, current }, "Evolucionar");
+}
+
+void BeatShufflerProcessor::queueNextEvolution()
+{
+    evolveHasQueued = false;
+
+    const double host = player.getHostPpq();
+    const auto& rec = session.recording;
+
+    if (! evolving || host < 0.0 || ! rec.isValid() || session.slices.empty())
+        return;   // se reintenta desde el temporizador cuando el DAW este sonando
+
+    // Siguiente multiplo de N compases contado desde donde empezo la grabacion,
+    // con un poco de margen para que el audio lo reciba a tiempo.
+    const double period = juce::jmax (1, genSettings.evolveBars) * rec.quartersPerBar();
+    const double margin = 0.25;
+    const double k = std::ceil ((host + margin - rec.startPpq) / period);
+    evolveQueuedAt = rec.startPpq + k * period;
+
+    evolveQueued = generate (evolveBase, (juce::uint32) seedSource.nextInt());
+    player.queueSnapshot (bs::PatternOps::buildSnapshot (rec, session.slices, evolveQueued, groove, mix), evolveQueuedAt);
+    evolveHasQueued = true;
+}
+
+void BeatShufflerProcessor::updateEvolution()
+{
+    if (! evolving)
+        return;
+
+    const int switches = player.getQueuedSwitchCount();
+
+    if (switches != lastQueuedSwitches)
+    {
+        // El reproductor ya ha cambiado: la interfaz muestra lo que suena.
+        lastQueuedSwitches = switches;
+
+        if (evolveHasQueued)
+        {
+            session.pattern = evolveQueued;
+            ++evolveGeneration;
+            ++sessionVersion;
+        }
+
+        queueNextEvolution();
+        return;
+    }
+
+    const double host = player.getHostPpq();
+
+    if (host < 0.0)
+        return;
+
+    // Sin nada en cola (estaba parado) o el DAW salto lejos del cambio previsto.
+    const double period = juce::jmax (1, genSettings.evolveBars) * session.recording.quartersPerBar();
+
+    if (! evolveHasQueued || host < evolveQueuedAt - period - 0.5 || host > evolveQueuedAt + 0.5)
+        queueNextEvolution();
+}
+
+void BeatShufflerProcessor::setGroove (const bs::Groove& g)
+{
+    groove = g;
+    groove.swing = juce::jlimit (0.0f, 1.0f, groove.swing);
+    ++sessionVersion;
+    rebuildPlayback();
+}
+
+void BeatShufflerProcessor::toggleMute (bs::DrumClass c)
+{
+    mix.muted ^= 1u << (int) c;
+    ++sessionVersion;
+    rebuildPlayback();
+}
+
+void BeatShufflerProcessor::toggleSolo (bs::DrumClass c)
+{
+    mix.solo ^= 1u << (int) c;
+    ++sessionVersion;
+    rebuildPlayback();
+}
+
+void BeatShufflerProcessor::setSelection (double start, double end)
+{
+    const double length = session.recording.isValid() ? session.recording.lengthInQuarters() : 0.0;
+    session.selectionStart = juce::jlimit (0.0, length, juce::jmin (start, end));
+    session.selectionEnd   = juce::jlimit (0.0, length, juce::jmax (start, end));
+    ++sessionVersion;
+}
+
+void BeatShufflerProcessor::auditionSlice (int sliceIndex)
+{
+    if (juce::isPositiveAndBelow (sliceIndex, (int) session.slices.size()))
+    {
+        const auto& s = session.slices[(size_t) sliceIndex];
+        player.audition (s.audioStart(), s.length, s.isLayer() ? 1 : 0);
+    }
+}
+
+//==============================================================================
+void BeatShufflerProcessor::timerCallback()
+{
+    // Grabacion terminada: pasa a la sesion y se analiza.
+    if (recorder.getState() == bs::SyncRecorder::State::Finished)
+    {
+        bs::Recording rec;
+
+        if (recorder.takeResult (rec))
+        {
+            evolving = false;
+            genSettings.evolve = false;
+            candidates.clear();
+            activeCandidate = -1;
+            session.recording = std::move (rec);
+            session.slices.clear();
+            session.pattern = {};
+            session.selectionStart = session.selectionEnd = 0.0;
+            undoManager.clearUndoHistory();
+            ++sessionVersion;
+            rebuildPlayback();
+            startAnalysis();
+        }
+    }
+
+    // Analisis terminado.
+    {
+        const juce::ScopedLock lock (analysisLock);
+
+        if (analysisRunning && finishedJobId == analysisJobId)
+        {
+            // Un analisis nuevo cambia los recortes: el patron vuelve al original.
+            evolving = false;
+            genSettings.evolve = false;
+            candidates.clear();
+            activeCandidate = -1;
+            session.slices = std::move (analysisResult.slices);
+            session.recording.layers = analysisResult.layers;
+            session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
+            analysisNote = analysisResult.note;
+            separatedHits = analysisResult.separatedHits;
+            falseHitsRemoved = analysisResult.falseHitsRemoved;
+            analysisResult = {};
+            analysisRunning = false;
+            undoManager.clearUndoHistory();
+            ++sessionVersion;
+            rebuildPlayback();
+        }
+    }
+
+    updateEvolution();
+    player.collectGarbage();
+}
+
+void BeatShufflerProcessor::startAnalysis()
+{
+    int jobId;
+    {
+        const juce::ScopedLock lock (analysisLock);
+        jobId = ++analysisJobId;
+        analysisRunning = true;
+    }
+
+    ++sessionVersion;
+
+    analysisProgress = 0.0f;
+
+    // Un analisis anterior que siga en marcha (p. ej. separando en HQ) se cancela.
+    analysisPool.addJob ([this, rec = session.recording, sens = sensitivity, sep = separation, jobId]
+    {
+        bs::AnalysisOptions options;
+        options.sensitivity = sens;
+        options.separation = sep;
+        options.learning = &bs::UserLearning::getDefault();
+        options.progress = [this, jobId] (float p, const juce::String& what)
+        {
+            const juce::ScopedLock lock (analysisLock);
+            if (jobId != analysisJobId)
+                return false;
+            analysisProgress = p;
+            analysisStatus = what;
+            return true;
+        };
+
+        auto result = bs::DrumAnalyzer::analyze (rec, options);
+
+        const juce::ScopedLock lock (analysisLock);
+
+        if (jobId == analysisJobId && ! result.cancelled)   // descarta resultados de analisis viejos
+        {
+            analysisResult = std::move (result);
+            finishedJobId = jobId;
+        }
+    });
+}
+
+void BeatShufflerProcessor::rebuildPlayback()
+{
+    player.setSnapshot (bs::PatternOps::buildSnapshot (session.recording, session.slices, session.pattern, groove, mix));
+
+    // Un cambio inmediato anula el que estaba en cola: preparar el siguiente.
+    if (evolving)
+        queueNextEvolution();
+}
+
+//==============================================================================
+void BeatShufflerProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    juce::ValueTree tree (stateId);
+    tree.setProperty (barsId, bars, nullptr)
+        .setProperty (sensitivityId, sensitivity, nullptr)
+        .setProperty (listenId, (int) listenMode.load(), nullptr)
+        .setProperty (gridId, (int) groove.grid, nullptr)
+        .setProperty (swingId, groove.swing, nullptr)
+        .setProperty (viewId, (int) viewMode, nullptr)
+        .setProperty (styleKeyId, juce::String (bs::getStyle (genSettings.style).key), nullptr)
+        .setProperty (modeId, (int) genSettings.mode, nullptr)
+        .setProperty (intensityId, genSettings.intensity, nullptr)
+        .setProperty (fillLengthId, (int) genSettings.fillLength, nullptr)
+        .setProperty (evolveBarsId, genSettings.evolveBars, nullptr)
+        .setProperty (lockedId, (int) genSettings.lockedClasses, nullptr)
+        .setProperty (mutedId, (int) mix.muted, nullptr)
+        .setProperty (soloId, (int) mix.solo, nullptr)
+        .setProperty (separationId, (int) separation, nullptr);
+
+    tree.appendChild (bs::SessionIO::toValueTree (session), nullptr);
+
+    juce::MemoryOutputStream stream (destData, false);
+    tree.writeToStream (stream);
+}
+
+void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    const auto tree = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
+
+    if (! tree.hasType (stateId))
+        return;
+
+    bars = juce::jlimit (1, 64, (int) tree.getProperty (barsId, 4));
+    sensitivity = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty (sensitivityId, 0.5f));
+    listenMode = (ListenMode) juce::jlimit (0, 1, (int) tree.getProperty (listenId, 0));
+    groove.grid = (bs::GridDivision) juce::jlimit (0, (int) bs::GridDivision::Count - 1,
+                                                   (int) tree.getProperty (gridId, (int) bs::GridDivision::Sixteenth));
+    groove.swing = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty (swingId, 0.0f));
+    viewMode = (ViewMode) juce::jlimit (0, 1, (int) tree.getProperty (viewId, 0));
+
+    // Evolucionar no se reanuda solo al abrir el proyecto.
+    stopEvolving();
+    candidates.clear();
+    activeCandidate = -1;
+    // El genero se guarda por nombre; los proyectos anteriores guardaban un numero.
+    genSettings.style = tree.hasProperty (styleKeyId) ? bs::findStyle (tree.getProperty (styleKeyId).toString())
+                                                      : bs::styleFromLegacyIndex ((int) tree.getProperty (styleId, 0));
+    genSettings.mode = (bs::GenMode) juce::jlimit (0, (int) bs::GenMode::Count - 1, (int) tree.getProperty (modeId, 0));
+    genSettings.intensity = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty (intensityId, 0.5f));
+    genSettings.fillLength = (bs::FillLength) juce::jlimit (0, (int) bs::FillLength::Count - 1, (int) tree.getProperty (fillLengthId, 1));
+    genSettings.evolveBars = juce::jlimit (1, 64, (int) tree.getProperty (evolveBarsId, 4));
+    genSettings.lockedClasses = (juce::uint32) (int) tree.getProperty (lockedId, 0);
+    mix.muted = (juce::uint32) (int) tree.getProperty (mutedId, 0);
+    mix.solo = (juce::uint32) (int) tree.getProperty (soloId, 0);
+    separation = (bs::SeparationMode) juce::jlimit (0, (int) bs::SeparationMode::Count - 1,
+                                                    (int) tree.getProperty (separationId, (int) bs::SeparationMode::Fast));
+    genSettings.evolve = false;
+
+    bs::Session loaded;
+
+    if (bs::SessionIO::fromValueTree (tree.getChildWithName ("Session"), loaded))
+    {
+        session = std::move (loaded);
+
+        // Proyectos guardados antes de existir el editor: patron original.
+        if (session.pattern.hits.empty() && ! session.slices.empty())
+            session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
+
+        undoManager.clearUndoHistory();
+        ++sessionVersion;
+        rebuildPlayback();
+
+        if (session.slices.empty())
+            startAnalysis();
+    }
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* BeatShufflerProcessor::createEditor()
+{
+    return new BeatShufflerEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new BeatShufflerProcessor();
+}

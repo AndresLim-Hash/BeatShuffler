@@ -1,0 +1,207 @@
+# BeatShuffler
+
+Plugin VST3 (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta golpe a golpe, identifica cada sonido y lo reorganiza en patrones nuevos.
+
+## Estado: fase 7 (IA ampliada y compilación de Mac)
+
+| Hecho | Pendiente |
+|---|---|
+| Grabación sincronizada de 2, 4, 8 o 16 compases, empezando en el compás | Subir el proyecto a GitHub para que compile el Mac (ver *Mac*) |
+| **IA local** (sin conexión): 23 familias, 21 variantes, acústico/electrónico y descarte de golpes falsos, entrenada con ~63.000 samples | |
+| **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (red LarsNet en C++) | |
+| **Aprende de tus correcciones** y puede corregir todos los golpes iguales de una vez | |
+| Reproducción sincronizada, con corte por instrumento y fundidos anti-clic | |
+| Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
+| **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
+| **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
+| 4 temas, ventana escalable, golpes que se iluminan al sonar, transiciones, medidor IN/OUT, guía rápida | |
+| Todo se guarda con el proyecto (audio y capas en FLAC) | |
+
+## Reconocimiento con IA (local, sin internet)
+
+Cada golpe pasa por una red neuronal (110 rasgos → 192 → 96 → 46 salidas) compilada dentro del plugin. Ve el espectro, **cómo evoluciona en los primeros 150 ms** (así distingue una caja con bordón de un kick) y **cuánta energía nueva aparece en el inicio** (así reconoce los golpes falsos del detector). Después se decide por grupos de golpes iguales y su posición rítmica.
+
+**Qué reconoce:** 23 familias (kick, caja, palmas, aro, tom, hat cerrado y abierto, ride, crash, cencerro, conga, bongo, shaker, pandereta, claves/bloque, timbal, agogó, triángulo, chasquido, güiro, tambores del mundo, efectos percusivos y otras percusiones), 21 variantes (808/sub, escobillas, piccolo, hat de pedal, campana del ride, china, splash, gong, cabasa, silbato, cuica, vibraslap, campanas, tabla, djembe, surdo, taiko, zap/láser, ruido, click, scratch), si el sonido es **acústico o electrónico**, y si un trozo **no es un golpe**. Pasa el ratón por un golpe para verlo, junto al sample de la colección que más se le parece.
+
+**Con qué se entrenó** (detalle completo en [docs/DATASHEET.md](docs/DATASHEET.md); muestra a muestra en [docs/catalogo.csv](docs/catalogo.csv)):
+- 48.868 samples de 470 cajas de ritmos y sintetizadores, catalogados con `tools/catalog_samples.py`. Etiquetas por nombre, carpeta y `names.txt`; los bucles, frases, notas y voces se descartan. 2.193 samples sin nombre útil los etiquetó la propia red (confianza ≥ 95 %) y se usaron porque mejoraron la validación.
+- 14.700 golpes de batería acústica real (*29kSamplesDrumsDataset*, Zenodo, CC BY 4.0) y golpes sintéticos.
+- 123.560 golpes falsos del detector, para aprender a descartarlos.
+- Todo, suelto y dentro de loops que pasan por el mismo detector que el plugin. La prueba se hace con **máquinas que la red nunca vio**.
+
+**Biblioteca de referencias:** la «huella» de 33.436 samples etiquetados va dentro del plugin (`Contents/Resources/references.bsref`, 3,6 MB). Los 5 samples más parecidos votan con un 20 % de peso (medido: mejora la validación).
+
+**Resultados de extremo a extremo** (`BeatShufflerValidate`: 200 loops con máquinas no vistas, analizador completo del plugin):
+
+| | Versión con reglas | Ahora |
+|---|---|---|
+| Familia correcta | 65,1 % | **88,7 %** |
+| Papel rítmico correcto | 71,8 % | **91,2 %** |
+| Golpes reales encontrados | 89,8 % | 89,5 % |
+| Trozos falsos | 16,5 % | **9,8 %** |
+| Batería acústica real, golpes sueltos / en loops | 44 % / 46 % | **98 % / 92 %** |
+| Variante correcta / origen acústico-electrónico | – | **93 % / 95 %** |
+
+Para reentrenar: `python -I tools/catalog_samples.py <colección> catalog.csv` y `BeatShufflerTrain --zenodo <carpeta> --catalog catalog.csv --out Source/dsp/ClassifierModel.inc --refs models/references.bsref --docs docs --root <colección>`.
+### Aprende de tus correcciones
+
+Clic derecho en un golpe → elige el tipo. Con **Todos los iguales (N golpes)** cambias de una vez todos los golpes del mismo sonido. Cada corrección se guarda en `%APPDATA%\BeatShuffler\learned.bin` (nada sale del ordenador): la próxima vez que grabes ese mismo sonido saldrá ya bien. Engranaje → *Olvidar lo aprendido* para empezar de cero.
+
+## Separar capas (golpes que suenan a la vez)
+
+| Modo | Qué hace |
+|---|---|
+| **NO** | Cada golpe tal cual |
+| **FAST** | Aprende el sonido de cada instrumento de sus golpes limpios en tu propia grabación y separa los golpes con capas (NMF con plantillas + máscaras de Wiener). Rápido |
+| **HQ** | Además separa toda la grabación con **LarsNet** (kick, caja, toms, hi-hat, platos), una red de separación implementada en C++ dentro del plugin. Kick y toms salen muy limpios y la pista del kick ayuda a no confundir cajas con kicks. Tarda unos segundos (unos 4 s por cada 12 s de audio) |
+
+Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) y las capas suman exactamente el golpe original. Caja y hat cerrado se separan siempre con el método FAST (LarsNet los mezcla).
+
+LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen licencia **CC BY-NC 4.0: solo uso no comercial**. Van dentro del plugin (`BeatShuffler.vst3/Contents/Resources/larsnet.bsnn`, convertidos con `tools/convert_larsnet.py`).
+
+## Interfaz
+
+| Qué | Cómo |
+|---|---|
+| Tema (Neón, Grafito, Ocaso, Claro) y tamaño (75-150 %) | Engranaje arriba a la derecha. También se puede estirar la ventana: todo crece en proporción |
+| Guía rápida | Botón **?** (sale sola la primera vez) |
+| Qué hace cada control | Pasa el ratón por encima: lo explica la barra de abajo y un tooltip |
+| Zoom en el patrón | **Ctrl + rueda**; rueda para desplazarse; **Ctrl+0** para verlo entero |
+| Mute / solo / candado de un carril | Botones **M**, **S** y candado en la etiqueta de la fila (vista Carriles). Clic en el nombre: selecciona la fila |
+| Medidor | IN = lo que entra de la pista, OUT = lo que sale. Clic para borrar el aviso de saturación |
+
+## Cómo genera el dado
+
+**Sin género** (por defecto) varía lo grabado sin imponer ningún estilo: toma partes de otros compases grabados, cambia hats, mueve algún kick, añade notas fantasma, rota la percusión y remata las frases. El backbeat y el kick del 1 se respetan.
+
+Con un **género**, sus patrones mandan (`Source/gen/GrooveLibrary.cpp`, escritos como semicorcheas por instrumento, de 1, 2 o 4 compases):
+- Cada línea es **fija** (suena exactamente igual en cada compás: el kick a negras del house, el dembow, la clave), **núcleo** (siempre está; admite notas fantasma) o **libre** (adornos que pueden cambiar por los de otro groove del mismo género).
+- **Frase**: en bloques de 4 compases, el último (y con intensidad alta, el segundo) puede llevar una variante compatible del mismo género; nunca se mezclan clave 2-3 y 3-2 ni grooves de distinto backbeat.
+- **Fill**: los fills son del género y lo que el género no deja de tocar sigue sonando debajo (el kick del house y del reggaeton, la clave y la güira de la salsa, el llamador de la cumbia...). Tras el fill puede entrar un crash si el género lo usa.
+- **Intensidad**: cuánta variación hay *dentro* del género. 0 % = su groove clásico más parecido a lo grabado, tal cual.
+- **Caos** no sigue reglas.
+
+La prueba automática comprueba **14.112 compases y 2.672 fills** de los 49 géneros: las líneas fijas exactas, el núcleo presente y la base sonando durante los fills.
+
+### Géneros
+
+| | Con patrones de fuente sólida | Aproximados (fuentes parciales) |
+|---|---|---|
+| Electrónica | House, Deep House, Techno, Trance, Hardstyle, Disco / Nu-Disco, Electro, Miami Bass, UK Garage / 2-Step, Dubstep, Drum & Bass, Jungle (Amen completo), Breakbeat / Big Beat, Footwork / Juke, Jersey Club, Synthwave / 80s, Amapiano | Afro House, Gqom |
+| Hip hop y urbano | Hip Hop / Boom Bap, Trap, UK Drill, Reggaeton, Dembow dominicano, Funk brasileño, Reggae / Dub | Phonk, Dancehall, Afrobeats, Soca |
+| Latino | Salsa / Son (clave 2-3 y 3-2, cáscara, tumbao, martillo), Cha-cha-chá, Bolero, Merengue, Cumbia, Bossa Nova | Bachata, Samba, Neo Mambo |
+| Rock, pop, funk y otros | Pop, Rock, Indie, Punk, Metal, Funk / Soul, Afrobeat (Tony Allen), Jazz (swing), Blues shuffle, Afro tradicional (Gahu, Shiko, Bouton, Soukous) | |
+
+Fuentes principales: *Pocket Operations* (más de 200 patrones clásicos), Wikipedia (merengue, funk carioca, bolero, dembow, UK drill), Roland (amapiano), DancehallMag, la transcripción del primer patrón de Tony Allen (Joe Ospalla) y métodos de percusión afrocubana. No encontré información suficiente para **Kizomba**, así que no está.
+
+Salsa, son y bossa nova se escriben como en *Pocket Operations*: un compás de 16 = dos compases de corcheas (la clave entera cabe en un compás).
+
+Siempre usa tus sonidos grabados; si un género pide un instrumento que no grabaste, usa el más parecido (por ejemplo, congas → toms), pero nunca encima del sonido de una línea fija.
+
+## Arrastrar al DAW
+
+Abajo, en **ARRASTRA AL DAW**, arrastra una ficha directamente a Ableton:
+
+| Ficha | Qué crea |
+|---|---|
+| **AUDIO** | El patrón en WAV 24 bits, duración exacta del loop. Las colas que pasan del final suenan al principio, así enlaza sin cortes al repetirse |
+| **MIDI** | El patrón editado: una nota por golpe con el mapeo de Drum Rack / General MIDI (C1 kick, D1 caja, F#1 hat cerrado...), canal 10, con el tempo del proyecto |
+| **MIDI ORIGINAL** | Los golpes tal y como se grabaron |
+| **STEMS** | Un WAV por sonido (kick, caja, hats...), del mismo largo. Sumados dan exactamente la mezcla. En Ableton, mantén **Ctrl** al soltar para que vayan a pistas separadas |
+
+Los archivos se guardan en `Documentos\BeatShuffler\Exports` (botón **CARPETA**). Con *Archivo → Recopilar todo y guardar*, Ableton los copia dentro del proyecto. **EXPORTAR TODO...** guarda los cuatro en la carpeta que elijas.
+
+## Precisión del reconocimiento
+
+Con datos reales, ver la tabla de *Reconocimiento con IA* más arriba. `BeatShufflerBench` mide además el análisis completo con 48 loops sintéticos de pop/rock, house, latino y hip hop: con la red, el acierto dentro de loops sube del 87,8 % al **93,8 %**, la detección del 96,6 % al **97,8 %**, los golpes falsos bajan de 23 a **12** y kick, caja, palmas y hat cerrado llegan al **100 %**. Tabla de la versión anterior (solo reglas), como referencia:
+
+| | Aislados | Dentro de loops |
+|---|---|---|
+| Kick / Caja / Palmas | 98 / 95 / 100 % | 98 / 96 / 100 % |
+| Hat cerrado / abierto | 100 / 100 % | 97 / 100 % (de los detectados) |
+| Tom / Conga / Bongo | 95 / 98 / 100 % | 96 / 98 / 96 % |
+| Ride / Crash / Cowbell / Rimshot | 100 / 100 / 90 / 88 % | 100 / 100 / 91 / 75 % |
+| Total | 96,7 % | 87,8 % (95,9 % por papel rítmico) |
+
+El shaker dentro de un loop suele salir como hat cerrado (mismo papel rítmico para el dado). Con el clic derecho se corrige cualquier golpe.
+
+## El dado
+
+| Control | Qué hace |
+|---|---|
+| Clic en el dado | Patrón nuevo al momento (Ctrl+Z para volver) |
+| Mayús + clic, o mantener pulsado | 4 propuestas: escucha A, B, C, D; **OK** para quedarte con una, **X** para descartar |
+| **VARIACIÓN** | Cambia el patrón siguiendo el estilo, manteniendo sus apoyos (kick, backbeat) |
+| **FILL** | Remate al final de la zona (o del loop): 1 tiempo, 2 tiempos o 1 compás |
+| **CAOS** | Reorganiza sin reglas, con fusas y tresillos a intensidad alta |
+| **GÉNERO** | *Sin género* (varía lo grabado) o uno de los 49 géneros, agrupados por familias |
+| **INTENSIDAD** | Sin género: 0 % casi igual, 100 % muy loco. Con género: cuánta variación dentro del género |
+| Candado | Clic en la etiqueta de la fila (Carriles) o en la leyenda de abajo: el dado no toca ese sonido |
+| **EVOLUCIONAR** | Mientras suena, cambia el patrón cada N compases, justo al empezar el compás. Al pararlo te quedas con lo que suena (Ctrl+Z vuelve a antes) |
+
+El dado solo actúa dentro de la **zona de trabajo** si hay una marcada. Puede mover, añadir (redobles, notas fantasma, rolls de hats, flams) y quitar golpes, pero siempre usando los sonidos que grabaste.
+
+## Edición
+
+| Acción | Cómo |
+|---|---|
+| Escuchar un golpe | Clic |
+| Mover | Arrastrar (se ajusta a la rejilla). Encima de otro golpe: se **intercambian** |
+| Cambiar el sonido | En **Carriles**, arrastrar el golpe a otra fila |
+| Duplicar | **Alt** + arrastrar |
+| Volumen | **Mayús** + arrastrar arriba/abajo (10 px = 1 dB) |
+| Seleccionar varios | Recuadro en un hueco, o **Ctrl** + clic |
+| Borrar | Doble clic, **Supr** o la papelera |
+| Cambiar el tipo | Clic derecho |
+| Zona de trabajo | Arrastrar en la regla (o **Mayús** + arrastrar en un hueco). Doble clic en la regla: todo. **Esc**: quitar |
+| Deshacer / rehacer | **Ctrl+Z** / **Ctrl+Y** o los botones |
+
+Cambiar la **Sensibilidad** vuelve a analizar y devuelve el patrón al original.
+
+## Instalar en Windows
+
+1. Compila (o usa el que ya está compilado): `.\build.ps1`
+2. Abre PowerShell **como administrador** en esta carpeta y ejecuta `.\install.ps1`
+3. En Ableton: *Preferencias → Plug-ins*, activa **Use VST3 Plug-in System Folders** y pulsa **Rescan**.
+
+## Mac (VST3 y Audio Unit)
+
+El Mac se compila en GitHub con `.github/workflows/build.yml`: binario universal (Intel y Apple Silicon, macOS 11 o superior), VST3 y AU firmados ad-hoc y validados con `auval`, y las pruebas del motor pasadas en el propio Mac. En cada subida a `main` deja los plugins para descargar en la pestaña *Actions*; con una etiqueta `v0.7.0` (por ejemplo) crea una *Release* con los zips de Mac y Windows.
+
+Para ponerlo en marcha (una vez):
+1. Instala [Git](https://git-scm.com/download/win) (incluye Git LFS) o GitHub Desktop.
+2. Crea un repositorio **privado** en GitHub (el modelo HQ de LarsNet tiene licencia no comercial) y sube esta carpeta. Los modelos van en Git LFS (`.gitattributes`); JUCE no se sube: GitHub lo descarga en la versión fijada.
+3. En la pestaña *Actions* aparece la compilación; al terminar, descarga `BeatShuffler-macOS`.
+
+Instalar en el Mac: descomprime el zip y, en Terminal dentro de esa carpeta, `bash install-mac.sh` (copia el VST3 y el AU a tu usuario y quita la marca de "descargado de internet").
+
+## Uso en Ableton
+
+1. Pon **BeatShuffler** como efecto en la pista de batería (o en el grupo de batería).
+2. Elige cuántos compases grabar y pulsa el botón rojo: queda **armado**.
+3. Dale a Play. La grabación empieza en el siguiente compás y termina sola.
+4. El plugin recorta y clasifica los golpes. Con **NUEVO** oirás el patrón del plugin en sincronía. Con **ENTRADA**, la pista original.
+5. **Clic** en un golpe para escucharlo; **clic derecho** para cambiar su tipo.
+6. **Sensibilidad**: súbela si faltan golpes suaves, bájala si corta de más.
+
+**Resampling:** si usas una pista con entrada *Resampling*, pon su salida en *Sends Only* (o silencia lo demás) para que el patrón del plugin no vuelva a entrar en la grabación.
+
+## Estructura
+
+```
+Source/
+  PluginProcessor.*      une grabación, análisis y reproducción
+  PluginEditor.*         ventana del plugin
+  dsp/SyncRecorder       graba N compases exactos (sin reservar memoria en el hilo de audio)
+  dsp/OnsetDetector      detecta el inicio de cada golpe (flujo espectral + afinado temporal)
+  dsp/HitClassifier      rasgos acústicos + reglas -> tipo de sonido
+  dsp/PatternPlayer      reproduce el patrón al tempo del DAW
+  model/SessionState     datos de la sesión y guardado en el proyecto
+  ui/                    look & feel, botón de grabar, forma de onda, leyenda
+tests/
+  EngineTest.cpp         prueba del motor con un loop sintético (grabar, detectar, clasificar, reproducir, guardar)
+  UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz
+  PluginLoadCheck.cpp    carga el .vst3 compilado como lo haría un DAW
+```
+
+Herramientas: JUCE 8.0.16 (en `external/JUCE`), CMake, Visual Studio Build Tools 2026.

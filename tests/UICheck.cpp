@@ -1,0 +1,819 @@
+// Simula una sesion completa con el procesador real (grabar 2 compases, analizar,
+// reproducir) y guarda capturas de la interfaz en PNG, sin necesidad de DAW.
+
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include <set>
+#include <tuple>
+#include "dsp/HitClassifier.h"
+#include "ui/UserSettings.h"
+#include "export/Exporter.h"
+#include <iostream>
+#include <random>
+
+namespace
+{
+    constexpr double sr = 48000.0;
+    constexpr double bpm = 124.0;
+    constexpr double spq = sr * 60.0 / bpm;
+    constexpr int blockSize = 512;
+
+    struct FakePlayHead : juce::AudioPlayHead
+    {
+        juce::int64 samplePos = 0;
+        bool playing = true;
+
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setIsPlaying (playing);
+            info.setBpm (bpm);
+            info.setTimeSignature (TimeSignature { 4, 4 });
+            const double ppq = (double) samplePos / spq;
+            info.setPpqPosition (ppq);
+            info.setPpqPositionOfLastBarStart (std::floor (ppq / 4.0) * 4.0);
+            info.setTimeInSamples (samplePos);
+            return info;
+        }
+    };
+
+    /** Loop de bateria variado: kick, snare, clap, hats, toms, cowbell. */
+    std::vector<float> makeSong (int bars)
+    {
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+        std::vector<float> song ((size_t) (bars * 4 * spq + sr), 0.0f);
+
+        auto add = [&] (double ppq, auto&& gen, double seconds)
+        {
+            const auto start = (size_t) std::llround (ppq * spq);
+            for (size_t i = 0; i < (size_t) (seconds * sr) && start + i < song.size(); ++i)
+                song[start + i] += gen ((double) i / sr);
+        };
+
+        double kickPhase = 0.0;
+        auto kick = [&] (double t) { if (t == 0.0) kickPhase = 0.0;
+                                     kickPhase += juce::MathConstants<double>::twoPi * (45.0 + 110.0 * std::exp (-t * 30.0)) / sr;
+                                     return (float) (0.9 * std::sin (kickPhase) * std::exp (-t * 9.0)); };
+        float h1 = 0, hx = 0, h2 = 0, hx2 = 0;
+        auto hat = [&] (double t, double d) { const float n = noise (rng);
+                                              h1 = 0.5f * (h1 + n - hx); hx = n; h2 = 0.5f * (h2 + h1 - hx2); hx2 = h1;
+                                              return (float) (0.5 * h2 * std::exp (-t * d)); };
+        auto snare = [&] (double t) { return (float) (0.4 * noise (rng) * std::exp (-t * 20.0)
+                                                    + 0.4 * std::sin (juce::MathConstants<double>::twoPi * 190.0 * t) * std::exp (-t * 25.0)); };
+        auto tom = [&] (double t, double f) { return (float) (0.7 * std::sin (juce::MathConstants<double>::twoPi * f * (1.0 + 0.3 * std::exp (-t * 20.0)) * t) * std::exp (-t * 7.0)); };
+        auto cow = [&] (double t) { return (float) (0.3 * (std::sin (juce::MathConstants<double>::twoPi * 545.0 * t) + std::sin (juce::MathConstants<double>::twoPi * 815.0 * t)) * std::exp (-t * 14.0)); };
+
+        for (int b = 0; b < bars; ++b)
+        {
+            const double o = b * 4.0;
+            add (o + 0.0, kick, 0.35);  add (o + 2.0, kick, 0.35);  add (o + 2.75, kick, 0.35);
+            add (o + 1.0, snare, 0.25); add (o + 3.0, snare, 0.25);
+            for (int i = 0; i < 8; ++i)
+                if (i % 2 == 1) add (o + i * 0.5, [&] (double t) { return hat (t, i == 5 ? 8.0 : 70.0); }, i == 5 ? 0.3 : 0.06);
+            add (o + 1.75, cow, 0.2);
+            if (b % 2 == 1) { add (o + 3.25, [&] (double t) { return tom (t, 180.0); }, 0.25);
+                              add (o + 3.5,  [&] (double t) { return tom (t, 120.0); }, 0.25); }
+        }
+
+        return song;
+    }
+}
+
+class UICheck
+{
+public:
+    bool finished = false;
+
+    void initialise (const juce::String& commandLine)
+    {
+        const auto exeDir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+        outDir = commandLine.unquoted().isNotEmpty() ? juce::File (commandLine.unquoted()) : exeDir.getChildFile ("ui-check");
+        outDir.createDirectory();
+
+        song = makeSong (8);
+        processor = std::make_unique<BeatShufflerProcessor>();
+        processor->setPlayHead (&playHead);
+        processor->setPlayConfigDetails (2, 2, sr, blockSize);
+        processor->prepareToPlay (sr, blockSize);
+
+        // Guardar los ajustes del usuario (la prueba cambia tema, tamano y guia) para restaurarlos al final.
+        auto& settings = bs::UserSettings::get();
+        savedTheme = settings.getTheme();
+        savedScale = settings.getScale();
+        savedGuide = settings.wasGuideShown();
+        settings.setTheme (bs::ThemeId::Neon);
+        settings.setGuideShown (true);   // que la guia no tape las capturas (se prueba aparte)
+
+        editor.reset (processor->createEditor());
+        editor->setSize (1060, 816);
+
+        snapshot ("1-vacio.png");
+        knobSheet();
+        processor->setBars (2);
+        processor->startRecording();
+        playHead.samplePos = (juce::int64) (1.3 * spq);   // play a mitad del compas 1
+    }
+
+    void shutdown()
+    {
+        editor = nullptr;
+        processor = nullptr;
+
+        auto& settings = bs::UserSettings::get();
+        settings.setTheme (savedTheme);
+        settings.setScale (savedScale);
+        settings.setGuideShown (savedGuide);
+    }
+
+    /** La vista principal (todos los controles estan dentro de ella). */
+    BeatShufflerMainView* root() const
+    {
+        return &dynamic_cast<BeatShufflerEditor&> (*editor).getMainView();
+    }
+
+    void quit() { finished = true; }
+
+    void tick()
+    {
+        ++ticks;
+
+        // ~40 ms de audio por tick: suficiente para ver la grabacion en curso.
+        for (int i = 0; i < 4; ++i)
+            processBlock();
+
+        const auto state = processor->getRecorder().getState();
+
+        if (! tookRecordingShot && state == bs::SyncRecorder::State::Recording
+            && processor->getRecorder().getNumRecorded() > processor->getRecorder().getTargetLength() * 6 / 10)
+        {
+            pumpEditor();
+            snapshot ("2-grabando.png");
+            tookRecordingShot = true;
+        }
+
+        if (state == bs::SyncRecorder::State::Idle && ! processor->isAnalyzing()
+            && processor->getSession().recording.isValid())
+        {
+            // Fotogramas del dado mientras rueda (para la hoja de animacion).
+            if (step == 12)
+                if (auto* d = find<bs::DiceButton>(); d != nullptr && d->isRolling())
+                    diceFrames.push_back (d->createComponentSnapshot (d->getLocalBounds(), true, 2.0f));
+
+            // Cada paso deja varios ticks para que el editor se refresque.
+            if (++idleTicks % 12 == 0)
+                runEditStep (step++);
+        }
+
+        if (ticks > 4000)
+        {
+            outDir.getChildFile ("resumen.txt").replaceWithText ("TIMEOUT\n");
+            quit();
+        }
+    }
+
+private:
+    //==============================================================================
+    // Edicion simulada con el raton, como lo haria un usuario.
+
+    bs::PatternView* findPatternView() const
+    {
+        for (auto* c : root()->getChildren())
+            if (auto* pv = dynamic_cast<bs::PatternView*> (c))
+                return pv;
+        return nullptr;
+    }
+
+    juce::Button* findButton (const juce::String& text) const
+    {
+        for (auto* c : root()->getChildren())
+            if (auto* b = dynamic_cast<juce::Button*> (c))
+                if (b->getButtonText() == text)
+                    return b;
+        return nullptr;
+    }
+
+    // Misma geometria que PatternView (margen 10/8, regla 20, etiquetas 136).
+    juce::Rectangle<float> contentArea (bool lanes) const
+    {
+        auto r = findPatternView()->getLocalBounds().toFloat().reduced (10.0f, 8.0f).withTrimmedTop (20.0f);
+        return lanes ? r.withTrimmedLeft (136.0f) : r;
+    }
+
+    /** Centro de los botones M / S de la etiqueta de un carril (misma geometria que PatternView). */
+    juce::Point<float> laneButton (bs::DrumClass cls, bool solo) const
+    {
+        const auto labels = findPatternView()->getLocalBounds().toFloat().reduced (10.0f, 8.0f).withTrimmedTop (20.0f).withWidth (136.0f);
+        const float y = laneY (cls);
+        std::set<int> present;
+        for (const auto& s : processor->getSession().slices)
+            present.insert ((int) s.cls);
+        const float rowH = contentArea (true).getHeight() / (float) present.size();
+        const float h = juce::jlimit (10.0f, 18.0f, rowH - 6.0f);
+        const float lockX = labels.getRight() - 6.0f - h - 2.0f;
+        const float soloX = lockX - h - 4.0f;
+        const float muteX = soloX - h - 3.0f;
+        return { (solo ? soloX : muteX) + h * 0.5f, y };
+    }
+
+    float xFor (double q, bool lanes) const
+    {
+        const auto c = contentArea (lanes);
+        return c.getX() + (float) (processor->getGroove().warp (q) / processor->getSession().recording.lengthInQuarters()) * c.getWidth();
+    }
+
+    float laneY (bs::DrumClass cls) const
+    {
+        std::set<int> present;
+        for (const auto& s : processor->getSession().slices)
+            present.insert ((int) s.cls);
+        const int index = (int) std::distance (present.begin(), present.find ((int) cls));
+        const auto c = contentArea (true);
+        return c.getY() + c.getHeight() * ((float) index + 0.5f) / (float) present.size();
+    }
+
+    void drag (juce::Point<float> from, juce::Point<float> to, juce::ModifierKeys mods = {})
+    {
+        auto* pv = findPatternView();
+        auto src = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+        const auto pressed = mods.withFlags (juce::ModifierKeys::leftButtonModifier);
+
+        auto event = [&] (juce::Point<float> p, juce::ModifierKeys m, bool dragged)
+        {
+            return juce::MouseEvent (src, p, m, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, pv, pv, now, from, now, 1, dragged);
+        };
+
+        pv->mouseDown (event (from, pressed, false));
+        for (int i = 1; i <= 6; ++i)
+            pv->mouseDrag (event (from + (to - from) * ((float) i / 6.0f), pressed, true));
+        pv->mouseUp (event (to, mods, from != to));
+    }
+
+    int countAt (double q, bs::DrumClass cls) const
+    {
+        int n = 0;
+        const auto& s = processor->getSession();
+        for (const auto& h : s.pattern.hits)
+            if (std::abs (h.ppq - q) < 0.02 && s.slices[(size_t) h.sliceIndex].cls == cls)
+                ++n;
+        return n;
+    }
+
+    const bs::PatternHit* hitAt (double q, bs::DrumClass cls) const
+    {
+        const auto& s = processor->getSession();
+        for (const auto& h : s.pattern.hits)
+            if (std::abs (h.ppq - q) < 0.02 && s.slices[(size_t) h.sliceIndex].cls == cls)
+                return &h;
+        return nullptr;
+    }
+
+    template <typename ComponentType>
+    ComponentType* find() const
+    {
+        for (auto* c : root()->getChildren())
+            if (auto* typed = dynamic_cast<ComponentType*> (c))
+                return typed;
+        return nullptr;
+    }
+
+    juce::MouseEvent mouseEvent (juce::Component& c, juce::Point<float> p, juce::ModifierKeys mods, bool down) const
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p,
+                                 down ? mods.withFlags (juce::ModifierKeys::leftButtonModifier) : mods,
+                                 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, p, now, 1, false);
+    }
+
+    void click (juce::Component& c, juce::Point<float> p, juce::ModifierKeys mods = {})
+    {
+        c.mouseDown (mouseEvent (c, p, mods, true));
+        c.mouseUp (mouseEvent (c, p, mods, false));
+    }
+
+    std::vector<std::tuple<double, int, float>> signature() const
+    {
+        std::vector<std::tuple<double, int, float>> v;
+        for (const auto& h : processor->getPattern().hits)
+            v.push_back ({ h.ppq, h.sliceIndex, h.gain });
+        std::sort (v.begin(), v.end());
+        return v;
+    }
+
+    std::vector<double> kickPositions() const
+    {
+        std::vector<double> v;
+        const auto& s = processor->getSession();
+        for (const auto& h : s.pattern.hits)
+            if (s.slices[(size_t) h.sliceIndex].cls == bs::DrumClass::Kick)
+                v.push_back (h.ppq);
+        std::sort (v.begin(), v.end());
+        return v;
+    }
+
+    void report (bool ok, const juce::String& what)
+    {
+        log << (ok ? "  [OK]   " : "  [FALLO] ") << what << "\n";
+        failures += ok ? 0 : 1;
+    }
+
+    void runEditStep (int n)
+    {
+        const bool lanes = processor->getViewMode() == BeatShufflerProcessor::ViewMode::Lanes;
+        auto* pv = findPatternView();
+        const auto c = contentArea (lanes);
+
+        switch (n)
+        {
+            case 0:
+            {
+                snapshot ("3-analizado.png");
+                const auto& s = processor->getSession();
+                std::array<int, bs::numDrumClasses> counts {};
+                for (const auto& sl : s.slices)
+                    ++counts[(size_t) sl.cls];
+                log << "golpes: " << (int) s.slices.size() << "\n";
+                for (int k = 0; k < bs::numDrumClasses; ++k)
+                    if (counts[(size_t) k] > 0)
+                        log << bs::getClassName ((bs::DrumClass) k) << ": " << counts[(size_t) k] << "  ";
+                if (juce::SystemStats::getEnvironmentVariable ("BS_FEATURES", {}).isNotEmpty())
+                {
+                    std::vector<float> mono ((size_t) s.recording.audio->getNumSamples());
+                    for (int i = 0; i < s.recording.audio->getNumSamples(); ++i)
+                        mono[(size_t) i] = s.recording.audio->getSample (0, i);
+                    bs::HitClassifier hc (sr);
+                    for (size_t i = 0; i < s.slices.size(); ++i)
+                    {
+                        const auto& sl = s.slices[i];
+                        const auto f = hc.extract (mono, sl.start, sl.length, sl.start - (i > 0 ? s.slices[i - 1].start : 0));
+                        const auto alone = hc.classify (f);
+                        log << "\n" << juce::String (sl.start / spq, 2) << " " << bs::getClassName (sl.cls) << " (solo: " << bs::getClassName (alone.cls) << ")"
+                            << " body " << juce::String (f.low + f.lowMid, 2) << " hi " << juce::String (f.high + f.air, 2)
+                            << " wire " << juce::String (f.wireNoise, 0) << " lowPk " << juce::String (f.lowPeakHz, 0)
+                            << " bodyDb " << juce::String (juce::jmax (f.profile[4], f.profile[5], f.profile[6]), 0)
+                            << " hiTon " << juce::String (f.hiTonality, 0) << " dec " << juce::String (f.decaySec * 1000, 0)
+                            << " att " << juce::String (f.attackSec * 1000, 0) << " ton " << juce::String (f.tonality, 0);
+                    }
+                }
+
+                log << "\n\nEdicion con el raton (vista de onda)\n";
+                break;
+            }
+
+            case 1:
+            {
+                // Mover la caja (1.0) encima del kick (2.0): intercambio.
+                const float y = c.getCentreY();
+                drag ({ xFor (1.0, false) + 4.0f, y }, { xFor (2.0, false) + 4.0f, y });
+                report (countAt (2.0, bs::DrumClass::Snare) == 1 && countAt (1.0, bs::DrumClass::Kick) == 1,
+                        "arrastrar la caja sobre el kick los intercambia");
+
+                // Alt: duplicar el hat (0.5) en 0.75
+                drag ({ xFor (0.5, false) + 4.0f, y }, { xFor (0.75, false) + 4.0f, y }, juce::ModifierKeys::altModifier);
+                report (countAt (0.5, bs::DrumClass::ClosedHat) == 1 && countAt (0.75, bs::DrumClass::ClosedHat) == 1,
+                        "Alt + arrastrar duplica el hat");
+
+                // Mayus: subir el volumen del kick del principio
+                drag ({ xFor (0.0, false) + 6.0f, y }, { xFor (0.0, false) + 6.0f, y - 40.0f }, juce::ModifierKeys::shiftModifier);
+                const auto* kick = hitAt (0.0, bs::DrumClass::Kick);
+                report (kick != nullptr && std::abs (juce::Decibels::gainToDecibels (kick->gain) - 4.0f) < 0.3f,
+                        "Mayus + arrastrar sube el volumen (+4 dB)");
+
+                // Zona: arrastrar en la regla del compas 2
+                drag ({ xFor (4.0, false) + 2.0f, c.getY() - 10.0f }, { xFor (8.0, false) - 1.0f, c.getY() - 10.0f });
+                const auto& s = processor->getSession();
+                report (std::abs (s.selectionStart - 4.0) < 1.0e-6 && std::abs (s.selectionEnd - 8.0) < 1.0e-6,
+                        "arrastrar en la regla marca la zona (compas 2)");
+
+                auto g = processor->getGroove();
+                g.swing = 0.3f;
+                processor->setGroove (g);
+                break;
+            }
+
+            case 2:
+                snapshot ("4-onda-editada.png");
+                if (auto* b = findButton ("CARRILES"))
+                    b->triggerClick();
+                log << "\nEdicion con el raton (vista de carriles)\n";
+                break;
+
+            case 3:
+            {
+                report (lanes, "el boton CARRILES cambia de vista");
+
+                // Arrastrar la caja de 3.0 a la fila del kick: pasa a sonar como kick.
+                const float x = xFor (3.0, true) + 4.0f;
+                drag ({ x, laneY (bs::DrumClass::Snare) }, { x, laneY (bs::DrumClass::Kick) });
+                report (countAt (3.0, bs::DrumClass::Kick) == 1 && countAt (3.0, bs::DrumClass::Snare) == 0,
+                        "arrastrar a la fila del kick cambia el sonido");
+
+                // Recuadro sobre los hats del compas 2
+                const float hy = laneY (bs::DrumClass::ClosedHat);
+                drag ({ xFor (4.1, true), hy - 8.0f }, { xFor (7.9, true), hy + 8.0f });
+                report (pv->getSelectedHits().size() == 3, "seleccion por recuadro: " + juce::String ((int) pv->getSelectedHits().size()) + " hats");
+
+                // Mute y solo por carril
+                click (*pv, laneButton (bs::DrumClass::Snare, false));
+                report (processor->getMixState().isMuted (bs::DrumClass::Snare) && ! processor->getMixState().isAudible (bs::DrumClass::Snare),
+                        "M silencia el carril de la caja");
+                click (*pv, laneButton (bs::DrumClass::Kick, true));
+                report (processor->getMixState().isSolo (bs::DrumClass::Kick) && ! processor->getMixState().isAudible (bs::DrumClass::ClosedHat)
+                            && processor->getMixState().isAudible (bs::DrumClass::Kick),
+                        "S deja sonar solo el kick");
+                const auto soloStems = bs::Exporter::classesInPattern (processor->getSession(), processor->getMixState());
+                report (soloStems.size() == 1 && soloStems[0] == bs::DrumClass::Kick, "con el solo, solo se exporta el kick");
+                break;
+            }
+
+            case 4:
+            {
+                snapshot ("5-carriles.png");
+                click (*pv, laneButton (bs::DrumClass::Kick, true));    // quitar el solo
+                click (*pv, laneButton (bs::DrumClass::Snare, false));  // quitar el mute
+                report (processor->getMixState().solo == 0 && processor->getMixState().muted == 0, "otro clic en M / S los quita");
+
+                const auto before = processor->getPattern().hits.size();
+                pv->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                const auto afterDelete = processor->getPattern().hits.size();
+                report (afterDelete == before - 3, "Supr borra los seleccionados");
+
+                processor->undo();
+                report (processor->getPattern().hits.size() == before, "deshacer los recupera");
+
+                processor->redo();
+                processor->undo();
+                processor->resetToOriginal();
+                report (countAt (1.0, bs::DrumClass::Snare) == 1 && countAt (0.75, bs::DrumClass::ClosedHat) == 0,
+                        "ORIGINAL vuelve al patron grabado");
+                processor->undo();
+                report (countAt (2.0, bs::DrumClass::Snare) == 1, "y se puede deshacer");
+
+                // El estado guardado incluye las ediciones
+                juce::MemoryBlock state;
+                processor->getStateInformation (state);
+                BeatShufflerProcessor reloaded;
+                reloaded.setStateInformation (state.getData(), (int) state.getSize());
+                report (reloaded.getPattern().hits.size() == processor->getPattern().hits.size()
+                            && reloaded.getViewMode() == BeatShufflerProcessor::ViewMode::Lanes
+                            && std::abs (reloaded.getGroove().swing - 0.3f) < 1.0e-6,
+                        "al reabrir el proyecto se recupera la edicion, la vista y el swing");
+                break;
+            }
+
+            case 5:
+            {
+                log << "\nDado\n";
+                processor->setViewMode (BeatShufflerProcessor::ViewMode::Wave);
+                processor->setSelection (0.0, 0.0);
+                auto* d = find<bs::DiceButton>();
+
+                const auto before = signature();
+                click (*d, d->getLocalBounds().getCentre().toFloat());
+                report (signature() != before && processor->canUndo(), "clic en el dado: patron nuevo (Variacion, sin genero)");
+                processor->undo();
+                report (signature() == before, "Ctrl+Z vuelve al patron anterior");
+
+                click (*d, d->getLocalBounds().getCentre().toFloat(), juce::ModifierKeys::shiftModifier);
+                report (processor->getNumCandidates() == 4 && processor->getActiveCandidate() == 0,
+                        "Mayus + clic: 4 propuestas, suena la A");
+                processor->auditionCandidate (1);
+                break;
+            }
+
+            case 6:
+            {
+                snapshot ("6-propuestas.png");
+                report (find<bs::CandidatesBar>()->isVisible(), "la barra de propuestas aparece");
+                const auto chosen = signature();
+                processor->acceptCandidate();
+                report (processor->getNumCandidates() == 0 && signature() == chosen && processor->canUndo(),
+                        "OK: se queda la propuesta B (y se puede deshacer)");
+
+                // Fill de reggaeton al final del loop
+                auto s = processor->getGeneratorSettings();
+                s.mode = bs::GenMode::Fill;
+                s.style = bs::StyleId::Reggaeton;
+                s.fillLength = bs::FillLength::OneBar;
+                s.intensity = 0.7f;
+                processor->setGeneratorSettings (s);
+                processor->rollDice();
+
+                const double L = processor->getSession().recording.lengthInQuarters();
+                int inFill = 0;
+                for (const auto& h : processor->getPattern().hits)
+                    inFill += h.ppq >= L - 4.0 ? 1 : 0;
+                report (inFill >= 3, "Fill de 1 compas al final del loop: " + juce::String (inFill) + " golpes");
+
+                // Candado desde la leyenda (el primer sonido es el kick)
+                auto* legend = find<bs::ClassLegend>();
+                legend->mouseUp (mouseEvent (*legend, { 12.0f, legend->getHeight() * 0.5f }, {}, false));
+                report (processor->getGeneratorSettings().isLocked (bs::DrumClass::Kick), "clic en la leyenda bloquea el kick");
+                processor->setViewMode (BeatShufflerProcessor::ViewMode::Lanes);
+                break;
+            }
+
+            case 7:
+            {
+                const auto kicks = kickPositions();
+                auto s = processor->getGeneratorSettings();
+                s.mode = bs::GenMode::Chaos;
+                s.intensity = 1.0f;
+                processor->setGeneratorSettings (s);
+                processor->rollDice();
+                report (kickPositions() == kicks, "Caos al 100%: el kick bloqueado no se mueve");
+                break;
+            }
+
+            case 8:
+            {
+                snapshot ("7-caos-candado.png");
+                log << "\nEvolucionar\n";
+                auto s = processor->getGeneratorSettings();
+                s.mode = bs::GenMode::Variation;
+                s.style = bs::StyleId::House;
+                s.intensity = 0.6f;
+                s.lockedClasses = 0;
+                s.evolveBars = 2;
+                s.evolve = true;
+                processor->setGeneratorSettings (s);
+                evolveStartSignature = signature();
+                break;
+            }
+
+            case 9:
+            {
+                // Esperar a que suenen dos variaciones (el audio simulado sigue avanzando).
+                if (processor->getEvolveGeneration() < 2 && ++waitSteps < 40)
+                {
+                    --step;
+                    break;
+                }
+
+                report (processor->getEvolveGeneration() >= 2,
+                        "cambia solo cada 2 compases (" + juce::String (processor->getEvolveGeneration()) + " variaciones)");
+                snapshot ("8-evolucionar.png");
+
+                const auto playing = signature();
+                auto s = processor->getGeneratorSettings();
+                s.evolve = false;
+                processor->setGeneratorSettings (s);
+                report (signature() == playing, "al pararlo te quedas con lo que suena");
+                processor->undo();
+                report (signature() == evolveStartSignature, "y Ctrl+Z vuelve a antes de evolucionar");
+                break;
+            }
+
+            case 10:
+            {
+                log << "\nArrastrar al DAW\n";
+                processor->setViewMode (BeatShufflerProcessor::ViewMode::Wave);
+
+                int chips = 0, created = 0, stems = 0;
+                for (auto* child : root()->getChildren())
+                {
+                    if (auto* chip = dynamic_cast<bs::DragChip*> (child))
+                    {
+                        ++chips;
+                        report (chip->isEnabled(), "la ficha esta activa");
+                        const auto files = chip->createFiles();   // lo mismo que pasa al empezar a arrastrar
+                        for (const auto& f : files)
+                            created += juce::File (f).existsAsFile() ? 1 : 0;
+                        if (files.size() > 1)
+                            stems = files.size();
+                    }
+                }
+
+                report (chips == 4, "4 fichas para arrastrar: audio, MIDI, MIDI original y stems");
+                report (created == 3 + stems && stems >= 4,
+                        juce::String (created) + " archivos creados en Documentos/BeatShuffler/Exports (" + juce::String (stems) + " stems)");
+                break;
+            }
+
+            case 11:
+                snapshot ("9-exportar.png");
+                log << "\nFase 5: dado 3D, zoom, temas, escala, guia\n";
+
+                // Dado: lanzar la animacion y fotografiar fotogramas mientras rueda.
+                find<bs::DiceButton>()->animateRoll();
+                diceFrames.clear();
+                break;
+
+            case 12:
+            {
+                // (los fotogramas se toman en tick(); aqui se comprueba el resultado)
+                if (find<bs::DiceButton>()->isRolling())
+                {
+                    --step;   // esperar a que termine de rodar
+                    break;
+                }
+
+                report (diceFrames.size() >= 6, "el dado 3D rueda y se anima (" + juce::String ((int) diceFrames.size()) + " fotogramas)");
+                report (! find<bs::DiceButton>()->isRolling(), "y se detiene en una cara");
+                diceSheet();
+
+                // Zoom con Ctrl + rueda sobre la vista del patron
+                auto* zoomView = findPatternView();
+                processor->setViewMode (BeatShufflerProcessor::ViewMode::Lanes);
+                zoomView->sessionChanged();
+                const auto at = contentArea (true).getCentre();
+                juce::MouseWheelDetails wheel { 0.0f, 0.5f, false, false, false };
+                zoomView->mouseWheelMove (mouseEvent (*zoomView, at, juce::ModifierKeys::commandModifier, false), wheel);
+                report (zoomView->isZoomed(), "Ctrl + rueda acerca la vista");
+                break;
+            }
+
+            case 13:
+                snapshot ("10-zoom.png");
+                findPatternView()->keyPressed (juce::KeyPress ('0', juce::ModifierKeys::commandModifier, 0));
+                report (! findPatternView()->isZoomed(), "Ctrl+0 quita el zoom");
+                break;
+
+            case 14: case 15: case 16: case 17:
+            {
+                // Temas: captura del anterior y cambio al siguiente.
+                if (n > 14)
+                    snapshot ("11-tema-" + bs::getThemeName (bs::getCurrentTheme()) + ".png");
+
+                const auto theme = n == 17 ? bs::ThemeId::Neon : (bs::ThemeId) (n - 13);
+                root()->setTheme (theme);
+                if (n < 17)
+                    report (bs::getCurrentTheme() == theme, "tema " + bs::getThemeName (theme));
+                break;
+            }
+
+            case 18: case 19:
+                break;
+            case 20:
+                // Escala: la ventana al 75 % mantiene todo en su sitio
+                editor->setSize (795, 612);
+                report (std::abs (editor->getWidth() - 795) <= 1, "tamano de ventana al 75 %");
+                break;
+
+            case 21:
+                snapshot ("12-escala-75.png");
+                editor->setSize (1060, 816);
+                root()->showGuide();
+                break;
+
+            case 22:
+            {
+                auto* guide = find<bs::QuickGuide>();
+                report (guide != nullptr && guide->isVisible(), "la guia rapida se muestra");
+                snapshot ("13-guia.png");
+                break;
+            }
+
+            case 23:
+            {
+                // Pasar los 3 pasos con SIGUIENTE / EMPEZAR
+                auto* guide = find<bs::QuickGuide>();
+                for (int i = 0; i < 3; ++i)
+                    for (auto* guideChild : guide->getChildren())
+                        if (auto* b = dynamic_cast<juce::TextButton*> (guideChild); b != nullptr && b->getButtonText() != "SALTAR" && guide->isVisible())
+                        {
+                            b->onClick();
+                            break;
+                        }
+                report (! guide->isVisible(), "la guia se recorre en 3 pasos y se cierra");
+                break;
+            }
+
+            default:
+                log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
+                outDir.getChildFile ("resumen.txt").replaceWithText (log);
+                quit();
+                break;
+        }
+    }
+
+    void processBlock()
+    {
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < blockSize; ++i)
+            {
+                const auto idx = (size_t) (playHead.samplePos + i);
+                buffer.setSample (ch, i, idx < song.size() ? song[idx] : 0.0f);
+            }
+
+        juce::MidiBuffer midi;
+        processor->processBlock (buffer, midi);
+        playHead.samplePos += blockSize;
+
+        if (playHead.samplePos + blockSize >= (juce::int64) (song.size() - (size_t) sr))
+            playHead.samplePos = 0;   // el DAW vuelve al principio (salto de transporte)
+    }
+
+    void pumpEditor()
+    {
+        // El editor se refresca con su propio Timer; aqui solo forzamos un repintado.
+        editor->repaint();
+    }
+
+    /** Pomos de 0 a 100 % (pasos de 10) en dos tamaÃ±os, para revisar el dibujo. */
+    void knobSheet()
+    {
+        bs::BeatShufflerLookAndFeel lnf;
+        juce::Image sheet (juce::Image::ARGB, 11 * 70, 150, true);
+        {
+        juce::Graphics g (sheet);   // se vuelca a la imagen al salir de este bloque
+        g.fillAll (bs::Palette::bgBottom);
+
+        for (int row = 0; row < 2; ++row)
+        {
+            const int size = row == 0 ? 32 : 64;
+            for (int i = 0; i <= 10; ++i)
+            {
+                juce::Slider knob (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox);
+                knob.setLookAndFeel (&lnf);
+                knob.setRange (0.0, 1.0);
+                knob.setValue (i / 10.0, juce::dontSendNotification);
+                knob.setSize (size, size);
+                const auto params = knob.getRotaryParameters();
+                const int x = i * 70 + (70 - size) / 2, y = row == 0 ? 10 : 60;
+                juce::Graphics::ScopedSaveState s (g);
+                g.setOrigin (x, y);
+                lnf.drawRotarySlider (g, 0, 0, size, size, (float) knob.valueToProportionOfLength (knob.getValue()),
+                                      params.startAngleRadians, params.endAngleRadians, knob);
+                knob.setLookAndFeel (nullptr);
+            }
+        }
+        }
+
+        juce::PNGImageFormat png;
+        juce::FileOutputStream out (outDir.getChildFile ("0-pomos.png"));
+        if (out.openedOk()) { out.setPosition (0); out.truncate(); png.writeImageToStream (sheet, out); }
+    }
+
+    void snapshot (const juce::String& name)
+    {
+        auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+        juce::PNGImageFormat png;
+        juce::FileOutputStream out (outDir.getChildFile (name));
+        if (out.openedOk())
+        {
+            out.setPosition (0);
+            out.truncate();
+            png.writeImageToStream (image, out);
+        }
+    }
+
+    juce::File outDir;
+    std::vector<float> song;
+    FakePlayHead playHead;
+    std::unique_ptr<BeatShufflerProcessor> processor;
+    std::unique_ptr<juce::AudioProcessorEditor> editor;
+    int ticks = 0, idleTicks = 0, step = 0, failures = 0, waitSteps = 0;
+    bs::ThemeId savedTheme = bs::ThemeId::Neon;
+    float savedScale = 1.0f;
+    bool savedGuide = false;
+    std::vector<juce::Image> diceFrames;
+
+    /** Hoja con 10 fotogramas de la tirada del dado, de principio a fin. */
+    void diceSheet()
+    {
+        if (diceFrames.empty())
+            return;
+
+        const int n = 10;
+        const int w = diceFrames.front().getWidth(), h = diceFrames.front().getHeight();
+        juce::Image sheet (juce::Image::ARGB, w * n, h, true);
+        {
+            juce::Graphics g (sheet);
+            g.fillAll (bs::Palette::panel);
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& frame = diceFrames[(size_t) juce::jmin ((int) diceFrames.size() - 1, i * ((int) diceFrames.size() - 1) / (n - 1))];
+                g.drawImageAt (frame, i * w, 0);
+            }
+        }
+
+        juce::PNGImageFormat png;
+        juce::FileOutputStream out (outDir.getChildFile ("14-dado-tirada.png"));
+        if (out.openedOk()) { out.setPosition (0); out.truncate(); png.writeImageToStream (sheet, out); }
+    }
+    std::vector<std::tuple<double, int, float>> evolveStartSignature;
+    bool tookRecordingShot = false;
+    juce::String log;
+};
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    UICheck app;
+    app.initialise (argc > 1 ? juce::String (argv[1]) : juce::String());
+
+    // Bucle propio: audio simulado + mensajes (temporizadores del plugin y del editor).
+    while (! app.finished)
+    {
+        app.tick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (15);
+    }
+
+    app.shutdown();
+    std::cout << juce::File (argc > 1 ? juce::String (argv[1]) : juce::String()).getChildFile ("resumen.txt").loadFileAsString();
+    return 0;
+}

@@ -1,0 +1,78 @@
+#pragma once
+
+#include "model/SessionState.h"
+#include "gen/Styles.h"
+
+namespace bs
+{
+
+enum class GenMode : int { Variation, Fill, Chaos, Count };
+
+enum class FillLength : int { OneBeat, TwoBeats, OneBar, Count };
+
+/** Ajustes del panel generador (se guardan con el proyecto). */
+struct GeneratorSettings
+{
+    StyleId style = StyleId::None;
+    GenMode mode = GenMode::Variation;
+    float intensity = 0.5f;             // 0..1
+    FillLength fillLength = FillLength::TwoBeats;
+    bool evolve = false;
+    int evolveBars = 4;                 // 2, 4, 8 o 16
+    juce::uint32 lockedClasses = 0;     // bit (1 << DrumClass) = fila bloqueada
+
+    bool isLocked (DrumClass c) const noexcept   { return (lockedClasses >> (int) c) & 1u; }
+};
+
+juce::String getModeName (GenMode m);
+juce::String getFillLengthName (FillLength f);
+
+/** Lo que hizo una tirada (para las pruebas y para depurar). */
+struct GenerationReport
+{
+    struct Bar
+    {
+        double start = 0.0;     // negras
+        int groove = -1;        // indice en la biblioteca del genero (-1: sin genero): lineas fijas y de nucleo
+        int decor = -1;         // groove del que salen los adornos (lineas libres)
+        int phase = 0;          // compas dentro del groove (para grooves de 2 o 4 compases)
+    };
+
+    struct Fill
+    {
+        juce::Range<double> range;
+        juce::String name;
+        juce::String keptLines;  // lineas del groove que siguieron sonando
+    };
+
+    std::vector<Bar> bars;
+    std::vector<Fill> fills;
+};
+
+/**
+    Genera patrones nuevos a partir de los golpes grabados.
+
+    Solo toca los golpes dentro de la zona (o todo el loop si no hay zona) y
+    nunca los de filas bloqueadas. Con un genero elegido, Variacion y Fill
+    respetan sus patrones compas a compas (y durante los fills siguen sonando
+    las lineas que el genero no deja de tocar); Caos no sigue reglas. Sin
+    genero, varia lo grabado sin imponer ningun estilo. La misma semilla da
+    siempre el mismo resultado.
+*/
+class PatternGenerator
+{
+public:
+    /** zoneStart/zoneEnd en negras logicas; si zoneEnd <= zoneStart, todo el loop. */
+    static Pattern generate (const Session& session, const Pattern& base, const GeneratorSettings& settings,
+                             double zoneStart, double zoneEnd, juce::uint32 seed, GenerationReport* report = nullptr);
+
+    /** Zona real sobre la que actuara un modo (el Fill usa el final de la zona). */
+    static juce::Range<double> getTargetZone (const Session& session, const GeneratorSettings& settings,
+                                              double zoneStart, double zoneEnd);
+
+    /** Tipo de sonido grabado que tocaria una linea de la biblioteca (K, S, V...),
+        o DrumClass::Count si no hay ninguno. */
+    static DrumClass classForLine (const Session& session, const GeneratorSettings& settings, char line);
+};
+
+} // namespace bs

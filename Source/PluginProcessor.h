@@ -1,0 +1,199 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "dsp/SyncRecorder.h"
+#include "dsp/PatternPlayer.h"
+#include "model/SessionState.h"
+#include "model/Pattern.h"
+#include "gen/PatternGenerator.h"
+#include "dsp/DrumAnalyzer.h"
+
+class BeatShufflerProcessor : public juce::AudioProcessor,
+                              private juce::Timer
+{
+public:
+    enum class ListenMode : int { Pattern, Input };
+
+    BeatShufflerProcessor();
+    ~BeatShufflerProcessor() override;
+
+    //==============================================================================
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override                      { return true; }
+
+    const juce::String getName() const override          { return JucePlugin_Name; }
+    bool acceptsMidi() const override                    { return false; }
+    bool producesMidi() const override                   { return false; }
+    bool isMidiEffect() const override                   { return false; }
+    double getTailLengthSeconds() const override         { return 0.0; }
+
+    int getNumPrograms() override                        { return 1; }
+    int getCurrentProgram() override                     { return 0; }
+    void setCurrentProgram (int) override                {}
+    const juce::String getProgramName (int) override     { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    //==============================================================================
+    // API para la interfaz (hilo de mensajes)
+    void startRecording();
+    void cancelRecording();
+
+    int getBars() const noexcept                         { return bars; }
+    void setBars (int newBars);
+
+    float getSensitivity() const noexcept                { return sensitivity; }
+    void setSensitivity (float newSensitivity);          // vuelve a analizar
+
+    ListenMode getListenMode() const noexcept            { return listenMode.load(); }
+    void setListenMode (ListenMode m) noexcept           { listenMode = m; }
+
+    /** Cambia el tipo de un golpe (y el plugin aprende de la correccion). */
+    void setSliceClass (int sliceIndex, bs::DrumClass cls);
+    /** Cambia el tipo de todos los golpes del mismo sonido que ese. */
+    void setGroupClass (int sliceIndex, bs::DrumClass cls);
+    int countSameSound (int sliceIndex) const;
+
+    // --- Separacion de capas y aprendizaje -------------------------------------
+    bs::SeparationMode getSeparation() const noexcept   { return separation; }
+    void setSeparation (bs::SeparationMode m);           // vuelve a analizar
+    float getAnalysisProgress() const noexcept           { return analysisProgress.load(); }
+    juce::String getAnalysisStatus() const;
+    /** Aviso del ultimo analisis (p. ej. modelo HQ no encontrado). */
+    juce::String getAnalysisNote() const                 { return analysisNote; }
+    int getSeparatedHits() const noexcept                { return separatedHits; }
+    int getFalseHitsRemoved() const noexcept             { return falseHitsRemoved; }
+    int getLearnedCount() const;
+    void forgetLearning();
+    void auditionSlice (int sliceIndex);
+
+    // --- Edicion del patron (todo se puede deshacer) -------------------------
+    const bs::Pattern& getPattern() const noexcept       { return session.pattern; }
+    void applyPatternEdit (const bs::Pattern& newPattern, const juce::String& actionName);
+    void resetToOriginal();
+    void undo();
+    void redo();
+    bool canUndo() const                                 { return undoManager.canUndo(); }
+    bool canRedo() const                                 { return undoManager.canRedo(); }
+
+    const bs::Groove& getGroove() const noexcept         { return groove; }
+    void setGroove (const bs::Groove& g);
+
+    /** Zona de trabajo en negras (logicas). end <= start = sin zona. */
+    void setSelection (double start, double end);
+
+    // --- Mute / solo por carril ----------------------------------------------
+    const bs::MixState& getMixState() const noexcept     { return mix; }
+    void toggleMute (bs::DrumClass);
+    void toggleSolo (bs::DrumClass);
+
+    enum class ViewMode : int { Wave, Lanes };
+    ViewMode getViewMode() const noexcept                { return viewMode; }
+    void setViewMode (ViewMode m) noexcept               { viewMode = m; }
+
+    // --- Generador ------------------------------------------------------------
+    const bs::GeneratorSettings& getGeneratorSettings() const noexcept { return genSettings; }
+    /** Cambia estilo, modo, intensidad... Activar/desactivar 'evolve' arranca o para Evolucionar. */
+    void setGeneratorSettings (const bs::GeneratorSettings&);
+    void toggleLock (bs::DrumClass);
+
+    /** Tira el dado y aplica el resultado (se puede deshacer). */
+    void rollDice();
+
+    /** Genera propuestas A/B/C/D; suena la primera. */
+    void makeCandidates (int count = 4);
+    int getNumCandidates() const noexcept                { return (int) candidates.size(); }
+    int getActiveCandidate() const noexcept              { return activeCandidate; }
+    void auditionCandidate (int index);
+    void acceptCandidate();
+    void cancelCandidates();
+
+    /** Numero de variaciones que ha aplicado Evolucionar (para la interfaz). */
+    int getEvolveGeneration() const noexcept             { return evolveGeneration; }
+
+    const bs::SyncRecorder& getRecorder() const noexcept { return recorder; }
+    const bs::Session& getSession() const noexcept       { return session; }
+    /** Cambia cada vez que la sesion cambia (nueva grabacion, analisis, edicion). */
+    int getSessionVersion() const noexcept               { return sessionVersion; }
+    bool isAnalyzing() const noexcept                    { return analysisRunning; }
+    double getLoopPosition() const noexcept              { return player.getLoopPosition(); }
+    double getHostBpm() const noexcept                   { return lastBpm.load(); }
+
+    /** Picos de entrada y salida desde la ultima lectura (para el medidor). */
+    float takeInputPeak() noexcept                       { return inputPeak.exchange (0.0f); }
+    float takeOutputPeak() noexcept                      { return outputPeak.exchange (0.0f); }
+
+private:
+    struct EditState
+    {
+        std::vector<bs::Slice> slices;
+        bs::Pattern pattern;
+    };
+
+    class EditAction;
+
+    void timerCallback() override;
+    void startAnalysis();
+    void rebuildPlayback();
+    void performEdit (EditState after, const juce::String& actionName);
+    void restoreEditState (const EditState& state);
+    bs::Pattern generate (const bs::Pattern& base, juce::uint32 seed) const;
+    void startEvolving();
+    void stopEvolving();
+    void queueNextEvolution();
+    void updateEvolution();
+
+    bs::SyncRecorder recorder;
+    bs::PatternPlayer player;
+
+    bs::Session session;
+    int sessionVersion = 0;
+    int bars = 4;
+    float sensitivity = 0.5f;
+    std::atomic<ListenMode> listenMode { ListenMode::Pattern };
+    bs::Groove groove;
+    bs::MixState mix;
+    ViewMode viewMode = ViewMode::Wave;
+    juce::UndoManager undoManager { 0, 200 };
+
+    bs::GeneratorSettings genSettings;
+    juce::Random seedSource;
+
+    std::vector<bs::Pattern> candidates;
+    bs::Pattern candidateBase;
+    int activeCandidate = -1;
+
+    bool evolving = false;
+    bs::Pattern evolveBase, evolveStart;      // de donde parte cada variacion / estado antes de empezar
+    bs::Pattern evolveQueued;
+    bool evolveHasQueued = false;
+    double evolveQueuedAt = 0.0;
+    int lastQueuedSwitches = 0;
+    int evolveGeneration = 0;
+    std::atomic<double> lastBpm { 120.0 };
+    std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
+
+    juce::ThreadPool analysisPool { juce::ThreadPoolOptions{}.withThreadName ("BeatShuffler analysis").withNumberOfThreads (1) };
+    juce::CriticalSection analysisLock;
+    int analysisJobId = 0;
+    int finishedJobId = 0;
+    bs::AnalysisResult analysisResult;
+    bool analysisRunning = false;
+    std::atomic<float> analysisProgress { 0.0f };
+    juce::String analysisStatus, analysisNote;
+    int separatedHits = 0, falseHitsRemoved = 0;
+    bs::SeparationMode separation = bs::SeparationMode::Fast;
+
+    /** Rasgos de un golpe tal y como los ve el analisis (para aprender de correcciones). */
+    bs::HitFeatures featuresOf (int sliceIndex) const;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatShufflerProcessor)
+};

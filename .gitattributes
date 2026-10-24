@@ -1,0 +1,7 @@
+# Modelos de la IA y de separacion: grandes, en Git LFS
+models/*.bsnn filter=lfs diff=lfs merge=lfs -text
+models/*.bsref filter=lfs diff=lfs merge=lfs -text
+
+# Scripts con el final de linea de su sistema
+*.sh text eol=lf
+*.ps1 text eol=crlf

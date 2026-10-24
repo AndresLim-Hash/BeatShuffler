@@ -1,0 +1,430 @@
+#include "dsp/PatternPlayer.h"
+
+namespace bs
+{
+
+PatternPlayer::PatternPlayer()
+{
+    keepAlive.reserve (64);
+}
+
+//==============================================================================
+void PatternPlayer::setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot)
+{
+    if (snapshot != nullptr)
+        keepAlive.push_back (snapshot);
+
+    hasSnapshot = snapshot != nullptr;
+
+    {
+        const juce::SpinLock::ScopedLockType lock (pendingLock);
+        pending = std::move (snapshot);
+        pendingValid = true;
+        pendingQueued = nullptr;        // un cambio inmediato anula el que estaba en cola
+        pendingQueuedValid = true;
+    }
+
+    collectGarbage();
+}
+
+void PatternPlayer::queueSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot, double atHostPpq)
+{
+    if (snapshot != nullptr)
+        keepAlive.push_back (snapshot);
+
+    {
+        const juce::SpinLock::ScopedLockType lock (pendingLock);
+        pendingQueued = std::move (snapshot);
+        pendingQueuedPpq = atHostPpq;
+        pendingQueuedValid = true;
+    }
+
+    collectGarbage();
+}
+
+void PatternPlayer::collectGarbage()
+{
+    // Un patron que solo sigue en keepAlive ya no lo usa nadie: se libera aqui,
+    // nunca en el hilo de audio.
+    keepAlive.erase (std::remove_if (keepAlive.begin(), keepAlive.end(),
+                                     [] (const auto& s) { return s.use_count() == 1; }),
+                     keepAlive.end());
+}
+
+void PatternPlayer::audition (juce::int64 srcStart, juce::int64 srcLength, int source)
+{
+    auditionStart = srcStart;
+    auditionLength = srcLength;
+    auditionSource = source;
+    ++auditionSeq;
+}
+
+//==============================================================================
+void PatternPlayer::prepare (double sampleRate) noexcept
+{
+    hostSampleRate = sampleRate;
+    expectedPpq = -1.0e9;
+    wasPlaying = false;
+
+    for (auto& v : voices)
+        v.active = false;
+}
+
+void PatternPlayer::process (juce::AudioBuffer<float>& output,
+                             const juce::Optional<juce::AudioPlayHead::PositionInfo>& position,
+                             bool playPattern) noexcept
+{
+    // 1. Recoger un patron nuevo si lo hay (sin esperar si la interfaz tiene el lock).
+    {
+        const juce::SpinLock::ScopedTryLockType lock (pendingLock);
+
+        if (lock.isLocked() && pendingValid)
+        {
+            const bool sameAudio = current != nullptr && pending != nullptr
+                                && current->audio == pending->audio && current->layers == pending->layers;
+
+            if (! sameAudio && current != nullptr)
+            {
+                // Cambia el audio de origen: las voces viejas terminan con fundido
+                // usando el patron anterior, que mantenemos vivo mientras suenen.
+                if (previous != nullptr)
+                    for (auto& v : voices)
+                        if (v.src == previous->audio.get() || (previous->layers != nullptr && v.src == previous->layers.get()))
+                            v.active = false;
+
+                previous = std::move (current);
+                killAllVoices();
+            }
+
+            current = std::move (pending);
+            pending = nullptr;
+            pendingValid = false;
+            needsRechase = true;   // recolocar las voces segun el patron nuevo
+        }
+
+        if (lock.isLocked() && pendingQueuedValid)
+        {
+            queued = std::move (pendingQueued);
+            queuedAt = pendingQueuedPpq;
+            pendingQueued = nullptr;
+            pendingQueuedValid = false;
+        }
+    }
+
+    const int numSamples = output.getNumSamples();
+
+    // 2. Escucha de un golpe suelto.
+    const int seq = auditionSeq.load();
+
+    if (seq != lastAuditionSeq)
+    {
+        lastAuditionSeq = seq;
+
+        if (current != nullptr)
+            startVoice (auditionStart.load(), auditionLength.load(), 0.0, 0, 1.0f, 0, -1, auditionSource.load());
+    }
+
+    if (current == nullptr)
+    {
+        loopPosition = -1.0;
+        renderVoices (output);
+        return;
+    }
+
+    srcStep = current->sourceSampleRate / hostSampleRate;
+
+    const bool playing = playPattern && position.hasValue() && position->getIsPlaying()
+                         && position->getPpqPosition().hasValue() && position->getBpm().hasValue()
+                         && *position->getBpm() > 0.0;
+
+    if (! playing)
+    {
+        if (wasPlaying)
+            killAllVoices();
+
+        wasPlaying = false;
+        loopPosition = -1.0;
+        hostPpq = -1.0;
+        renderVoices (output);
+        return;
+    }
+
+    const double ppq = *position->getPpqPosition();
+    const double hostSamplesPerQuarter = hostSampleRate * 60.0 / *position->getBpm();
+    const double blockQuarters = numSamples / hostSamplesPerQuarter;
+    hostPpq = ppq;
+
+    // Cambio en cola: entra en el bloque que alcanza su compas. Comparte el audio
+    // con el patron actual, asi que las voces siguen sonando sin cortes.
+    if (queued != nullptr && ppq + blockQuarters > queuedAt + 1.0e-9)
+    {
+        if (current == nullptr || (queued->audio == current->audio && queued->layers == current->layers))
+        {
+            current = std::move (queued);
+            ++queuedSwitches;
+        }
+
+        queued = nullptr;
+    }
+    const double loopLength = current->loopLengthQuarters;
+
+    double loopPos = std::fmod (ppq - current->startPpq, loopLength);
+    if (loopPos < 0.0)
+        loopPos += loopLength;
+
+    // Salto en la linea de tiempo (loop del DAW, clic en otra posicion...) o arranque.
+    const bool jumped = ! wasPlaying || std::abs (ppq - expectedPpq) > 0.01;
+
+    if (jumped || needsRechase)
+    {
+        if (wasPlaying || needsRechase)
+            killAllVoices();
+
+        needsRechase = false;
+        chase (loopPos, hostSamplesPerQuarter);
+        nextLoopPos = -1.0;
+    }
+
+    // En reproduccion continua cada bloque empieza exactamente donde acabo el
+    // anterior: ningun golpe se dispara dos veces ni se pierde por redondeo.
+    double from = loopPos;
+
+    if (nextLoopPos >= 0.0)
+    {
+        double diff = loopPos - nextLoopPos;
+        if (diff > loopLength * 0.5)  diff -= loopLength;
+        if (diff < -loopLength * 0.5) diff += loopLength;
+
+        if (std::abs (diff) < 1.0e-3)
+            from = nextLoopPos;
+    }
+
+    triggerRange (from, from + blockQuarters, hostSamplesPerQuarter);
+    nextLoopPos = std::fmod (from + blockQuarters, loopLength);
+
+    expectedPpq = ppq + blockQuarters;
+    wasPlaying = true;
+    loopPosition = loopPos;
+
+    renderVoices (output);
+}
+
+//==============================================================================
+void PatternPlayer::triggerRange (double from, double to, double hostSamplesPerQuarter) noexcept
+{
+    const auto& events = current->events;
+    const double loopLength = current->loopLengthQuarters;
+
+    auto triggerSegment = [&] (double a, double b, double delayBase)
+    {
+        auto it = std::lower_bound (events.begin(), events.end(), a,
+                                    [] (const PatternEvent& e, double v) { return e.ppq < v; });
+
+        for (; it != events.end() && it->ppq < b; ++it)
+        {
+            const int delay = (int) std::llround (delayBase + (it->ppq - a) * hostSamplesPerQuarter);
+            startVoice (it->srcStart, it->srcLength, 0.0, juce::jmax (0, delay), it->gain, it->chokeGroup, it->tag, it->source);
+        }
+    };
+
+    if (to <= loopLength)
+    {
+        triggerSegment (from, to, 0.0);
+    }
+    else
+    {
+        triggerSegment (from, loopLength, 0.0);
+        triggerSegment (0.0, to - loopLength, (loopLength - from) * hostSamplesPerQuarter);
+    }
+}
+
+void PatternPlayer::chase (double loopPos, double hostSamplesPerQuarter) noexcept
+{
+    // Al arrancar a mitad de un golpe, lo hacemos sonar desde donde toca.
+    const double loopLength = current->loopLengthQuarters;
+
+    for (const auto& e : current->events)
+    {
+        for (const double eventPos : { e.ppq, e.ppq - loopLength })
+        {
+            if (eventPos >= loopPos)
+                continue;
+
+            const double elapsedSrc = (loopPos - eventPos) * hostSamplesPerQuarter * srcStep;
+
+            if (elapsedSrc < (double) e.srcLength)
+            {
+                startVoice (e.srcStart, e.srcLength, elapsedSrc, 0, e.gain, e.chokeGroup, e.tag, e.source);
+                break;
+            }
+        }
+    }
+}
+
+void PatternPlayer::startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
+                                int chokeGroup, int tag, int source) noexcept
+{
+    if (current == nullptr || srcLength <= 0)
+        return;
+
+    const auto* audio = source == 1 ? current->layers.get() : current->audio.get();
+    if (audio == nullptr)
+        return;
+    const double srcEnd = (double) juce::jmin ((juce::int64) audio->getNumSamples(), srcStart + srcLength);
+    const double startPos = (double) srcStart + offsetIntoSlice;
+
+    if (srcStart < 0 || startPos >= srcEnd)
+        return;
+
+    // Corte por instrumento: las voces del mismo grupo que ya suenan se apagan
+    // (con un fundido corto) justo cuando empieza esta.
+    if (chokeGroup > 0)
+        for (auto& v : voices)
+            if (v.active && v.chokeGroup == chokeGroup && v.delay <= delay)
+                v.chokeAt = v.chokeAt >= 0 ? juce::jmin (v.chokeAt, delay) : delay;
+
+    Voice* target = nullptr;
+
+    for (auto& v : voices)
+    {
+        if (! v.active)
+        {
+            target = &v;
+            break;
+        }
+    }
+
+    if (target == nullptr)
+    {
+        // Sin voces libres: robamos la que menos le queda.
+        target = &voices[0];
+        for (auto& v : voices)
+            if (v.end - v.pos < target->end - target->pos)
+                target = &v;
+    }
+
+    target->active = true;
+    target->src = audio;
+    target->pos = startPos;
+    target->end = srcEnd;
+    target->delay = delay;
+    target->gain = gain;
+    // Entrada: 1 ms, que cae en el pre-roll antes del ataque (no lo suaviza);
+    // al empezar a mitad de un golpe, 3 ms. Salida: hasta 6 ms, sin pasar de
+    // una cuarta parte del recorte, para que la cola no se corte en seco.
+    const double srcRate = current->sourceSampleRate;
+    target->fadeInTotal = juce::jmax (1, (int) ((offsetIntoSlice > 0.0 ? 0.003 : 0.001) * hostSampleRate));
+    target->fadeIn = target->fadeInTotal;
+    target->fadeLength = juce::jlimit (1.0, juce::jmax (1.0, 0.006 * srcRate), (double) srcLength * 0.25);
+    target->release = -1;
+    target->chokeGroup = chokeGroup;
+    target->chokeAt = -1;
+    target->tag = tag;
+}
+
+void PatternPlayer::killAllVoices() noexcept
+{
+    const int killSamples = (int) (0.004 * hostSampleRate);
+
+    for (auto& v : voices)
+    {
+        if (! v.active)
+            continue;
+
+        if (v.delay > 0)
+            v.active = false;
+        else
+            v.startRelease (killSamples);
+    }
+}
+
+namespace
+{
+    /** Curva de fundido suave (medio coseno): 0 -> 0, 1 -> 1. */
+    inline float fadeCurve (double x) noexcept
+    {
+        return (float) (0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * juce::jlimit (0.0, 1.0, x)));
+    }
+}
+
+void PatternPlayer::renderVoices (juce::AudioBuffer<float>& output) noexcept
+{
+    const int numSamples = output.getNumSamples();
+    const int numOut = output.getNumChannels();
+    bool previousInUse = false;
+
+    for (auto& v : voices)
+    {
+        if (! v.active || v.src == nullptr)
+            continue;
+
+        const int srcChannels = v.src->getNumChannels();
+        const int srcLength = v.src->getNumSamples();
+        const int chokeSamples = (int) (0.005 * hostSampleRate);
+        const bool audible = soloTag < 0 || v.tag == soloTag;
+
+        for (int i = v.delay; i < numSamples; ++i)
+        {
+            if (i == v.chokeAt)
+                v.startRelease (chokeSamples);
+
+            if (v.pos >= v.end || v.release == 0)
+            {
+                v.active = false;
+                break;
+            }
+
+            const auto idx = (int) v.pos;
+            const float frac = (float) (v.pos - idx);
+            const double remaining = v.end - v.pos;
+
+            float g = v.gain;
+
+            if (remaining < v.fadeLength)
+                g *= fadeCurve (remaining / v.fadeLength);
+
+            if (v.fadeIn > 0)
+            {
+                g *= fadeCurve (1.0 - (double) v.fadeIn / (double) v.fadeInTotal);
+                --v.fadeIn;
+            }
+
+            if (v.release > 0)
+            {
+                g *= fadeCurve ((double) v.release / (double) v.releaseTotal);
+                --v.release;
+            }
+
+            if (audible)
+            {
+                for (int ch = 0; ch < numOut; ++ch)
+                {
+                    const float* d = v.src->getReadPointer (juce::jmin (ch, srcChannels - 1));
+                    const float s0 = d[idx];
+                    const float s1 = idx + 1 < srcLength ? d[idx + 1] : 0.0f;
+                    output.addSample (ch, i, g * (s0 + frac * (s1 - s0)));
+                }
+            }
+
+            v.pos += srcStep;
+        }
+
+        // Un corte previsto mas alla del final del bloque (voz que aun no habia
+        // empezado) se aplica al principio del siguiente.
+        if (v.active && v.chokeAt >= numSamples)
+            v.startRelease (chokeSamples);
+
+        v.delay = 0;
+        v.chokeAt = -1;
+
+        if (v.active && previous != nullptr && (v.src == previous->audio.get() || (previous->layers != nullptr && v.src == previous->layers.get())))
+            previousInUse = true;
+    }
+
+    // Soltar el patron anterior cuando ya no suena nada suyo. No se libera
+    // aqui: keepAlive en el hilo de mensajes conserva la ultima referencia.
+    if (previous != nullptr && ! previousInUse)
+        previous = nullptr;
+}
+
+} // namespace bs

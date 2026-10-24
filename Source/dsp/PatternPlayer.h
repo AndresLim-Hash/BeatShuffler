@@ -1,0 +1,148 @@
+#pragma once
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include "model/SessionState.h"
+#include <array>
+
+namespace bs
+{
+
+/** Un golpe colocado en el patron: que trozo de audio suena y cuando. */
+struct PatternEvent
+{
+    double ppq = 0.0;           // posicion dentro del loop, en negras
+    juce::int64 srcStart = 0;   // en muestras de la grabacion
+    juce::int64 srcLength = 0;
+    float gain = 1.0f;
+    int chokeGroup = 0;         // >0: corta las colas que suenan del mismo grupo
+    int tag = -1;               // tipo de sonido (para exportar stems)
+    int source = 0;             // 0 = grabacion, 1 = capas separadas
+};
+
+/** Patron inmutable que comparte el hilo de mensajes con el de audio. */
+struct PlaybackSnapshot
+{
+    std::shared_ptr<const juce::AudioBuffer<float>> audio;
+    std::shared_ptr<const juce::AudioBuffer<float>> layers;   // golpes separados (puede ser nullptr)
+    double sourceSampleRate = 44100.0;
+    double sourceSamplesPerQuarter = 22050.0;
+    double loopLengthQuarters = 16.0;
+    double startPpq = 0.0;              // el loop se alinea con el inicio de la grabacion
+    std::vector<PatternEvent> events;   // ordenados por ppq
+};
+
+/**
+    Reproduce el patron sincronizado con la posicion del DAW. Cada golpe
+    conserva su tono y su duracion; solo cambia cuando suena. Si el tempo del
+    DAW cambia, los golpes siguen al tempo nuevo.
+
+    Solo funciona en el hilo de audio (process y prepare); el patron se cambia
+    con setSnapshot desde el hilo de mensajes, sin bloqueos en el audio.
+*/
+class PatternPlayer
+{
+public:
+    PatternPlayer();
+
+    // --- Hilo de mensajes ----------------------------------------------------
+    /** Cambia el patron ya (y anula cualquier cambio en cola). */
+    void setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot);
+    void clear()                                            { setSnapshot (nullptr); }
+
+    /** Cambia el patron cuando el DAW llegue a hostPpq (inicio de un compas),
+        sin cortar lo que esta sonando. nullptr anula el cambio en cola. */
+    void queueSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot, double hostPpq);
+    /** Cuantos cambios en cola se han aplicado ya (para que la interfaz se entere). */
+    int getQueuedSwitchCount() const noexcept               { return queuedSwitches.load(); }
+    /** Ultima posicion del DAW en negras, o negativa si esta parado. */
+    double getHostPpq() const noexcept                      { return hostPpq.load(); }
+    /** Libera patrones antiguos que el hilo de audio ya no usa. */
+    void collectGarbage();
+    /** Escucha un golpe suelto aunque el DAW este parado. */
+    void audition (juce::int64 srcStart, juce::int64 srcLength, int source = 0);
+
+    bool hasPattern() const noexcept                        { return hasSnapshot.load(); }
+    /** Posicion de reproduccion dentro del loop (negras), o -1 si esta parado. */
+    double getLoopPosition() const noexcept                 { return loopPosition.load(); }
+
+    /** Solo para render offline: suena solo un tipo de sonido (stems). Los demas
+        siguen "sonando" en silencio para que los cortes entre ellos se respeten. */
+    void setSoloTag (int tag) noexcept                      { soloTag = tag; }
+
+    // --- Hilo de audio -------------------------------------------------------
+    void prepare (double sampleRate) noexcept;
+    /** Suma lo que suena en el buffer. Con playPattern = false solo suenan las
+        escuchas sueltas (el patron no se dispara). */
+    void process (juce::AudioBuffer<float>& output,
+                  const juce::Optional<juce::AudioPlayHead::PositionInfo>& position,
+                  bool playPattern) noexcept;
+
+private:
+    struct Voice
+    {
+        bool active = false;
+        const juce::AudioBuffer<float>* src = nullptr;
+        double pos = 0.0;       // en muestras de la grabacion
+        double end = 0.0;
+        int delay = 0;          // muestras de espera dentro del bloque actual
+        float gain = 1.0f;
+        // Fundidos anti-clic (curva coseno). Son independientes y se multiplican,
+        // asi un corte nunca produce un salto de nivel.
+        double fadeLength = 1.0;   // fundido de salida al final del recorte (muestras de origen)
+        int fadeIn = 0;            // muestras restantes del fundido de entrada
+        int fadeInTotal = 1;
+        int release = -1;          // muestras restantes de un apagado (corte por instrumento, salto)
+        int releaseTotal = 1;
+        int chokeGroup = 0;
+        int chokeAt = -1;          // muestra del bloque actual en la que empieza a apagarse
+        int tag = -1;
+
+        void startRelease (int samples) noexcept
+        {
+            if (release < 0 || samples < release)
+            {
+                release = juce::jmax (1, samples);
+                releaseTotal = release;
+            }
+        }
+    };
+
+    void startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
+                     int chokeGroup = 0, int tag = -1, int source = 0) noexcept;
+    void triggerRange (double from, double to, double hostSamplesPerQuarter) noexcept;
+    void chase (double loopPos, double hostSamplesPerQuarter) noexcept;
+    void killAllVoices() noexcept;
+    void renderVoices (juce::AudioBuffer<float>& output) noexcept;
+
+    // Compartido entre hilos
+    juce::SpinLock pendingLock;
+    std::shared_ptr<const PlaybackSnapshot> pending;
+    bool pendingValid = false;
+    std::shared_ptr<const PlaybackSnapshot> pendingQueued;
+    double pendingQueuedPpq = 0.0;
+    bool pendingQueuedValid = false;
+    std::atomic<int> queuedSwitches { 0 };
+    std::atomic<double> hostPpq { -1.0 };
+    std::vector<std::shared_ptr<const PlaybackSnapshot>> keepAlive;   // solo hilo de mensajes
+    std::atomic<bool> hasSnapshot { false };
+    std::atomic<double> loopPosition { -1.0 };
+    std::atomic<juce::int64> auditionStart { 0 }, auditionLength { 0 };
+    std::atomic<int> auditionSeq { 0 }, auditionSource { 0 };
+
+    // Solo hilo de audio
+    std::shared_ptr<const PlaybackSnapshot> current;
+    std::shared_ptr<const PlaybackSnapshot> previous;   // mantiene vivo el audio de voces que aun suenan
+    std::shared_ptr<const PlaybackSnapshot> queued;     // espera a queuedAt para entrar
+    double queuedAt = 0.0;
+    std::array<Voice, 64> voices;
+    double hostSampleRate = 44100.0;
+    double srcStep = 1.0;
+    double expectedPpq = -1.0e9;
+    double nextLoopPos = -1.0;
+    bool wasPlaying = false;
+    bool needsRechase = false;
+    int lastAuditionSeq = 0;
+    int soloTag = -1;
+};
+
+} // namespace bs
