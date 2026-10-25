@@ -79,6 +79,10 @@ public:
         resolucion de semicorchea y de tresillo; no mira que sample suena ni su volumen. */
     static double rhythmDistance (const Session& session, const Pattern& a, const Pattern& b, juce::Range<double> zone);
 
+    /** Parte de los fills que salen de fills reales en los generos con datos (0..1;
+        0,85 por defecto). Para comparar enfoques en las pruebas. */
+    static void setRealFillShare (float share);
+
     /** Cambio de ritmo minimo que pide una tirada (mas intensidad, mas cambio). */
     static double minimumChange (const GeneratorSettings& settings);
 

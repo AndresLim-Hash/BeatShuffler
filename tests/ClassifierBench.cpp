@@ -156,6 +156,9 @@ int main (int argc, char** argv)
     const bool strict = argc > 1 && juce::String (argv[1]) == "--strict";
     const bool verbose = argc > 1 && juce::String (argv[1]) == "--misses";
     const bool showErrors = argc > 1 && juce::String (argv[1]) == "--errors";
+    bool abruptEnds = false;
+    for (int i = 1; i < argc; ++i)
+        abruptEnds = abruptEnds || juce::String (argv[i]) == "--cortes";
     Rng rng (2026);
 
     // --- 1. Golpes aislados -----------------------------------------------------
@@ -225,10 +228,11 @@ int main (int argc, char** argv)
             const double spq = sr * 60.0 / bpm;
             const int bars = 2;
 
-            // Un sonido por instrumento en cada loop (como un sample real que se repite).
+            // Un sonido por instrumento en cada loop (como un sample real que se repite),
+            // con un fundido al final (--cortes: sin el, como hasta la ronda 2).
             std::map<int, Sound> kit;
             for (auto c : benchClasses)
-                kit[(int) c] = synth (c, rng);
+                kit[(int) c] = abruptEnds ? synth (c, rng) : withFadeOut (synth (c, rng));
 
             std::vector<float> mono ((size_t) (bars * 4 * spq), 0.0f);
             std::vector<Placement> all;
@@ -274,6 +278,22 @@ int main (int argc, char** argv)
                 for (const auto& [pos, c] : truth)
                     matched = matched || std::abs (s.start - pos) < (juce::int64) (0.015 * sr);
                 falsePositives += matched ? 0 : 1;
+                if (verbose && ! matched)
+                {
+                    juce::int64 nearest = 0;
+                    for (const auto& [pos, c] : truth)
+                        if (nearest == 0 || std::abs (s.start - pos) < std::abs (s.start - nearest)) nearest = pos;
+                    // Los sonidos sintetizados acaban en seco: el corte es un clic.
+                    double cut = 1.0e9;
+                    for (const auto& pl : all)
+                    {
+                        const double end = std::llround (pl.q * spq) + (double) kit[(int) pl.cls].size();
+                        if (std::abs (s.start - end) < std::abs (cut)) cut = s.start - end;
+                    }
+                    std::cout << "  falso: " << getClassName (s.cls) << " genero " << genre << " q " << juce::String (s.start / spq, 2)
+                              << "  (" << juce::String ((s.start - nearest) / sr * 1000.0, 1) << " ms de " << getClassName (truth[nearest])
+                              << "; final de un sonido a " << juce::String (cut / sr * 1000.0, 1) << " ms)\n";
+                }
             }
 
             for (const auto& [pos, dominant] : truth)

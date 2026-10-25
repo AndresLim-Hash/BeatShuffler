@@ -233,4 +233,15 @@ namespace drumsynth
             default:                   return make (0.1);
         }
     }
+
+    /** Los sonidos de arriba acaban en seco (el cencerro y las congas a unos -24 dB): ese
+        corte es un clic con agudos que un detector fino ve como un golpe. Un fundido corto
+        al final, como el de un sample editado. */
+    Sound withFadeOut (Sound s, double seconds = 0.005)
+    {
+        const auto n = juce::jmin (s.size(), (size_t) (seconds * sr));
+        for (size_t i = 0; i < n; ++i)
+            s[s.size() - 1 - i] *= (float) i / (float) n;
+        return s;
+    }
 }

@@ -37,12 +37,46 @@ lo que el plugin hace, se indica como «aprox.».
    toms, platos, percusión) a resolución de semicorchea y de tresillo. El sample y el
    volumen no cuentan. Es `PatternGenerator::rhythmDistance`.
 
+## Fills reales (ronda 2)
+
+Para los géneros de batería tocada, el fill sale ahora de **fills reales** tocados
+por bateristas: los 517 fills de entrenamiento del *Groove MIDI Dataset*. Más
+información:
+- Cómo son esos fills por estilo: `docs/FILLS_DATOS.md`.
+- Cómo se eligen y se miden: `docs/AUDITORIA_RONDA2.md`.
+
+**Cómo se elige y se adapta el fill (`motifFill` en `PatternGenerator.cpp`):**
+- **Contexto:** se valora el tempo parecido, la densidad que pide la intensidad (relativa al estilo), la sensación ternaria o binaria, si hay toms grabados y el subestilo. Entre los 20 que mejor encajan, se elige al azar según lo bien que encajan.
+- **Adaptación:** se usa el final del fill si la zona es más corta. Con poca intensidad, menos notas fantasma. Se orquesta con los sonidos grabados (sin toms, los toms pasan a congas en estilos latinos o a la caja). Conserva el 60 % del desfase humano real.
+- **Variaciones** (del 20 % al 60 % de las veces; más en las familias con pocos fills grabados, como reggae con 13): el último tiempo sale de otro fill real que también encaja, si sigue la bajada de los toms, la subdivisión y una densidad parecida; o un tiempo de caja se toca en los toms (o al revés) con el mismo ritmo. En jazz no hay variaciones: empalmados, sus fills se parecían mucho menos a los reales (del 83 % al 69–71 %). Con ellas, los fills distintos en 48 tiradas pasan de 33 a 38 de media (reggae de 23 a 33) y los que parecen reales, del 69,7 % al 69,0 %.
+
+| Géneros | Fills reales de |
+|---|---|
+| Rock, Indie, Punk, Metal | rock (con punk) |
+| Pop, Disco | funk / soul / motown |
+| Funk, Afrobeat, Blues | funk, New Orleans, Purdie shuffle (+ jazz en blues) |
+| Hip Hop, Breakbeat | hip hop (+ funk en breakbeat) |
+| Jazz | jazz |
+| Reggae, Dancehall | reggae |
+| Salsa, Cha-cha-chá, Bolero | afrocubano (bembé, rumba) |
+| Samba, Bossa Nova | samba, baião |
+| Sin género | todos, según tempo y densidad |
+
+El 15 % de las tiradas usa los fills por función de abajo, para variar. Los géneros
+sin datos de bateristas usan siempre los fills por función: electrónica, urbano
+latino, merengue, bachata, cumbia, afro y amapiano.
+
+**Cambio de regla con datos:** en jazz, durante el fill seguía sonando el **ride**.
+En los fills reales de jazz los platos son solo el 5 % de los golpes y el hat de pie
+el 16 %, así que ahora sigue el **hat**. Los fills de jazz que «parecen reales»
+pasaron del 4 % al 83 %.
+
 ## Fills por función
 
-En el 50–65 % de las tiradas, según el género, el fill se construye combinando
-celdas al azar con una función musical. En el resto se usa un fill escrito de la
-biblioteca del género. Las líneas que el género no deja de tocar (el kick del house,
-la clave, la güira…) siguen sonando debajo, igual que antes.
+En los géneros sin datos reales, y en una parte de las tiradas de los demás, el
+fill se construye combinando celdas con una función musical. A veces se usa un fill
+escrito de la biblioteca del género. Las líneas que el género no deja de tocar (el
+kick del house, la clave, la güira…) siguen sonando debajo, igual que antes.
 
 | Función | Qué hace | Base |
 |---|---|---|
@@ -104,10 +138,37 @@ En «Funciones», el número es el peso relativo de cada función en ese género
 | Funk / Soul, Afrobeat | Lineal 3, anacrusa 2, toms 1, parada 1, llamada 1 (afrobeat) | Fills lineales (una voz cada vez) y notas fantasma muy suaves. | [Wikipedia: Linear drumming](https://en.wikipedia.org/wiki/Linear_drumming), [Mixdown: linear grooves](https://mixdownmag.com.au/features/columns/drum-lesson-linear-grooves/), [Funky Drummer: lesson 11](https://www.funkydrummer.com/school-of-funk/lesson-11) |
 | Jazz, Blues shuffle | Tresillo 3, anacrusa 2 (*setups* de kick y caja), toms 1 (blues 1,5) | Los fills de jazz se construyen sobre tresillos; el shuffle toca la 1.ª y 3.ª nota de cada tresillo. | [Modern Drummer: jazz triplet fill concepts](https://www.moderndrummer.com/?p=60817), [FreeDrumLessons: jazz drum fills](https://www.freedrumlessons.com/drum-lessons/jazz-drum-fills.php), [Vic Firth: lesson 23 (PDF)](https://ae.vicfirth.com/wp-content/uploads/FADrumset-lesson23.pdf) |
 
-### Sin género
+### Sin género (ronda 2: fusión con coherencia)
 
-Toms 2, anacrusa 2, subida 1, parada 1, lineal 1, redoble de hats 1. Son fills
-neutros hechos con los sonidos grabados, sin imponer ningún estilo.
+Sin género ya no es un adorno del patrón grabado. Así funciona (`freeVariation` en
+`PatternGenerator.cpp`):
+
+1. **Apoyos:** se leen de lo grabado (dónde cae el backbeat y si hay kick en el 1) y
+   no se tocan.
+2. **Donantes:** de los 49 géneros, solo los grooves que comparten esos apoyos. Por
+   ejemplo, con caja en 2 y 4: rock, pop, funk, house con palmas en 2 y 4, hip hop…
+3. **Mezcla:** se cambian líneas de **géneros distintos**: el pulso (hats, shaker o
+   ride) de uno, las síncopas de kick de otro y la percusión de un tercero. Con
+   intensidad baja 1 línea, media 2 y alta 3. La fusión entra poco a poco: con 0 %, en
+   ningún compás (casi igual que lo grabado); con poca intensidad, primero en el último
+   compás de la frase; desde el 35 %, en todos.
+4. **Transformaciones con riesgo** (desde el 15 %) en el último compás de la frase (y
+   en el segundo con riesgo alto):
+   - desplazar la línea una semicorchea;
+   - agrupar el pulso en 3+3+2;
+   - medio o doble tiempo;
+   - otro instrumento para el pulso;
+   - un hueco en la segunda mitad.
+5. **Coherencia:**
+   - sin dos golpes del mismo papel a menos de una fusa (salvo los redobles de hat);
+   - como mucho 1,5 veces los golpes que había;
+   - forma de frase A A A B (A B A C con mucho riesgo).
+6. **Fills:** reales, de cualquier estilo que encaje con el tempo y la densidad.
+
+Caos no cambia: sigue tirando golpes sin reglas.
+
+Fills por función que usa en el 15 % restante: toms 2, anacrusa 2, subida 1,
+parada 1, lineal 1, redoble de hats 1.
 
 ## Límites conocidos
 

@@ -91,17 +91,22 @@ int LayerSeparator::templateCount (DrumClass cls) const
 
 LayerSeparator::HighPresence LayerSeparator::highPresence (juce::int64 start, DrumClass cls) const
 {
+    // Tramas 2 y 3 (de ~5 a ~26 ms): el clic del kick ya ha pasado.
+    return bandPresence (start, cls, 5000.0, 16000.0, 2, 3);
+}
+
+LayerSeparator::HighPresence LayerSeparator::bandPresence (juce::int64 start, DrumClass cls, double loHz, double hiHz,
+                                                           int firstFrame, int lastFrame) const
+{
     HighPresence result;
     if (! hasTemplate (cls))
         return result;
 
     const auto& t = templates.at ((int) cls);
-    const int b0 = (int) std::ceil (5000.0 * n / sampleRate), b1 = juce::jmin (bins - 1, (int) (16000.0 * n / sampleRate));
+    const int b0 = juce::jmax (1, (int) std::ceil (loHz * n / sampleRate)), b1 = juce::jmin (bins - 1, (int) (hiHz * n / sampleRate));
     if (b1 <= b0)
         return result;
 
-    // Tramas 2 y 3 (de ~5 a ~26 ms): el clic del kick ya ha pasado.
-    constexpr int firstFrame = 2, lastFrame = 3;
     const auto V = magnitudes (audio, start, lastFrame + 1);
     double gain = 0.0, dot = 0.0, vv = 0.0, ww = 0.0;
     for (int f = firstFrame; f <= lastFrame; ++f)
@@ -213,21 +218,28 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
     if (K < 2 || length <= 0)
         return layers;
 
-    // Un grave sin plantilla (todos los kicks de la grabacion llevan un hat encima)
-    // con agudos que si la tienen: los agudos se ajustan solo en 5-16 kHz y el grave
-    // es lo que sobra.
+    // Un grave sin plantilla (todos los kicks de la grabacion llevan un hat encima, o la
+    // caja los tapa) con sonidos que si la tienen: esos se ajustan solo en su banda (los
+    // agudos en 5-16 kHz; una caja o unas palmas por encima de 250 Hz) y el grave es lo
+    // que sobra.
     auto isLow = [] (DrumClass c) { return c == DrumClass::Kick || c == DrumClass::Tom; };
     auto isHigh = [] (DrumClass c) { return c == DrumClass::ClosedHat || c == DrumClass::OpenHat || c == DrumClass::Shaker
                                          || c == DrumClass::Ride || c == DrumClass::Crash; };
-    bool residualMain = ! hasTemplate (classes.front()) && isLow (classes.front());
+    int residual = -1;
+    bool allHigh = true;
     for (int k = 0; k < K; ++k)
     {
         const auto c = classes[(size_t) k];
-        if (k == 0 && residualMain)
+        if (hasTemplate (c))
+        {
+            allHigh = allHigh && isHigh (c);
             continue;
-        if (! hasTemplate (c) || (residualMain && ! isHigh (c)))
-            return layers;
+        }
+        if (residual >= 0 || ! isLow (c))
+            return layers;   // mas de un sonido sin plantilla, o uno que no es grave
+        residual = k;
     }
+    const bool residualMain = residual >= 0;
 
     const int frames = (int) ((length + n / 2) / hop) + 2;
     const auto V = magnitudes (src, start, frames);
@@ -236,9 +248,9 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
     std::vector<std::vector<float>> W ((size_t) K);
     for (int k = 0; k < K; ++k)
     {
-        if (k == 0 && residualMain)
+        if (k == residual)
         {
-            W[0].assign ((size_t) frames * (size_t) bins, 0.0f);   // se rellena con lo que sobra
+            W[(size_t) k].assign ((size_t) frames * (size_t) bins, 0.0f);   // se rellena con lo que sobra
             continue;
         }
         const auto& t = templates.at ((int) classes[(size_t) k]);
@@ -257,26 +269,29 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
 
     // Volumen de cada capa en cada trama (NMF con plantillas fijas, regla multiplicativa)
     std::vector<float> gain ((size_t) K * (size_t) frames, 1.0f);
-    const int hf0 = (int) std::ceil (5000.0 * n / sampleRate), hf1 = juce::jmin (bins - 1, (int) (16000.0 * n / sampleRate));
+    const int hf0 = (int) std::ceil ((allHigh ? 5000.0 : 250.0) * n / sampleRate), hf1 = juce::jmin (bins - 1, (int) (16000.0 * n / sampleRate));
     for (int f = 0; residualMain && f < frames; ++f)
     {
         const float* v = V.data() + (size_t) f * bins;
-        for (int k = 1; k < K; ++k)
+        for (int k = 0; k < K; ++k)
         {
+            if (k == residual)
+                continue;
             const float* w = W[(size_t) k].data() + (size_t) f * bins;
             double num = 0.0, den = 1.0e-12;
             for (int b = hf0; b <= hf1; ++b) { num += (double) w[b] * v[b]; den += (double) w[b] * w[b]; }
             gain[(size_t) k * frames + (size_t) f] = (float) (num / den / (K - 1));
         }
-        auto* w0 = W[0].data() + (size_t) f * bins;
+        auto* wr = W[(size_t) residual].data() + (size_t) f * bins;
         for (int b = 0; b < bins; ++b)
         {
             double known = 0.0;
-            for (int k = 1; k < K; ++k)
-                known += gain[(size_t) k * frames + (size_t) f] * W[(size_t) k][(size_t) f * bins + (size_t) b];
-            w0[b] = (float) juce::jmax (1.0e-9, (double) v[b] - known);
+            for (int k = 0; k < K; ++k)
+                if (k != residual)
+                    known += gain[(size_t) k * frames + (size_t) f] * W[(size_t) k][(size_t) f * bins + (size_t) b];
+            wr[b] = (float) juce::jmax (1.0e-9, (double) v[b] - known);
         }
-        gain[(size_t) f] = 1.0f;
+        gain[(size_t) residual * frames + (size_t) f] = 1.0f;
     }
 
     for (int f = 0; ! residualMain && f < frames; ++f)

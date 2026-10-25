@@ -80,7 +80,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     sensitivity.setRange (0.0, 1.0, 0.01);
     sensitivity.setValue (processor.getSensitivity(), juce::dontSendNotification);
     sensitivity.setDoubleClickReturnValue (true, 0.5);
-    sensitivity.setTooltip ("Sensibilidad de deteccion: mas alto encuentra golpes mas suaves.\n"
+    sensitivity.setTooltip ("Sensibilidad de deteccion: lo suave que puede ser un golpe para contarlo. Mas alto: el detector ve hats y notas fantasma mas suaves, la IA descarta menos golpes dudosos y acepta fantasmas mas debiles (hasta -70 dB); mas bajo: solo los golpes claros.\n"
                             "Al cambiarla se vuelve a analizar y el patron vuelve al original.");
     sensitivity.onDragEnd = [this] { processor.setSensitivity ((float) sensitivity.getValue()); };
     sensitivity.onValueChange = [this]
@@ -158,7 +158,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     intensity.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     intensity.setRange (0.0, 1.0, 0.01);
     intensity.setDoubleClickReturnValue (true, 0.5);
-    intensity.setTooltip ("Intensidad: sin genero, 0% casi igual y 100% muy loco. Con genero, cuanta variacion dentro del genero (0% = su groove clasico tal cual)");
+    intensity.setTooltip ("Intensidad: cuanto se aparta la tirada. Con genero: 0% = el groove del genero mas parecido a lo grabado; mas alto = otros grooves del genero, variantes al final de la frase, adornos y fills mas largos. Sin genero: el riesgo (cuantas lineas se mezclan de otros estilos y cuanto se transforman). En FILL: lo complejo del fill. En CAOS: cuantos golpes y subdivisiones");
     intensity.onValueChange = [this] { changeGenerator ([this] (auto& s) { s.intensity = (float) intensity.getValue(); }); };
     addAndMakeVisible (intensity);
     styleCaption (intensityLabel, "INTENSIDAD");

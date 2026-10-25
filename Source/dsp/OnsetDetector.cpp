@@ -138,25 +138,88 @@ std::vector<juce::int64> OnsetDetector::detect (const std::vector<float>& mono, 
     std::vector<Candidate> candidates;
     int lastPeakFrame = -minGapFrames - 1;
 
+    // Banda aguda por separado (hats, shakers): el umbral general usa la media local
+    // del flujo y, en una linea de hats a semicorcheas, los golpes fuertes vecinos la
+    // suben tanto que los suaves quedan por debajo. Aqui se compara con la mediana
+    // local (que no se deja arrastrar por los vecinos fuertes), con su propia escala.
+    // Medido con BeatShufflerAudit ("hats"): el detector solo veia el 35 % de los hats
+    // de -18 a -27 dB y el 6 % de los de -27 a -36 dB.
+    const auto& high = bandFlux[(size_t) numBands - 1];
+    // Escala: un pico tipico de la banda (percentil 80 de sus picos), no el mayor: el
+    // agudo de una caja o un crash muy fuerte aplastaria los hats suaves.
+    float highRef = 0.15f * globalMax;
+    {
+        std::vector<float> peaks;
+        for (int f = 1; f + 1 < numFrames; ++f)
+            if (high[(size_t) f] > high[(size_t) f - 1] && high[(size_t) f] >= high[(size_t) f + 1] && high[(size_t) f] > 0.0f)
+                peaks.push_back (high[(size_t) f]);
+        if (peaks.size() >= 4)
+        {
+            const auto q = peaks.begin() + (std::ptrdiff_t) (0.8 * (double) (peaks.size() - 1));
+            std::nth_element (peaks.begin(), q, peaks.end());
+            highRef = juce::jmax (highRef, *q);
+        }
+    }
+    const float highDelta = 0.03f + (1.0f - sensitivity) * 0.12f;
+    const float highMult = 1.4f + (1.0f - sensitivity) * 0.6f;
+    std::vector<float> around;
+
+    // Senal por encima de 6 kHz (para comprobar que un golpe agudo trae energia nueva).
+    std::vector<float> highPassed = mono;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        juce::IIRFilter hp;
+        hp.setCoefficients (juce::IIRCoefficients::makeHighPass (sampleRate, 6000.0, 0.7071));
+        hp.processSamples (highPassed.data(), numSamples);
+    }
+    const double highContrast = 2.0 - 0.8 * sensitivity;   // de +3 dB a +0,8 dB (con la red y la perilla en el centro, +1,6 dB)
+
+    auto peakIn = [&] (const std::vector<float>& x, int f)
+    {
+        for (int j = juce::jmax (0, f - 2); j <= juce::jmin (numFrames - 1, f + 2); ++j)
+            if (j != f && (j < f ? x[(size_t) j] >= x[(size_t) f] : x[(size_t) j] > x[(size_t) f]))
+                return false;
+        return true;
+    };
+
+    // Picos que pasan el umbral general (con todas las bandas).
+    std::vector<bool> general ((size_t) numFrames, false);
+    for (int f = 0; f < numFrames; ++f)
+        if (peakIn (flux, f))
+        {
+            double mean = 0.0;
+            const int m0 = juce::jmax (0, f - meanRadius), m1 = juce::jmin (numFrames - 1, f + meanRadius);
+            for (int j = m0; j <= m1; ++j)
+                mean += flux[(size_t) j];
+            mean /= (m1 - m0 + 1);
+            general[(size_t) f] = flux[(size_t) f] >= delta + mult * (float) mean;
+        }
+
     for (int f = 0; f < numFrames; ++f)
     {
-        const float v = flux[(size_t) f];
-
-        bool isPeak = true;
-        for (int j = juce::jmax (0, f - 2); j <= juce::jmin (numFrames - 1, f + 2) && isPeak; ++j)
-            if (j != f && (j < f ? flux[(size_t) j] >= v : flux[(size_t) j] > v))
-                isPeak = false;
-
-        if (! isPeak || f - lastPeakFrame < minGapFrames)
+        if (f - lastPeakFrame < minGapFrames)
             continue;
 
-        double mean = 0.0;
-        const int m0 = juce::jmax (0, f - meanRadius), m1 = juce::jmin (numFrames - 1, f + meanRadius);
-        for (int j = m0; j <= m1; ++j)
-            mean += flux[(size_t) j];
-        mean /= (m1 - m0 + 1);
+        bool accepted = general[(size_t) f], onlyHigh = false;
+        int nextGeneral = -1;   // golpe claro poco despues de un pico solo agudo
+        if (! accepted && peakIn (high, f))
+        {
+            around.clear();
+            for (int j = juce::jmax (0, f - meanRadius); j <= juce::jmin (numFrames - 1, f + meanRadius); ++j)
+                if (std::abs (j - f) > 2)
+                    around.push_back (high[(size_t) j] / highRef);
+            if (! around.empty())
+            {
+                std::nth_element (around.begin(), around.begin() + (std::ptrdiff_t) (around.size() / 2), around.end());
+                accepted = high[(size_t) f] / highRef >= highDelta + highMult * around[around.size() / 2];
+                onlyHigh = accepted;
+            }
+            for (int j = f + 1; onlyHigh && nextGeneral < 0 && j <= juce::jmin (numFrames - 1, f + minGapFrames); ++j)
+                if (general[(size_t) j])
+                    nextGeneral = j;
+        }
 
-        if (v < delta + mult * (float) mean)
+        if (! accepted)
             continue;
 
         // --- 4. Afinado en el tiempo -----------------------------------------
@@ -217,6 +280,27 @@ std::vector<juce::int64> OnsetDetector::detect (const std::vector<float>& mono, 
         // 1 ms antes del ataque: ahi cae el fundido de entrada anti-clic.
         const int preRoll = (int) (0.001 * sampleRate);
         const auto onset = (juce::int64) juce::jmax (lowerLimit, startBlock * envBlock - preRoll);
+
+        // Un golpe que solo se ve en la banda aguda tiene que traer agudos nuevos: el
+        // chisporroteo de un plato o el bordon de una caja que se apagan tambien mueven
+        // el flujo agudo, pero sin sumar energia (despues <= antes).
+        if (onlyHigh)
+        {
+            const auto win = (juce::int64) (0.008 * sampleRate);
+            double after = 0.0, before = 0.0;
+            for (auto j = onset; j < juce::jmin ((juce::int64) numSamples, onset + win); ++j)
+                after += (double) highPassed[(size_t) j] * highPassed[(size_t) j];
+            for (auto j = juce::jmax ((juce::int64) 0, onset - win - (juce::int64) preRoll); j < onset - preRoll; ++j)
+                before += (double) highPassed[(size_t) j] * highPassed[(size_t) j];
+            if (after < highContrast * before)
+                continue;
+
+            // Con un golpe claro justo despues, el pico agudo solo vale si es su principio
+            // (el clic de un kick, a pocos ms). Mas lejos ocuparia la separacion minima y el
+            // golpe de verdad se perderia (BeatShufflerBench: cajas recortadas 23 ms antes).
+            if (nextGeneral >= 0 && (juce::int64) nextGeneral * hop - onset > (juce::int64) (0.010 * sampleRate))
+                continue;
+        }
 
         if (! candidates.empty() && onset - candidates.back().position < minGapSamples)
             continue;

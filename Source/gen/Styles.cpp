@@ -94,7 +94,7 @@ namespace
         { "metal",        "Metal",               band,        false, "KS",  "",     "",     0.00f, 0.00f, 0.00f, true,  100, 220, classic },
         { "funk",         "Funk / Soul",         band,        false, "KS",  "",     "",     0.40f, 0.05f, 0.10f, true,  90, 115, po },
         { "afrobeat",     "Afrobeat (Fela)",     band,        false, "KS",  "",     "",     0.10f, 0.00f, 0.00f, false, 100, 125, "Tony Allen (transcripcion de Joe Ospalla) + Pocket Operations" },
-        { "jazz",         "Jazz (swing)",        band,        false, "R",   "H",    "R",    0.20f, 0.00f, 0.00f, false, 100, 220, classic },
+        { "jazz",         "Jazz (swing)",        band,        false, "R",   "H",    "H",    0.20f, 0.00f, 0.00f, false, 100, 220, classic },
         { "blues",        "Blues shuffle",       band,        false, "K",   "S",    "",     0.10f, 0.00f, 0.00f, true,  80, 130, classic },
         { "afrotrad",     "Afro tradicional",    band,        false, "W",   "K",    "W",    0.00f, 0.00f, 0.00f, false, 100, 130, "Pocket Operations (Gahu, Shiko, Bouton, Soukous)" },
     };

@@ -336,12 +336,12 @@ int main (int argc, char** argv)
         for (float t : { 2.0f, 0.5f, 0.7f, bestT })
             run ("Sensibilidad " + juce::String (s, 1) + ", umbral " + (t > 1.0f ? juce::String ("-") : juce::String (t, 2)), true, t, s);
 
-    // Configuracion por defecto del plugin (detector +0,2 y descarte a 0,7)
+    // Configuracion por defecto del plugin (perilla en el centro: detector 0,7, descarte 0,7)
     Stats st;
     for (const auto& loop : loops)
         st.add (loop, DrumAnalyzer::analyze (loop.rec, AnalysisOptions {}).slices);
     std::cout << "  " << juce::String ("PLUGIN (por defecto)").paddedRight (' ', 38) << st.line() << std::endl;
-    md << "| **Plugin (por defecto: detector +0,2, descarte 0,7)** | " << juce::String (100.0 * st.found / juce::jmax (1, st.truthHits), 1) << " % | "
+    md << "| **Plugin (por defecto: perilla en el centro, detector 0,7, descarte 0,7)** | " << juce::String (100.0 * st.found / juce::jmax (1, st.truthHits), 1) << " % | "
        << juce::String (100.0 * st.falseSlices / juce::jmax (1, st.slices), 1) << " % | " << juce::String (100.0 * st.correct / juce::jmax (1, st.matched), 1) << " % | "
        << juce::String (100.0 * st.roleCorrect / juce::jmax (1, st.matched), 1) << " % |\n";
     bestT = 0.7f;

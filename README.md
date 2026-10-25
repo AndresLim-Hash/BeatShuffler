@@ -62,6 +62,8 @@ Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) 
 
 El hat que suena **a la vez que el kick** se busca también cuando la red no lo ve: se mide en los agudos (5-16 kHz, a partir de ~10 ms, donde el kick ya casi no suena) contra los hats limpios de la grabación. Así funciona aunque **todos** los kicks lleven un hat encima. Las **notas fantasma** de caja se buscan con un pase más sensible y solo se aceptan si tienen el timbre de la caja grabada; los golpes suaves que la red llamaba tom o timbal y suenan como la caja pasan a ser caja.
 
+**Fills reales:** *Groove MIDI Dataset*, J. Gillick, A. Roberts, J. Engel, D. Eck y D. Bamman, «Learning to Groove with Inverse Sequence Transformations» (ICML 2019), Google LLC, licencia **CC BY 4.0** (https://magenta.tensorflow.org/datasets/groove). Los 517 fills de entrenamiento van dentro del plugin como datos (`Source/gen/FillMotifs.inc`, generado con `tools/FillCorpus.cpp`).
+
 LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen licencia **CC BY-NC 4.0: solo uso no comercial**. Van dentro del plugin (`BeatShuffler.vst3/Contents/Resources/larsnet.bsnn`, convertidos con `tools/convert_larsnet.py`).
 
 ## Interfaz
@@ -75,15 +77,17 @@ LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen lice
 | Mute / solo / candado de un carril | Botones **M**, **S** y candado en la etiqueta de la fila (vista Carriles). Clic en el nombre: selecciona la fila |
 | Solo como en Ableton | Clic en **S**: solo ese carril (sustituye a los demás). **Ctrl** (Windows) o **Cmd** (Mac) + clic: añade o quita ese carril del solo sin tocar los otros. Otro clic en el único carril en solo lo quita. Al quitar el último solo vuelve la escucha normal, con los mutes como estaban. Un carril en mute no suena aunque esté en solo |
 | Medidor | IN = lo que entra de la pista, OUT = lo que sale. Clic para borrar el aviso de saturación |
+| SENSIBILIDAD | Lo suave que puede ser un golpe para contarlo. Mueve a la vez el detector (también la banda aguda, para los hats suaves), el descarte de golpes dudosos de la IA y el nivel mínimo de una nota fantasma (de −30 a −70 dB). En el centro, como antes; al cambiarla se vuelve a analizar |
+| INTENSIDAD | Cuánto se aparta la tirada. Con género: abre poco a poco el abanico de grooves del género (0 % = el más parecido a lo grabado) y añade variantes de frase, adornos y fills. Sin género: el riesgo de la fusión. En FILL: lo complejo del fill (sencillo o denso para su estilo). En CAOS: cuántos golpes |
 
 ## Cómo genera el dado
 
-**Sin género** (por defecto) varía lo grabado sin imponer ningún estilo: toma partes de otros compases grabados, cambia hats, mueve algún kick, añade notas fantasma, rota la percusión y remata las frases. El backbeat y el kick del 1 se respetan.
+**Sin género** (por defecto) es libertad con coherencia: lee los apoyos de lo grabado (dónde cae el backbeat, si hay kick en el 1) y no los toca; mezcla líneas de grooves de **distintos géneros que comparten esos apoyos** (el pulso de uno, las síncopas de kick de otro, la percusión de un tercero) y, con más intensidad, se arriesga con desplazamientos, agrupaciones 3+3+2, medio o doble tiempo y huecos, en forma de frase A A A B. Los fills son reales, del estilo que encaja con el tempo y la densidad. **Caos**, en cambio, no sigue reglas.
 
 Con un **género**, sus patrones mandan (`Source/gen/GrooveLibrary.cpp`, escritos como semicorcheas por instrumento, de 1, 2 o 4 compases):
 - Cada línea es **fija** (suena exactamente igual en cada compás: el kick a negras del house, el dembow, la clave), **núcleo** (siempre está; admite notas fantasma) o **libre** (adornos que pueden cambiar por los de otro groove del mismo género).
 - **Frase**: en bloques de 4 compases, el último (y con intensidad alta, el segundo) puede llevar una variante compatible del mismo género; nunca se mezclan clave 2-3 y 3-2 ni grooves de distinto backbeat.
-- **Fill**: los fills son del género y lo que el género no deja de tocar sigue sonando debajo (el kick del house y del reggaeton, la clave y la güira de la salsa, el llamador de la cumbia...). Tras el fill puede entrar un crash si el género lo usa. Además de los fills escritos, el dado **construye fills nuevos con la función que usa cada género** (subida de caja o palmas, bajada de toms, parada, redoble de hats, llamada de percusión, lineal, tresillo, carrera de kicks): ver [docs/GENEROS.md](docs/GENEROS.md), con las fuentes de cada género.
+- **Fill**: los fills son del género y lo que el género no deja de tocar sigue sonando debajo (el kick del house y del reggaeton, la clave y la güira de la salsa, el llamador de la cumbia...). Tras el fill puede entrar un crash si el género lo usa. En los géneros de batería tocada (rock, pop, funk, hip hop, jazz, reggae, latinos...), el fill sale casi siempre de **fills reales de bateristas** (*Groove MIDI Dataset*), elegidos por el tempo, la densidad que pide la intensidad y la sensación binaria o ternaria; a veces con el final de otro fill o con un tiempo en otros tambores, para no repetirse. En los demás, el dado **construye el fill con la función que usa cada género** (subida de caja o palmas, bajada de toms, parada, redoble de hats, llamada de percusión, lineal, tresillo, carrera de kicks): ver [docs/GENEROS.md](docs/GENEROS.md), con las fuentes de cada género.
 - **Intensidad**: cuánta variación hay *dentro* del género. 0 % = su groove clásico más parecido a lo grabado, tal cual.
 - **Caos** no sigue reglas.
 - **Cambia el ritmo, no el sample**: cada línea usa el sample que más suena en el patrón. Si una variación deja el ritmo casi igual, se añaden adornos que el género admite (redobles de hat, hat abierto al final de frase, notas fantasma, anacrusa de kick) sin tocar las líneas fijas.
@@ -121,7 +125,7 @@ Los archivos se guardan en `Documentos\BeatShuffler\Exports` (botón **CARPETA**
 
 ## Precisión del reconocimiento
 
-Con datos reales, ver la tabla de *Reconocimiento con IA* más arriba. `BeatShufflerBench` mide además el análisis completo con 48 loops sintéticos de pop/rock, house, latino y hip hop: con la red, el acierto dentro de loops sube del 87,8 % al **94,3 %**, la detección del 96,6 % al **97,6 %**, los golpes falsos bajan de 23 a **14**, kick, caja y palmas llegan al **100 %** y los hats al **97 %**. Tabla de la versión anterior (solo reglas), como referencia:
+Con datos reales, ver la tabla de *Reconocimiento con IA* más arriba. `BeatShufflerBench` mide además el análisis completo con 48 loops sintéticos de pop/rock, house, latino y hip hop: con la red, el acierto dentro de loops sube del 87,8 % al **95,0 %**, la detección del 96,6 % al **98,5 %**, los golpes falsos bajan de 23 a **14**, kick, caja y palmas llegan al **100 %**, el hat cerrado al **97 %** y el abierto al **95 %** (de los detectados). Desde la ronda 2 los sonidos sintéticos del banco acaban con un fundido de 5 ms: sin él, su corte en seco es un clic que el detector de agudos ve como golpe (ver `docs/AUDITORIA_RONDA2.md`). Tabla de la versión anterior (solo reglas), como referencia:
 
 | | Aislados | Dentro de loops |
 |---|---|---|
@@ -143,7 +147,7 @@ El shaker dentro de un loop suele salir como hat cerrado (mismo papel rítmico p
 | **FILL** | Remate al final de la zona (o del loop): 1 tiempo, 2 tiempos o 1 compás |
 | **CAOS** | Reorganiza sin reglas, con fusas y tresillos a intensidad alta |
 | **GÉNERO** | *Sin género* (varía lo grabado) o uno de los 49 géneros, agrupados por familias |
-| **INTENSIDAD** | Sin género: 0 % casi igual, 100 % muy loco. Con género: cuánta variación dentro del género |
+| **INTENSIDAD** | Sin género: el riesgo de la fusión (0 % casi igual; 100 %, cambia mucho pero mantiene los apoyos). Con género: cuánta variación dentro del género |
 | Candado | Clic en la etiqueta de la fila (Carriles) o en la leyenda de abajo: el dado no toca ese sonido |
 | **EVOLUCIONAR** | Mientras suena, cambia el patrón cada N compases, justo al empezar el compás. Al pararlo te quedas con lo que suena (Ctrl+Z vuelve a antes) |
 

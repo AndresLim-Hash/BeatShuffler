@@ -55,6 +55,7 @@ public:
     struct HighPresence { float level = 0.0f, match = 0.0f; };
     HighPresence highPresence (juce::int64 start, DrumClass cls) const;
 
+
 private:
     struct Template
     {
@@ -65,6 +66,7 @@ private:
     };
 
     std::vector<float> magnitudes (const juce::AudioBuffer<float>& src, juce::int64 start, int frames) const;
+    HighPresence bandPresence (juce::int64 start, DrumClass cls, double loHz, double hiHz, int firstFrame, int lastFrame) const;
 
     const juce::AudioBuffer<float>& audio;
     double sampleRate;

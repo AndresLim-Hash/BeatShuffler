@@ -48,6 +48,7 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/model/Pattern.cpp
     Source/gen/Styles.cpp
     Source/gen/GrooveLibrary.cpp
+    Source/gen/FillMotifs.cpp
     Source/gen/PatternGenerator.cpp
     Source/export/Exporter.cpp)
 
@@ -177,6 +178,16 @@ if(BEATSHUFFLER_BUILD_TESTS)
             juce::juce_dsp
             juce::juce_graphics
             juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Biblioteca de fills reales (Groove MIDI Dataset) -> Source/gen/FillMotifs.inc
+    juce_add_console_app(BeatShufflerFillCorpus PRODUCT_NAME "BeatShufflerFillCorpus")
+    target_sources(BeatShufflerFillCorpus PRIVATE tools/FillCorpus.cpp)
+    target_compile_definitions(BeatShufflerFillCorpus PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(BeatShufflerFillCorpus
+        PRIVATE
+            juce::juce_audio_basics
         PUBLIC
             juce::juce_recommended_config_flags)
 

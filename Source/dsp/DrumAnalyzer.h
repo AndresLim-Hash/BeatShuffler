@@ -24,15 +24,20 @@ juce::String getSeparationName (SeparationMode m);
 
 struct AnalysisOptions
 {
+    /** La perilla SENSIBILIDAD: cuan suave puede ser un golpe para contarlo (0..1).
+        Mueve a la vez las tres etapas que deciden si un golpe suave existe:
+          - el detector de inicios (umbrales general y de la banda aguda),
+          - el descarte de golpes falsos de la red (mas sensible = descarta menos),
+          - el nivel minimo de una nota fantasma (de -30 dB a -50 dB del golpe de caja).
+        0,5 = el comportamiento de antes. Ver detectorSensitivity / falseHitThreshold. */
     float sensitivity = 0.5f;
     SeparationMode separation = SeparationMode::Off;
     bool neural = true;                                  // red neuronal (si esta entrenada)
     const NeuralClassifier::Model* model = nullptr;      // nullptr: la integrada
     const UserLearning* learning = nullptr;              // correcciones del usuario
-    /** Con la red: el detector trabaja mas sensible (+0,2) y la red descarta los golpes
-        falsos con probabilidad >= 0,7. Medido con BeatShufflerValidate en maquinas no
-        vistas: los mismos golpes reales que antes y un 40 % menos de golpes falsos. */
-    float notHitThreshold = 0.7f;                        // >= 1: nunca descartar
+    /** Descarte de golpes falsos de la red. < 0: segun la sensibilidad (0,5 a 0,9; en el
+        centro 0,7, el elegido con BeatShufflerValidate). >= 1: nunca descartar. */
+    float notHitThreshold = -1.0f;
     bool boostDetection = true;
     /** Con separacion: otro sonido de la grabacion (con golpes limpios) cuenta como capa
         de un golpe si, al explicar el golpe con las plantillas, suena al menos con esta
@@ -47,6 +52,14 @@ struct AnalysisOptions
         ghostDistance: distancia de timbre maxima a su grupo (la de agrupar es 6). */
     bool ghostNotes = true;
     float ghostDistance = 7.0f;
+    /** Un golpe que suena a caja solo es (o lleva) kick si su energia nueva por debajo de
+        90 Hz llega a esta fraccion de la de los kicks de la grabacion. Sin ningun kick claro
+        (un stem de caja), si el grave es al menos el 3 % de su energia por debajo de 2 kHz.
+        Nunca se le quita el kick a un golpe que la red da como kick con 0,7 o mas. */
+    float kickPresence = 0.1f;
+    /** Y una caja lleva un kick debajo si ese grave nuevo llega a esta fraccion (y la red
+        le da al kick al menos 0,15: una caja grave puede tener grave por debajo de 90 Hz). */
+    float kickLayer = 0.4f;
     /** Avance 0..1 y que se esta haciendo; devolver false cancela. */
     std::function<bool (float, const juce::String&)> progress;
 };
@@ -59,6 +72,7 @@ struct AnalysisResult
     int falseHitsRemoved = 0;                          // golpes falsos del detector descartados por la IA
     int ghostsAdded = 0;                               // notas fantasma que el detector no habia visto
     int ghostsRelabelled = 0;                          // golpes suaves que pasan a ser la caja (no otro instrumento)
+    int kicksRelabelled = 0;                           // "kicks" sin kick de verdad (cajas con cuerpo) que pasan a caja
     bool cancelled = false;
     juce::String note;                                  // aviso para la interfaz (p. ej. HQ no disponible)
 };
@@ -68,6 +82,14 @@ class DrumAnalyzer
 {
 public:
     static AnalysisResult analyze (const Recording& recording, const AnalysisOptions& options);
+
+    /** Sensibilidad que recibe el detector de inicios. Con la red, el centro de la
+        perilla (0,5) da 0,7 como antes, pero sin la zona muerta de antes (de 0,8 a 1 la
+        perilla ya no hacia nada porque se sumaba 0,2 y se recortaba a 1). */
+    static float detectorSensitivity (const AnalysisOptions& options);
+
+    /** Probabilidad de "no es un golpe" a partir de la que se descarta un golpe. */
+    static float falseHitThreshold (const AnalysisOptions& options);
 
     /** Sin separacion (pruebas y analisis rapido). */
     static std::vector<Slice> analyze (const Recording& recording, float sensitivity)

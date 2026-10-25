@@ -1,5 +1,6 @@
 #include "gen/PatternGenerator.h"
 #include "gen/GrooveLibrary.h"
+#include "gen/FillMotifs.h"
 #include "model/Pattern.h"
 #include <functional>
 #include <map>
@@ -950,6 +951,282 @@ namespace
     }
 
     //==============================================================================
+    // Fills reales (Groove MIDI Dataset: 517 fills de un compas tocados por bateristas,
+    // ver Source/gen/FillMotifs.h). Para los generos con datos reales, el fill sale de
+    // uno de ellos elegido por el contexto (tempo, intensidad, sensacion ternaria o
+    // binaria, toms grabados, subestilo) y adaptado a lo grabado: se usa su final si el
+    // fill es mas corto, con poca intensidad se quitan fantasmas, se orquesta con los
+    // sonidos que hay y conserva parte del desfase humano. Asi no hay que inventar
+    // reglas: el fraseo, los acentos y la orquestacion son de bateristas de verdad.
+
+    float motifShare = 0.85f;   // parte de los fills que salen de fills reales (generos con datos)
+
+    struct MotifSource { const char* family; float weight; const char* prefer; };
+
+    /** Fills reales que encajan con cada genero; vacio = el genero no tiene datos. */
+    std::vector<MotifSource> motifSources (StyleId s)
+    {
+        using S = StyleId;
+        switch (s)
+        {
+            case S::Rock: case S::Indie:     return { { "rock", 1.0f, "rock" }, { "funk", 0.2f, "funk/rock" } };
+            case S::Punk:                    return { { "rock", 1.0f, "punk" } };
+            case S::Metal:                   return { { "rock", 1.0f, "punk" } };
+            case S::Pop:                     return { { "funk", 1.0f, "pop" }, { "rock", 0.5f, "rock" } };
+            case S::Disco:                   return { { "funk", 1.0f, "soul" } };
+            case S::Funk:                    return { { "funk", 1.0f, "funk" } };
+            case S::Afrobeat:                return { { "funk", 1.0f, "neworleans" }, { "latin", 0.3f, "afrocuban" } };
+            case S::Blues:                   return { { "funk", 1.0f, "purdieshuffle" }, { "jazz", 0.5f, "jazz" } };
+            case S::HipHop:                  return { { "hiphop", 1.0f, "hiphop" } };
+            case S::Breakbeat:               return { { "hiphop", 1.0f, "hiphop" }, { "funk", 0.5f, "funk" } };
+            case S::Jazz:                    return { { "jazz", 1.0f, "jazz" } };
+            case S::Reggae: case S::Dancehall: return { { "reggae", 1.0f, "reggae" } };
+            case S::Salsa: case S::ChaChaCha: case S::Bolero: return { { "latin", 1.0f, "afrocuban" } };
+            case S::Samba: case S::BossaNova: return { { "latin", 1.0f, "samba" }, { "latin", 0.5f, "baiao" } };
+            // Sin genero: fills reales de cualquier estilo; los elige el contexto (tempo, densidad).
+            case S::None:                    return { { "rock", 1.0f, "rock" }, { "funk", 1.0f, "funk" }, { "hiphop", 0.7f, "hiphop" },
+                                                      { "latin", 0.6f, "latin" }, { "reggae", 0.5f, "reggae" }, { "jazz", 0.4f, "jazz" } };
+            default:                         return {};
+        }
+    }
+
+    bool swingFeel (StyleId s)    { return s == StyleId::Jazz || s == StyleId::Blues; }
+
+    struct PlacedHit { double offset; char line; char pitch; float gain; bool ghost, accent; };
+    struct MotifFill { juce::String name; std::vector<PlacedHit> hits; };
+
+    std::optional<MotifFill> motifFill (Context& ctx, StyleId style, double lengthQ)
+    {
+        const auto sources = motifSources (style);
+        if (sources.empty() || lengthQ < 0.9)
+            return std::nullopt;
+
+        const float I = ctx.intensity;
+        const int beats = juce::jlimit (1, 4, (int) std::round (lengthQ));
+        const int from = (4 - beats) * 24;
+        const auto* allHits = getFillMotifHits();
+        const bool haveToms = ctx.voice ('T').valid();
+        const double recBpm = ctx.session.recording.bpm;
+
+        // Densidad que pide la intensidad, relativa al estilo: con poca, un fill sencillo
+        // para ese estilo (percentil 15 de sus fills reales); con mucha, uno denso (85).
+        // Un fill "sencillo" de hip hop es mas denso que uno de jazz o de reggae.
+        auto densityRange = [] (const char* family)
+        {
+            static std::map<juce::String, std::pair<float, float>> cache;
+            if (auto it = cache.find (family); it != cache.end())
+                return it->second;
+            std::vector<float> d;
+            for (int m = 0; m < getNumFillMotifs(); ++m)
+                if (juce::String (getFillMotif (m).family) == family)
+                    d.push_back ((float) getFillMotif (m).count / 4.0f);
+            std::sort (d.begin(), d.end());
+            const auto range = d.empty() ? std::make_pair (1.6f, 5.2f)
+                                         : std::make_pair (d[(size_t) (0.15 * (d.size() - 1))], d[(size_t) (0.85 * (d.size() - 1))]);
+            return cache[family] = range;
+        };
+
+        struct Scored { int index; double score; };
+        std::vector<Scored> scored;
+        for (int m = 0; m < getNumFillMotifs(); ++m)
+        {
+            const auto& motif = getFillMotif (m);
+            double w = 0.0;
+            for (const auto& src : sources)
+                if (juce::String (motif.family) == src.family)
+                    w = juce::jmax (w, (double) src.weight * (juce::String (motif.style).contains (src.prefer) ? 2.0 : 1.0));
+            if (w <= 0.0)
+                continue;
+
+            int n = 0, triplets = 0, toms = 0;
+            for (int k = motif.first; k < motif.first + motif.count; ++k)
+            {
+                const auto& h = allHits[k];
+                if (h.pos + 3 < from)
+                    continue;
+                ++n;
+                triplets += (h.pos % 6 != 0 && h.pos % 4 == 0) ? 1 : 0;
+                toms += h.line == 'T' ? 1 : 0;
+            }
+            if (n < 2)
+                continue;
+
+            const double density = (double) n / beats;
+            const double tripletShare = (double) triplets / n;
+            const auto [lo, hi] = densityRange (motif.family);
+            const float targetDensity = lo + (hi - lo) * I;
+            double s = w;
+            s *= std::exp (-2.0 * std::abs (std::log (juce::jmax (40.0, (double) motif.bpm) / juce::jmax (40.0, recBpm))));   // tempo parecido
+            s *= std::exp (-std::abs (density - targetDensity) / 1.5);                                                     // densidad de la intensidad
+            s *= swingFeel (style) ? (tripletShare > 0.15 ? 1.0 : 0.4) : (tripletShare > 0.4 ? 0.4 : 1.0);               // sensacion ternaria o binaria
+            if (! haveToms && toms > n / 2)
+                s *= 0.4;                                                                                                   // casi todo toms y no hay toms
+            scored.push_back ({ m, s });
+        }
+        if (scored.empty())
+            return std::nullopt;
+
+        // Entre los 20 que mejor encajan, al azar segun lo bien que encajan: variedad sin
+        // salirse del contexto.
+        std::sort (scored.begin(), scored.end(), [] (const Scored& a, const Scored& b) { return a.score > b.score; });
+        scored.resize (juce::jmin ((size_t) 20, scored.size()));
+        double total = 0.0;
+        for (const auto& c : scored) total += c.score;
+        double r = ctx.chance() * total;
+        int chosen = scored.back().index;
+        for (const auto& c : scored)
+            if ((r -= c.score) <= 0.0) { chosen = c.index; break; }
+
+        const auto& motif = getFillMotif (chosen);
+        std::vector<FillMotifHit> hits;
+        for (int k = motif.first; k < motif.first + motif.count; ++k)
+            if (allHits[k].pos + 3 >= from)
+                hits.push_back (allHits[k]);
+
+        // Variaciones, como las de un bateria que no repite igual un fill aprendido: el
+        // ultimo tiempo sale de otro fill real que tambien encaja, o un tiempo se toca con
+        // el mismo ritmo en otros tambores. Mas a menudo en las familias con pocos fills
+        // grabados (reggae, hip hop, latinos), para que no suenen siempre los mismos.
+        auto familySize = [] (const char* family)
+        {
+            static std::map<juce::String, int> cache;
+            if (auto it = cache.find (family); it != cache.end())
+                return it->second;
+            int n = 0;
+            for (int m = 0; m < getNumFillMotifs(); ++m)
+                n += juce::String (getFillMotif (m).family) == family ? 1 : 0;
+            return cache[family] = n;
+        };
+        auto tomRank = [] (char pitch) { return pitch == 'h' ? 0 : pitch == 'l' ? 2 : 1; };   // de agudo a grave
+
+        juce::String varied;
+        // Subdivision de un golpe dentro de su tiempo: +1 tresillo, -1 semicorchea, 0 las dos.
+        auto feelOf = [] (int pos) { const int p = pos % 24; return (p == 4 || p == 8 || p == 16 || p == 20) ? 1 : (p == 6 || p == 18) ? -1 : 0; };
+
+        // Los de jazz no: empalmados o reorquestados se parecen mucho menos a los reales (del
+        // 83 % al 69-71 % en BeatShufflerAudit, aun respetando los tresillos).
+        const bool jazz = juce::String (motif.family) == "jazz";
+        if (beats >= 2 && ! jazz && ctx.chance() < juce::jlimit (0.2, 0.6, 1.0 - familySize (motif.family) / 150.0))
+        {
+            if (ctx.chance() < 0.6)
+            {
+                // Final de otro fill: su ultimo tiempo, si sigue la bajada de los toms, la
+                // subdivision (tresillos o semicorcheas) y no cambia de golpe la densidad.
+                int lastTom = -1, beat3 = 0, feel3 = 0;
+                for (const auto& h : hits)
+                    if (h.pos < 72)
+                    {
+                        if (h.line == 'T') lastTom = tomRank (h.pitch);
+                        if (h.pos >= 48) { ++beat3; feel3 += feelOf (h.pos); }
+                    }
+                std::vector<Scored> endings;
+                double sum = 0.0;
+                for (const auto& c : scored)
+                {
+                    if (c.index == chosen)
+                        continue;
+                    const auto& m = getFillMotif (c.index);
+                    int n4 = 0, firstTom = -1, feel4 = 0;
+                    for (int k = m.first; k < m.first + m.count; ++k)
+                        if (allHits[k].pos >= 72)
+                        {
+                            if (n4 == 0 && allHits[k].line == 'T') firstTom = tomRank (allHits[k].pitch);
+                            feel4 += feelOf (allHits[k].pos);
+                            ++n4;
+                        }
+                    if (n4 == 0)
+                        continue;
+                    double w = c.score * std::exp (-std::abs (std::log ((n4 + 1.0) / (beat3 + 1.0))));
+                    if (lastTom >= 0 && firstTom >= 0 && firstTom < lastTom)
+                        w *= 0.3;   // los toms volverian a subir
+                    if (feel3 * feel4 < 0)
+                        w *= 0.1;   // de tresillos a semicorcheas (o al reves) en mitad del fill
+                    endings.push_back ({ c.index, w });
+                    sum += w;
+                }
+                if (! endings.empty())
+                {
+                    double pick = ctx.chance() * sum;
+                    int other = endings.back().index;
+                    for (const auto& c : endings)
+                        if ((pick -= c.score) <= 0.0) { other = c.index; break; }
+                    const auto& m = getFillMotif (other);
+                    hits.erase (std::remove_if (hits.begin(), hits.end(), [] (const FillMotifHit& h) { return h.pos >= 72; }), hits.end());
+                    for (int k = m.first; k < m.first + m.count; ++k)
+                        if (allHits[k].pos >= 72)
+                            hits.push_back (allHits[k]);
+                    varied = juce::String (" + final de ") + m.style;
+                }
+            }
+            else
+            {
+                // El mismo ritmo en otros tambores: un tiempo de caja pasa a un tom (en el
+                // sitio que deja bajar los toms), o uno de toms pasa a la caja.
+                const int beat = from <= 24 && ctx.chance() < 0.5 ? 1 : 2;
+                int snares = 0, toms = 0, before = -1, after = -1;
+                for (const auto& h : hits)
+                {
+                    const int b = h.pos / 24;
+                    if (b == beat && h.level > 0) { snares += h.line == 'S' ? 1 : 0; toms += h.line == 'T' ? 1 : 0; }
+                    if (h.line == 'T' && b < beat) before = tomRank (h.pitch);
+                    if (h.line == 'T' && b > beat && after < 0) after = tomRank (h.pitch);
+                }
+                if (snares >= 2 && toms == 0)
+                {
+                    int rank = before >= 0 ? before : after >= 0 ? after : beat - 1;
+                    if (after >= 0) rank = juce::jmin (rank, after);
+                    for (auto& h : hits)
+                        if (h.pos / 24 == beat && h.line == 'S' && h.level > 0)
+                        {
+                            h.line = 'T';
+                            h.pitch = rank == 0 ? 'h' : rank == 2 ? 'l' : 'm';
+                        }
+                    varied = " + caja en toms";
+                }
+                else if (toms >= 2 && snares == 0)
+                {
+                    for (auto& h : hits)
+                        if (h.pos / 24 == beat && h.line == 'T')
+                        {
+                            h.line = 'S';
+                            h.pitch = 0;
+                        }
+                    varied = " + toms en caja";
+                }
+            }
+        }
+
+        MotifFill fill;
+        fill.name = juce::String ("fill real: ") + motif.style + varied;
+        for (const auto& h : hits)
+        {
+            if (h.level == 0 && I < 0.3f && ctx.chance() < 0.6f)
+                continue;   // con poca intensidad, menos fantasmas
+            const double pos = (double) h.pos + 0.6 * (double) h.micro / 100.0;   // parte del desfase humano real
+            fill.hits.push_back ({ juce::jmax (0.0, pos - from) / 24.0, h.line, h.pitch,
+                                   h.level == 2 ? 1.0f : h.level == 1 ? 0.78f : 0.35f, h.level == 0, h.level == 2 });
+        }
+        return fill;
+    }
+
+    /** Linea del plugin que toca cada linea del fill real (con lo que hay grabado). */
+    char motifLine (Context& ctx, StyleId style, char line)
+    {
+        switch (line)
+        {
+            case 'T':
+            {
+                if (ctx.voice ('T').valid()) return 'T';
+                const auto& srcs = motifSources (style);
+                const bool latin = ! srcs.empty() && juce::String (srcs.front().family) == "latin";
+                return latin && ctx.voice ('P').valid() ? 'P' : 'S';
+            }
+            case 'O': return ctx.voice ('O').valid() ? 'O' : 'H';
+            default:  return line;
+        }
+    }
+
+    //==============================================================================
     // Fills
 
     /** Coloca un fill del genero que acaba en range.getEnd(). Las lineas 'keep' del
@@ -962,7 +1239,55 @@ namespace
         const int needed = juce::jmax (1, (int) std::round (range.getLength() / stepQ));
         const float I = ctx.intensity;
 
-        // Fill construido con una funcion del genero, o uno escrito de su biblioteca.
+        // 1. Fill real elegido por el contexto (generos con datos de bateristas).
+        if (ctx.chance() < motifShare)
+            if (auto motif = motifFill (ctx, style, range.getLength()))
+            {
+                std::set<char> lines;
+                for (auto& h : motif->hits)
+                {
+                    h.line = motifLine (ctx, style, h.line);
+                    if (ctx.voice (h.line).valid()) lines.insert (h.line);
+                }
+
+                std::set<char> keep;
+                if (skeleton != nullptr)
+                    for (const char* k = st.keep; *k != 0; ++k)
+                        if (skeleton->find (*k) != nullptr && ctx.voice (*k).valid() && lines.count (*k) == 0)
+                            keep.insert (*k);
+                const auto keepClasses = ctx.classesOf (keep);
+                for (auto it = lines.begin(); it != lines.end();)
+                {
+                    bool clash = false;
+                    for (auto c : ctx.voice (*it).classes) clash = clash || keepClasses.count (c) != 0;
+                    it = clash ? lines.erase (it) : std::next (it);
+                }
+
+                if (! lines.empty())
+                {
+                    ctx.removeIf (out, range, [&] (const PatternHit& h) { return keepClasses.count (ctx.classOf (h)) == 0; });
+                    for (const auto& h : motif->hits)
+                    {
+                        if (lines.count (h.line) == 0)
+                            continue;
+                        const double q = range.getStart() + h.offset;
+                        if (! inZone (q, range))
+                            continue;
+                        const StepHit sh { h.offset, h.gain, h.pitch, h.ghost, h.accent, 0 };
+                        ctx.add (out, ctx.pick (ctx.voice (h.line), sh), q, h.gain);
+                    }
+
+                    if (report != nullptr)
+                    {
+                        juce::String kept;
+                        for (char c : keep) kept << c;
+                        report->fills.push_back ({ range, motif->name, kept });
+                    }
+                    return range;
+                }
+            }
+
+        // 2. Fill construido con una funcion del genero, o uno escrito de su biblioteca.
         // De los escritos, la misma duracion pesa mas; los cortos van al final; de los
         // largos se usa su final.
         std::vector<Lines> candidates;
@@ -1103,23 +1428,23 @@ namespace
         const juce::String fixedChars (st.fixed), coreChars (st.core);
         auto isFree = [&] (char c) { return ! fixedChars.containsChar (c) && ! coreChars.containsChar (c); };
 
-        // 1. Groove principal. Con poca intensidad, uno de los mas parecidos a lo que suena.
+        // 1. Groove principal: los del genero ordenados por parecido a lo que suena; la
+        //    intensidad abre el abanico poco a poco (0 % = el mas parecido; 100 % = cualquiera,
+        //    segun su peso). Antes saltaba de golpe de "uno de los 3 mas parecidos" a
+        //    "cualquiera" al pasar del 30 %.
         int main = usable.front();
-        if (I < 0.3f && usable.size() > 1)
+        if (usable.size() > 1)
         {
             const auto now = grooveFromPattern (ctx.session, base, "ahora");
             auto ranked = usable;
             std::sort (ranked.begin(), ranked.end(), [&] (int a, int b)
                        { return similarity (now, grooves[(size_t) a]) + 0.04f * grooves[(size_t) a].weight
                               > similarity (now, grooves[(size_t) b]) + 0.04f * grooves[(size_t) b].weight; });
-            main = ranked[(size_t) ctx.pickIndex (juce::jmin (3, (int) ranked.size()))];
-        }
-        else
-        {
+            const int open = 1 + (int) std::round (I * (float) (ranked.size() - 1));
             std::vector<Lines> pickable;
-            for (int i : usable) pickable.push_back (grooves[(size_t) i]);
+            for (int k = 0; k < open; ++k) pickable.push_back (grooves[(size_t) ranked[(size_t) k]]);
             const auto* g = ctx.weightedPick (pickable);
-            main = usable[(size_t) (g - pickable.data())];
+            main = ranked[(size_t) (g - pickable.data())];
         }
 
         std::vector<int> compat;
@@ -1132,20 +1457,22 @@ namespace
         const auto bars = barsOf (ctx, zone);
         std::vector<int> skeleton ((size_t) bars.count, main), decor ((size_t) bars.count, main);
 
-        if (! compat.empty() && I >= 0.4f && bars.phrase > 1)
+        // Variante en el ultimo compas de la frase desde el 10 % (y en el segundo desde el
+        // 60 %), cada vez mas probable: la perilla cambia el resultado de forma continua.
+        if (! compat.empty() && I >= 0.1f && bars.phrase > 1)
             for (int b = 0; b < bars.count; ++b)
             {
                 const int p = b % bars.phrase;
-                const float pr = p == bars.phrase - 1 ? 0.35f + 0.65f * (I - 0.4f) / 0.6f
-                               : (p == 1 && bars.phrase == 4 && I >= 0.75f) ? 0.4f : 0.0f;
+                const float pr = p == bars.phrase - 1 ? (I - 0.1f) / 0.9f * 0.9f
+                               : (p == 1 && bars.phrase == 4 && I >= 0.6f) ? (I - 0.6f) / 0.4f * 0.5f : 0.0f;
                 if (ctx.chance() < pr)
                     skeleton[(size_t) b] = compat[(size_t) ctx.pickIndex ((int) compat.size())];
             }
 
-        if (! compat.empty() && I >= 0.5f)
+        if (! compat.empty() && I >= 0.3f)
             for (int ph = 0; ph < bars.count; ph += bars.phrase)
             {
-                const int donor = ctx.chance() < (I - 0.5f) * 1.4f ? compat[(size_t) ctx.pickIndex ((int) compat.size())] : main;
+                const int donor = ctx.chance() < (I - 0.3f) * 1.2f ? compat[(size_t) ctx.pickIndex ((int) compat.size())] : main;
                 for (int b = ph; b < juce::jmin (bars.count, ph + bars.phrase); ++b)
                     decor[(size_t) b] = donor;
             }
@@ -1236,9 +1563,9 @@ namespace
         }
 
         // 5. Adornos que el genero admite: nunca sobre una linea fija.
-        if (I > 0.4f)
+        if (I > 0.1f)
         {
-            const float amount = (I - 0.4f) / 0.6f;
+            const float amount = (I - 0.1f) / 0.9f;
             const char ghostLine = coreChars.containsChar ('S') ? 'S' : coreChars.containsChar ('C') ? 'C' : 0;
 
             if (ghostLine != 0 && st.ghostProb > 0.0f && ctx.voice (ghostLine).valid()
@@ -1661,6 +1988,303 @@ namespace
     }
 
     //==============================================================================
+    // Sin genero: fusion con coherencia. No sigue las reglas de ningun genero, pero
+    // tampoco tira golpes al azar (eso es Caos): mantiene los apoyos de lo grabado
+    // (el kick del 1 y el backbeat, donde esten) y mezcla lineas de grooves de
+    // CUALQUIER genero que compartan esos apoyos: el pulso de hats de uno, las sincopas
+    // de kick de otro, la percusion de un tercero. Con mas intensidad (riesgo), mas
+    // lineas cambiadas y transformaciones: desplazar una linea, agrupar el pulso en
+    // 3+3+2, medio o doble tiempo, otro instrumento para el pulso y huecos al final de
+    // la frase. La frase tiene forma (A A A B; con mucho riesgo, A B A C).
+
+    struct Donor { const Lines* lines; StyleId style; };
+
+    Pattern freeVariation (Context& ctx, const Pattern& base, juce::Range<double> zone, GenerationReport* report)
+    {
+        const float risk = ctx.intensity;
+        const double qpb = ctx.quartersPerBar;
+        const auto bars = barsOf (ctx, zone);
+
+        // 1. Apoyos de lo grabado.
+        const auto now = grooveFromPattern (ctx.session, base, "ahora");
+        const auto back = backSteps (now);
+        bool kickOnOne = false;
+        if (const auto* k = now.find ('K'))
+            kickOnOne = ! k->empty() && (*k)[0] != '.';
+
+        // 2. Grooves de todos los generos que comparten esos apoyos.
+        static std::vector<std::pair<StyleId, Lines>> all;
+        if (all.empty())
+            for (int s = 1; s < (int) StyleId::Count; ++s)
+                for (const auto& g : getLibrary ((StyleId) s).grooves)
+                    all.push_back ({ (StyleId) s, toLines (g) });
+
+        std::vector<Donor> donors;
+        for (const auto& [style, g] : all)
+        {
+            if (g.length() > 16 * 4)
+                continue;
+            const auto gb = backSteps (g);
+            const bool sameBack = back.empty() ? true : gb == back;
+            const auto* gk = g.find ('K');
+            const bool sameKick = ! kickOnOne || (gk != nullptr && ! gk->empty() && (*gk)[0] != '.');
+            if (sameBack && sameKick)
+                donors.push_back ({ &g, style });
+        }
+        if (donors.empty())
+            return neutralVariation (ctx, base, zone, report);
+
+        // 3. Que lineas se cambian: pulso, kick, percusion (de donantes distintos).
+        struct Swap { char kind; Donor donor; char line; };
+        auto pickDonorFor = [&] (std::initializer_list<char> lines, StyleId avoid) -> std::optional<std::pair<Donor, char>>
+        {
+            for (int attempt = 0; attempt < 24; ++attempt)
+            {
+                const auto& d = donors[(size_t) ctx.pickIndex ((int) donors.size())];
+                if (d.style == avoid && donors.size() > 1)
+                    continue;
+                for (char l : lines)
+                    if (d.lines->find (l) != nullptr && ctx.voice (l).valid())
+                        return std::make_pair (d, l);
+            }
+            return std::nullopt;
+        };
+
+        std::vector<Swap> swaps;
+        StyleId used = StyleId::None;
+        const int count = risk < 0.35f ? 1 : risk < 0.7f ? 2 : 3;
+        const char kinds[] = { 'H', 'K', 'P' };
+        int start = ctx.pickIndex (2);   // a veces el kick primero
+        for (int i = 0; i < 3 && (int) swaps.size() < count; ++i)
+        {
+            const char kind = kinds[(start + i) % 3];
+            const auto found = kind == 'H' ? pickDonorFor ({ 'H', 'Z', 'R', 'O' }, used)
+                             : kind == 'K' ? pickDonorFor ({ 'K' }, used)
+                                           : pickDonorFor ({ 'P', 'B', 'W', 'T', 'A', 'V', 'I' }, used);
+            if (found)
+            {
+                swaps.push_back ({ kind, found->first, found->second });
+                used = found->first.style;
+            }
+        }
+        if (swaps.empty())
+            return neutralVariation (ctx, base, zone, report);
+
+        auto roleMatches = [&] (char kind, const PatternHit& h)
+        {
+            const auto r = ctx.roleOf (h);
+            switch (kind)
+            {
+                case 'H': return r == Role::HatClosed || r == Role::HatOpen || (r == Role::Cymbal && ctx.classOf (h) == DrumClass::Ride);
+                case 'K': return r == Role::Kick;
+                default:  return r == Role::Perc || r == Role::Tom;
+            }
+        };
+
+        // 4. Forma de la frase: compases "A" con la fusion; el ultimo de cada frase (y con
+        //    mucho riesgo, tambien el segundo) lleva una transformacion mas.
+        Pattern out = base;
+        const int phrase = juce::jmax (1, bars.phrase);
+        enum class Tx { None, Shift, Grouping, Half, Double, Swap, Space };
+        auto pickTx = [&]
+        {
+            std::vector<Tx> options { Tx::Space, Tx::Half };
+            if (risk >= 0.45f) { options.push_back (Tx::Shift); options.push_back (Tx::Double); options.push_back (Tx::Swap); }
+            if (risk >= 0.6f)  { options.push_back (Tx::Grouping); }
+            return options[(size_t) ctx.pickIndex ((int) options.size())];
+        };
+        const Tx txB = pickTx(), txC = pickTx();
+        const Tx txAll = risk >= 0.8f && ctx.chance() < 0.5f ? pickTx() : Tx::None;   // mucho riesgo: toda la frase
+
+        // Cuantos compases llevan la fusion: con poco riesgo, primero el final de la frase
+        // (A A A B); con 0 %, ninguno (lo grabado tal cual); desde el 35 %, todos. Antes la
+        // fusion entraba en todos los compases ya con 0 % (cambiaba el 31 % del patron).
+        std::vector<bool> fused ((size_t) juce::jmax (0, bars.count), false);
+        {
+            std::vector<int> inPhrase { phrase - 1 };   // posiciones en la frase, de la que mas pide variacion a la que menos
+            for (int p = 1; p < phrase - 1; p += 2) inPhrase.push_back (p);
+            for (int p = 2; p < phrase - 1; p += 2) inPhrase.push_back (p);
+            if (phrase > 1) inPhrase.push_back (0);
+            std::vector<int> order;
+            for (int p : inPhrase)
+                for (int b = 0; b < bars.count; ++b)
+                    if (b % phrase == p) order.push_back (b);
+            const double want = juce::jlimit (0.0, 1.0, risk / 0.35) * (double) order.size();
+            const int n = (int) want + (ctx.chance() < want - std::floor (want) ? 1 : 0);
+            for (int k = 0; k < juce::jmin (n, (int) order.size()); ++k)
+                fused[(size_t) order[(size_t) k]] = true;
+        }
+
+        for (int b = 0; b < bars.count; ++b)
+        {
+            const int absBar = bars.first + b;
+            const double barStart = absBar * qpb;
+            const auto bar = zone.getIntersectionWith ({ barStart, barStart + qpb });
+            if (bar.isEmpty())
+                continue;
+
+            for (const auto& sw : swaps)
+            {
+                if (! fused[(size_t) b])
+                    break;
+                ctx.removeIf (out, bar, [&] (const PatternHit& h)
+                {
+                    if (! roleMatches (sw.kind, h)) return false;
+                    if (sw.kind == 'K' && kickOnOne && std::abs (h.ppq - barStart) < 0.03) return false;   // el kick del 1 se queda
+                    return true;
+                });
+                ctx.placeBar (out, *sw.donor.lines, { sw.line }, barStart, absBar, bar, risk * 0.6f);
+                if (sw.kind == 'K' && kickOnOne && ctx.has (DrumClass::Kick))
+                    ctx.add (out, ctx.voice ('K').main, barStart, 1.0f);
+            }
+
+            // Transformacion del compas (desde el 15 % de riesgo)
+            const int p = b % phrase;
+            Tx tx = txAll;
+            if (phrase > 1 && p == phrase - 1) tx = txB;
+            else if (phrase == 4 && p == 1 && risk >= 0.7f) tx = txC;
+            if (tx == Tx::None || risk < 0.15f)
+                continue;
+
+            const char kind = swaps.front().kind == 'K' && swaps.size() > 1 ? swaps[1].kind : swaps.front().kind;
+            auto lineHits = [&]
+            {
+                std::vector<int> idx;
+                for (int i = 0; i < (int) out.hits.size(); ++i)
+                    if (inZone (out.hits[(size_t) i].ppq, bar) && ! ctx.isLocked (out.hits[(size_t) i]) && roleMatches (kind, out.hits[(size_t) i])
+                        && ! (kind == 'K' && std::abs (out.hits[(size_t) i].ppq - barStart) < 0.03))
+                        idx.push_back (i);
+                return idx;
+            };
+
+            switch (tx)
+            {
+                case Tx::Shift:      // la linea una semicorchea mas tarde (otra conversacion con el backbeat)
+                    for (int i : lineHits())
+                    {
+                        auto& h = out.hits[(size_t) i];
+                        h.ppq = barStart + std::fmod (h.ppq - barStart + stepQ, qpb);
+                    }
+                    break;
+                case Tx::Half:       // medio tiempo: se queda un golpe de cada dos
+                {
+                    auto idx = lineHits();
+                    std::sort (idx.begin(), idx.end(), [&] (int a, int c) { return out.hits[(size_t) a].ppq < out.hits[(size_t) c].ppq; });
+                    std::vector<int> gone;
+                    for (size_t k = 1; k < idx.size(); k += 2)
+                        gone.push_back (out.hits[(size_t) idx[k]].id);
+                    out = PatternOps::remove (out, gone);
+                    break;
+                }
+                case Tx::Double:     // doble tiempo: cada golpe de la linea se repite una semicorchea despues
+                {
+                    std::vector<std::pair<int, double>> extra;
+                    for (int i : lineHits()) extra.push_back ({ out.hits[(size_t) i].sliceIndex, out.hits[(size_t) i].ppq + stepQ });
+                    for (const auto& [slice, q] : extra)
+                        if (inZone (q, bar) && ! occupied (ctx, out, q, [&] (const PatternHit& h) { return roleMatches (kind, h); }, 0.1))
+                            ctx.add (out, slice, q, 0.6f);
+                    break;
+                }
+                case Tx::Grouping:   // pulso agrupado 3+3+2 (acentos que cruzan el compas)
+                {
+                    const auto idx = lineHits();
+                    if (idx.empty()) break;
+                    const int slice = out.hits[(size_t) idx.front()].sliceIndex;
+                    std::vector<int> gone;
+                    for (int i : idx) gone.push_back (out.hits[(size_t) i].id);
+                    out = PatternOps::remove (out, gone);
+                    for (int s : { 0, 3, 6, 8, 11, 14 })
+                        if (s * stepQ < qpb - 1.0e-9 && inZone (barStart + s * stepQ, bar))
+                            ctx.add (out, slice, barStart + s * stepQ, (s == 0 || s == 8) ? 0.95f : 0.75f);
+                    break;
+                }
+                case Tx::Swap:       // el pulso en otro instrumento (ride, shaker, cencerro)
+                {
+                    DrumClass to = DrumClass::Count;
+                    for (auto c : { DrumClass::Ride, DrumClass::Shaker, DrumClass::Cowbell, DrumClass::Tambourine })
+                        if (ctx.has (c) && to == DrumClass::Count) to = c;
+                    if (to == DrumClass::Count) break;
+                    const int slice = ctx.loudest (to);
+                    for (int i : lineHits()) out.hits[(size_t) i].sliceIndex = slice;
+                    break;
+                }
+                case Tx::Space:      // hueco: la segunda mitad del compas sin esa linea
+                {
+                    std::vector<int> gone;
+                    for (int i : lineHits())
+                        if (out.hits[(size_t) i].ppq - barStart >= qpb * 0.5 - 1.0e-6) gone.push_back (out.hits[(size_t) i].id);
+                    out = PatternOps::remove (out, gone);
+                    break;
+                }
+                case Tx::None: break;
+            }
+
+            if (report != nullptr)
+                report->bars.push_back ({ barStart, -1, -1, 0 });
+        }
+
+        // 5. Coherencia: dos golpes del mismo papel a menos de una fusa, se queda el primero
+        //    (salvo el hat, que puede hacer redobles), y la densidad dentro de lo razonable.
+        {
+            std::sort (out.hits.begin(), out.hits.end(), [] (const PatternHit& a, const PatternHit& b) { return a.ppq < b.ppq; });
+            std::vector<int> gone;
+            std::map<int, double> last;
+            for (const auto& h : out.hits)
+            {
+                if (! inZone (h.ppq, zone)) continue;
+                const int role = (int) ctx.roleOf (h);
+                const auto it = last.find (role);
+                if (it != last.end() && h.ppq - it->second < 0.124 && role != (int) Role::HatClosed && ! ctx.isLocked (h))
+                    gone.push_back (h.id);
+                else
+                    last[role] = h.ppq;
+            }
+            out = PatternOps::remove (out, gone);
+
+            // Como mucho 1,5 veces los golpes de antes: fuera los hats y percusiones mas suaves
+            // (nunca el kick ni el backbeat).
+            int before = 0;
+            for (const auto& h : base.hits) before += inZone (h.ppq, zone) ? 1 : 0;
+            std::vector<std::pair<float, int>> weak;
+            int inside = 0;
+            for (const auto& h : out.hits)
+                if (inZone (h.ppq, zone))
+                {
+                    ++inside;
+                    const auto r = ctx.roleOf (h);
+                    if (! ctx.isLocked (h) && r != Role::Kick && r != Role::Back)
+                        weak.push_back ({ h.gain * (float) ctx.slices[(size_t) h.sliceIndex].velocity, h.id });
+                }
+            const int limit = (int) std::ceil (1.5 * before);
+            if (inside > limit)
+            {
+                std::sort (weak.begin(), weak.end());
+                std::vector<int> drop;
+                for (size_t k = 0; k < weak.size() && inside - (int) drop.size() > limit; ++k)
+                    drop.push_back (weak[k].second);
+                out = PatternOps::remove (out, drop);
+            }
+        }
+
+        // 6. Fills de frase: reales, de cualquier estilo que encaje con el tempo y la densidad.
+        if (risk >= 0.2f)
+            for (int b = 0; b < bars.count; ++b)
+            {
+                const bool atEnd = b == bars.count - 1;
+                const bool phraseEnd = bars.phrase == 4 && b % 4 == 3;
+                if ((! atEnd && ! phraseEnd) || ctx.chance() >= (atEnd ? 0.3f + 0.6f * risk : 0.1f + 0.5f * risk))
+                    continue;
+                const double barEnd = juce::jmin ((bars.first + b + 1) * qpb, zone.getEnd());
+                const double len = phraseFillLength (ctx, atEnd);
+                const juce::Range<double> range (juce::jmax (zone.getStart(), barEnd - len), barEnd);
+                if (range.getLength() >= stepQ - 1.0e-9 && ! applyFill (ctx, out, StyleId::None, nullptr, range, report).isEmpty())
+                    crashAfter (ctx, out, StyleId::None, barEnd, zone);
+            }
+
+        return out;
+    }
+
+    //==============================================================================
     Pattern chaos (Context& ctx, const Pattern& base, juce::Range<double> zone)
     {
         const float I = ctx.intensity;
@@ -1778,6 +2402,9 @@ namespace
 
         const auto& hat = ctx.voice ('H');
         const DrumClass hatCls = hat.valid() ? hat.cls : DrumClass::Count;
+        // Sin genero con poca intensidad: el kick y el backbeat son los apoyos de lo grabado,
+        // asi que los adornos solo tocan hats y percusion.
+        const bool keepAnchors = ! genre && ctx.intensity < 0.3f;
         const char backLine = coreChars.containsChar ('C') && ! coreChars.containsChar ('S') ? 'C' : 'S';
         const auto& back = ctx.voice (backLine);
 
@@ -1834,14 +2461,14 @@ namespace
                     ctx.add (out, ctx.loudest (DrumClass::OpenHat), at, 0.8f);
                 }
             }
-            else if (op == 2 && back.valid() && level (back.cls) >= 1 && (! genre || st.ghostProb > 0.0f))
+            else if (op == 2 && ! keepAnchors && back.valid() && level (back.cls) >= 1 && (! genre || st.ghostProb > 0.0f))
             {
                 // Nota fantasma de caja en una semicorchea debil libre.
                 const double q = b0 + (ctx.pickIndex ((int) std::round (qpb / stepQ) / 2) * 2 + 1) * stepQ;
                 if (inZone (q, zone) && ! occupied (ctx, out, q, [&] (const PatternHit& h) { return ctx.roleOf (h) == Role::Back; }, 0.13))
                     ctx.add (out, ctx.softest (back.cls), q, 0.3f);
             }
-            else if (op == 3 && ctx.has (DrumClass::Kick) && level (DrumClass::Kick) >= 1)
+            else if (op == 3 && ! keepAnchors && ctx.has (DrumClass::Kick) && level (DrumClass::Kick) >= 1)
             {
                 // Anacrusa de kick en la ultima semicorchea del compas.
                 const double q = b0 + qpb - stepQ;
@@ -1917,7 +2544,7 @@ Pattern PatternGenerator::generate (const Session& session, const Pattern& base,
     {
         case GenMode::Variation:
         {
-            auto out = genre ? genreVariation (ctx, base, zone, report) : neutralVariation (ctx, base, zone, report);
+            auto out = genre ? genreVariation (ctx, base, zone, report) : freeVariation (ctx, base, zone, report);
             ensureChange (ctx, base, out, zone, minimumChange (settings));
             return out;
         }
@@ -1927,6 +2554,11 @@ Pattern PatternGenerator::generate (const Session& session, const Pattern& base,
     }
 
     return base;
+}
+
+void PatternGenerator::setRealFillShare (float share)
+{
+    motifShare = juce::jlimit (0.0f, 1.0f, share);
 }
 
 double PatternGenerator::rhythmDistance (const Session& session, const Pattern& a, const Pattern& b, juce::Range<double> zone)

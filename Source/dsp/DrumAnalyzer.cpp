@@ -231,6 +231,21 @@ namespace
     }
 }
 
+float DrumAnalyzer::detectorSensitivity (const AnalysisOptions& options)
+{
+    const float s = juce::jlimit (0.0f, 1.0f, options.sensitivity);
+    if (! options.boostDetection)
+        return s;
+    return s < 0.5f ? 0.2f + s : 0.7f + 0.6f * (s - 0.5f);
+}
+
+float DrumAnalyzer::falseHitThreshold (const AnalysisOptions& options)
+{
+    if (options.notHitThreshold >= 0.0f)
+        return options.notHitThreshold;
+    return 0.5f + 0.4f * juce::jlimit (0.0f, 1.0f, options.sensitivity);
+}
+
 AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const AnalysisOptions& options)
 {
     AnalysisResult result;
@@ -264,8 +279,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
     const auto& model = options.model != nullptr ? *options.model : NeuralClassifier::builtIn();
     const bool neural = options.neural && model.isValid();
-    const float detectorSensitivity = neural && options.boostDetection ? juce::jmin (1.0f, options.sensitivity + 0.2f) : options.sensitivity;
-    const auto onsets = OnsetDetector::detect (mono, recording.sampleRate, detectorSensitivity);
+    const auto onsets = OnsetDetector::detect (mono, recording.sampleRate, neural ? detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
+    const float falseHit = falseHitThreshold (options);
 
     // --- 0. Pistas de LarsNet (modo HQ) -------------------------------------------
     StemSeparator::Stems stems;
@@ -377,7 +392,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         score (s, sincePrevious, f, out, sc);
 
         // La red dice que no es un golpe (eco, cola, doble disparo): se une al anterior.
-        if (neural && ! slices.empty() && out.notHit > options.notHitThreshold
+        if (neural && ! slices.empty() && out.notHit > falseHit
             && out.notHit > *std::max_element (out.classes.begin(), out.classes.end()))
         {
             auto& prev = slices.back();
@@ -397,11 +412,45 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     // En un loop el mismo sonido se repite: se promedian las puntuaciones de
     // todo el grupo (los golpes tapados por otros quedan corregidos por los
     // limpios) y se tiene en cuenta donde caen dentro del compas.
-    const auto clusters = clusterHits (features);
+    // Grave profundo (por debajo de 90 Hz; a 180 Hz, donde vive el cuerpo de una caja, el
+    // filtro ya quita 24 dB) y el grave NUEVO de un golpe: lo que hay en los 40 ms tras el
+    // inicio menos lo que ya sonaba en los 40 ms de antes (la cola del kick anterior no
+    // cuenta). Lo usan la decision de los grupos y el paso 2c.
+    std::vector<float> low = mono;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        juce::IIRFilter lp;
+        lp.setCoefficients (juce::IIRCoefficients::makeLowPass (recording.sampleRate, 90.0, 0.7071));
+        lp.processSamples (low.data(), (int) low.size());
+    }
+    const auto lowWindow = (juce::int64) (0.04 * recording.sampleRate);
+    auto lowEnergy = [&] (const Slice& s)
+    {
+        double after = 0.0, before = 0.0;
+        const auto len = juce::jmin (lowWindow, s.length);
+        for (auto j = s.start; j < juce::jmin ((juce::int64) numSamples, s.start + len); ++j)
+            after += (double) low[(size_t) j] * low[(size_t) j];
+        for (auto j = juce::jmax ((juce::int64) 0, s.start - len); j < s.start; ++j)
+            before += (double) low[(size_t) j] * low[(size_t) j];
+        return juce::jmax (0.0, after - before);
+    };
+    auto medianLow = [&] (const std::vector<int>& members)
+    {
+        std::vector<double> v;
+        for (int i : members) v.push_back (lowEnergy (slices[(size_t) i]));
+        if (v.empty()) return 0.0;
+        std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) (v.size() / 2), v.end());
+        return v[v.size() / 2];
+    };
+
+    const auto clusters = clusterHits (features);    std::vector<Classification> decisions (clusters.size());
+    std::vector<RhythmProfile> rhythms (clusters.size());
+    std::vector<std::array<float, numDrumClasses>> means (clusters.size());
     for (int g = 0; g < (int) clusters.size(); ++g)
     {
         const auto& cluster = clusters[(size_t) g];
-        std::array<float, numDrumClasses> mean {};
+        auto& mean = means[(size_t) g];
+        mean = {};
         for (int i : cluster.members)
             for (size_t c = 0; c < mean.size(); ++c)
                 mean[c] += scores[(size_t) i][c] / (float) cluster.members.size();
@@ -409,6 +458,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         if (cluster.members.size() >= 2 && recording.numerator % 2 == 0)
         {
             const auto rhythm = rhythmOf (cluster.members, slices, recording);
+            rhythms[(size_t) g] = rhythm;
             auto scale = [&mean] (DrumClass c, float factor) { mean[(size_t) c] *= factor; };
 
             const float k = neural ? 0.5f : 1.0f;   // la red ya acierta mucho: pistas mas suaves
@@ -446,14 +496,73 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
 
+        decisions[(size_t) g] = decision;
+    }
+
+    // Un grupo que solo suena en los tiempos 2 y 4 no es el kick si otro grupo hace de
+    // kick en los tiempos fuertes: es la caja (o palmas, aro) aunque la red dude por su
+    // cuerpo grave. Con el kick y la caja por encima de 0,5, el kick ganaba siempre.
+    if (neural)
+        for (int g = 0; g < (int) clusters.size(); ++g)
+        {
+            auto& d = decisions[(size_t) g];
+            const auto& rh = rhythms[(size_t) g];
+            if (d.cls != DrumClass::Kick || clusters[(size_t) g].members.size() < 2 || rh.backbeat < 0.75f || rh.downbeat > 0.1f)
+                continue;
+            bool otherKick = false;
+            for (int o = 0; o < (int) clusters.size(); ++o)
+                otherKick = otherKick || (o != g && decisions[(size_t) o].cls == DrumClass::Kick && clusters[(size_t) o].members.size() >= 2
+                                          && rhythms[(size_t) o].downbeat >= 0.4f);
+            const auto& mean = means[(size_t) g];
+            auto best = DrumClass::Snare;
+            for (auto c : { DrumClass::Clap, DrumClass::Rim })
+                if (mean[(size_t) c] > mean[(size_t) best]) best = c;
+
+            // Pero si sus golpes traen el grave nuevo de un kick, son kick + caja (en 2 y 4
+            // con kick a negras): siguen siendo kick, y la caja va de capa.
+            double kickRef = 0.0;
+            for (int o = 0; o < (int) clusters.size(); ++o)
+                if (o != g && decisions[(size_t) o].cls == DrumClass::Kick && rhythms[(size_t) o].downbeat >= 0.4f)
+                    kickRef = juce::jmax (kickRef, medianLow (clusters[(size_t) o].members));
+            const bool hasKicks = kickRef > 0.0 && medianLow (clusters[(size_t) g].members) >= 0.4 * kickRef;
+
+            if (otherKick && ! hasKicks && mean[(size_t) best] >= 0.3f)
+            {
+                d.cls = best;
+                d.confidence = juce::jlimit (0.0f, 1.0f, mean[(size_t) best]);
+            }
+        }
+
+    for (int g = 0; g < (int) clusters.size(); ++g)
+    {
+        const auto& cluster = clusters[(size_t) g];
         for (int i : cluster.members)
         {
+            // Un golpe del grupo que por si solo apenas es de ese tipo (una caja sola dentro
+            // de un grupo de kick + caja) se decide por su cuenta.
+            auto decision = decisions[(size_t) g];
+            int group = g;
+            if (neural && cluster.members.size() >= 2)
+            {
+                const auto& own = scores[(size_t) i];
+                const auto mine = decideNeural (own);
+                // Kick frente a caja no se decide aqui: un kick + caja con poco kick para la red
+                // seguiria siendo kick + caja. Lo decide el grave profundo (paso 2c).
+                const bool kickVsSnare = decision.cls == DrumClass::Kick
+                                      && (mine.cls == DrumClass::Snare || mine.cls == DrumClass::Clap || mine.cls == DrumClass::Rim);
+                if (! kickVsSnare && own[(size_t) decision.cls] < 0.3f && mine.cls != decision.cls && mine.confidence >= 0.6f && ! sameFamily (mine.cls, decision.cls))
+                {
+                    decision = mine;
+                    group = (int) clusters.size() + (int) mine.cls;   // los golpes sueltos del mismo tipo, juntos
+                }
+            }
+
             auto& s = slices[(size_t) i];
             s.cls = decision.cls;
             s.confidence = decision.confidence;
             s.midiNote = HitClassifier::midiNoteFor (decision.cls, features[(size_t) i]);
             s.pitchHz = features[(size_t) i].lowPeakHz;
-            s.group = g;
+            s.group = group;
 
             if (neural)
             {
@@ -607,6 +716,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         if (! refs.empty())
         {
             const auto sensitive = OnsetDetector::detect (mono, recording.sampleRate, 1.0f);
+            // La perilla tambien decide lo suave que puede ser una fantasma: de -30 dB a -70 dB.
+            const float minGhost = juce::Decibels::decibelsToGain (-(30.0f + 40.0f * juce::jlimit (0.0f, 1.0f, options.sensitivity)));
             const auto minGap = (juce::int64) (0.03 * recording.sampleRate);
             for (const auto o : sensitive)
             {
@@ -630,7 +741,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
                 float d = 0.0f;
                 const auto* r = nearest (f, d);
-                if (r == nullptr || d >= options.ghostDistance || f.peak > 0.5f * r->peak || f.peak < 0.003f * r->peak)
+                if (r == nullptr || d >= options.ghostDistance || f.peak > 0.5f * r->peak || f.peak < minGhost * r->peak)
                     continue;
                 if (neural && out.notHit > 0.5f)
                     continue;   // un eco o la cola de otro golpe
@@ -649,6 +760,117 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         }
     }
 
+    // --- 2c. Hay kick de verdad? -----------------------------------------------------
+    // Una caja con mucho cuerpo, o una caja sola dentro de un grupo de kick + caja,
+    // puede salir como kick (y luego partirse en kick + caja, con el cuerpo de la caja en
+    // el kick). El kick se oye en los graves profundos, por debajo de 90 Hz, donde el
+    // cuerpo de una caja casi no llega (a 180 Hz el filtro ya quita 24 dB): se mide esa
+    // energia en los primeros 40 ms y se compara con la de los kicks limpios de la
+    // propia grabacion. No decide por el rango de frecuencias en general: solo si a un
+    // golpe que tambien suena a caja le falta el kick que tienen los kicks de verdad.
+    std::vector<float> kickLevel (slices.size(), -1.0f);
+    if (neural && ! slices.empty())
+    {
+        auto snareScore = [&] (size_t i)
+        {
+            return juce::jmax (scores[i][(size_t) DrumClass::Snare], scores[i][(size_t) DrumClass::Clap], scores[i][(size_t) DrumClass::Rim]);
+        };
+
+        // Parte del golpe que es grave profundo: grave frente a la energia por debajo de
+        // 2 kHz de sus primeros 40 ms (asi un hat encima no lo diluye; y todo el grave, no
+        // solo el nuevo: un kick pegado a otro tiene poco grave nuevo). Una caja sobre la
+        // cola de un kick tambien sale con grave: por eso abajo, con kicks de referencia,
+        // basta con que la red apenas la oiga como kick. Medido con BeatShufflerAudit
+        // ("graves") en los samples de prueba: kicks, mediana 0,26 (con un hat encima,
+        // 0,24); cajas 0,006; el 75 % de las cajas mas graves, 0,015 o menos.
+        std::vector<float> below2k = mono;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            juce::IIRFilter lp;
+            lp.setCoefficients (juce::IIRCoefficients::makeLowPass (recording.sampleRate, 2000.0, 0.7071));
+            lp.processSamples (below2k.data(), (int) below2k.size());
+        }
+        auto deepShare = [&] (const Slice& s)
+        {
+            double lo = 0.0, all = 0.0;
+            for (auto j = s.start; j < juce::jmin ((juce::int64) numSamples, s.start + juce::jmin (lowWindow, s.length)); ++j)
+            {
+                lo += (double) low[(size_t) j] * low[(size_t) j];
+                all += (double) below2k[(size_t) j] * below2k[(size_t) j];
+            }
+            return lo / juce::jmax (1.0e-12, all);
+        };
+
+        // Referencia: el grave nuevo de lo que se llama kick (percentil 75: los kicks de
+        // verdad, tambien los de kick + caja, mandan sobre algun kick mal puesto). Solo
+        // vale si hay algun kick claro (la red lo da como kick y no como caja): en un stem
+        // de caja los unicos "kicks" pueden ser cajas con cuerpo, y se compararian consigo
+        // mismas. (El grave profundo no sirve para decidir si un kick es claro: algunos
+        // kicks agudos o de clic apenas tienen grave por debajo de 90 Hz.)
+        std::vector<double> refs;
+        bool cleanKick = false;
+        for (size_t i = 0; i < slices.size(); ++i)
+            if (slices[i].cls == DrumClass::Kick)
+            {
+                refs.push_back (lowEnergy (slices[i]));
+                cleanKick = cleanKick || (scores[i][(size_t) DrumClass::Kick] >= 0.5f && snareScore (i) < 0.4f);
+            }
+
+        const bool relative = cleanKick && refs.size() >= 3;
+        double ref = 1.0e-12;
+        if (relative)
+        {
+            const auto q = (size_t) (0.75 * (double) (refs.size() - 1));
+            std::nth_element (refs.begin(), refs.begin() + (std::ptrdiff_t) q, refs.end());
+            ref = juce::jmax (1.0e-12, refs[q]);
+        }
+
+        for (size_t i = 0; i < slices.size(); ++i)
+        {
+            auto& s = slices[i];
+            const bool snareLike = snareScore (i) >= 0.4f || s.cls == DrumClass::Snare || s.cls == DrumClass::Clap || s.cls == DrumClass::Rim;
+            // Sin kick claro, tambien los "kicks" de los que la red duda. Con kicks claros no:
+            // un hat encima diluye la parte grave (medido: kick+hat perdia kicks).
+            const bool doubtful = ! relative && s.cls == DrumClass::Kick && s.confidence < 0.5f;
+            if (! snareLike && ! doubtful)
+                continue;
+            if (relative && snareLike)
+                kickLevel[i] = (float) (lowEnergy (s) / ref);
+
+            // Le falta el grave nuevo de los kicks de la grabacion (y ademas casi no tiene
+            // grave, o la red apenas lo oye como kick: un kick que suena sobre la cola de otro
+            // tiene poco grave nuevo pero mucho grave) o, sin un kick claro con el que
+            // comparar, su propio grave profundo no llega al 3 % (no depende del volumen: un
+            // kick suave sigue siendo grave). Nunca si la red lo da claramente como kick (0,7
+            // o mas: con 0,6 se perdian kicks de kick + hat; con 0,7, ninguno).
+            const float kickScore = scores[i][(size_t) DrumClass::Kick];
+            const bool noKick = kickScore < 0.7f
+                             && (relative ? kickLevel[i] < options.kickPresence && (deepShare (s) < 0.05 || kickScore < 0.4f)
+                                          : deepShare (s) < 0.03);
+            if (s.cls == DrumClass::Kick && noKick)
+            {
+                auto best = DrumClass::Snare;
+                if (snareLike)
+                {
+                    for (auto c : { DrumClass::Clap, DrumClass::Rim })
+                        if (scores[i][(size_t) c] > scores[i][(size_t) best]) best = c;
+                }
+                else
+                {
+                    for (int c = 0; c < numDrumClasses; ++c)
+                        if ((DrumClass) c != DrumClass::Kick && scores[i][(size_t) c] > scores[i][(size_t) best]) best = (DrumClass) c;
+                }
+                s.cls = best;
+                s.confidence = juce::jlimit (0.0f, 1.0f, scores[i][(size_t) best]);
+                s.midiNote = HitClassifier::midiNoteFor (best, features[i]);
+                s.group = (int) clusters.size() + (int) best;
+                s.variant = NeuralClassifier::bestVariant (outputs[i], best);
+                s.reference = references.isLoaded() ? references.nearest (outputs[i].embedding, best) : -1;
+                ++result.kicksRelabelled;
+            }
+        }
+    }
+
     // --- 3. Velocidad MIDI relativa al golpe mas fuerte (curva suave en dB) -----
     float maxPeak = 0.0f;
     for (const auto& f : features)
@@ -662,6 +884,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
     for (size_t i = 0; i < slices.size(); ++i)
         slices[i].velocity = velocityFor (features[i].peak);
+
+
 
     // --- 3b. Margen antes del ataque ------------------------------------------------
     // El detector deja el inicio 1 ms antes del ataque (donde el golpe llega al 15 %
@@ -751,8 +975,18 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     continue;
                 if (soundsAlone.count (cls) == 0 && scores[i][(size_t) c] < 0.8f)
                     continue;
+                if (cls == DrumClass::Kick && kickLevel[i] >= 0.0f && kickLevel[i] < options.kickPresence)
+                    continue;   // suena a caja y no tiene el grave de un kick: no lleva kick debajo
                 cand.push_back ({ scores[i][(size_t) c], cls });
             }
+            // Al reves: una caja (o palmas, aro) con un grave nuevo como el de los kicks de la
+            // grabacion lleva un kick debajo aunque la red lo vea poco (la caja tapa el kick).
+            // Hacen falta las dos pruebas: una caja grave puede tener grave por debajo de 90 Hz.
+            const bool snareMain = slices[i].cls == DrumClass::Snare || slices[i].cls == DrumClass::Clap || slices[i].cls == DrumClass::Rim;
+            if (snareMain && kickLevel[i] >= options.kickLayer && scores[i][(size_t) DrumClass::Kick] >= 0.15f
+                && std::none_of (cand.begin(), cand.end(), [] (const auto& c) { return c.second == DrumClass::Kick; }))
+                cand.push_back ({ juce::jmin (0.99f, 0.5f + 0.5f * kickLevel[i]), DrumClass::Kick });
+
             std::sort (cand.rbegin(), cand.rend());
             for (size_t k = 0; k < cand.size() && extras[i].size() < 2; ++k)
             {
@@ -949,17 +1183,22 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             {
                 // Los sonidos sin golpes limpios en la grabacion (sin plantilla) se quedan
                 // dentro de la capa principal; los demas se separan igual (kick + palmas
-                // siempre juntos y un hat encima: sale el hat).
-                // Un kick o un tom sin plantilla puede quedarse con lo que sobra al quitar
-                // los agudos (ver LayerSeparator::separate).
-                const bool lowMain = classes.front() == DrumClass::Kick || classes.front() == DrumClass::Tom;
-                auto isHighClass = [] (DrumClass c) { return c == DrumClass::ClosedHat || c == DrumClass::OpenHat || c == DrumClass::Shaker
-                                                          || c == DrumClass::Ride || c == DrumClass::Crash; };
-                const bool residual = lowMain && ! separator.hasTemplate (classes.front());
+                // siempre juntos y un hat encima: sale el hat). Uno de ellos (kick o tom)
+                // puede ir sin plantilla: se queda con el grave que sobra al quitar los
+                // demas (ver LayerSeparator::separate).
                 std::vector<DrumClass> separable;
+                bool residualUsed = false;
                 for (size_t k = 0; k < classes.size(); ++k)
-                    if ((k == 0 && residual) || (separator.hasTemplate (classes[k]) && (! residual || isHighClass (classes[k]))))
+                {
+                    const bool lowClass = classes[k] == DrumClass::Kick || classes[k] == DrumClass::Tom;
+                    if (separator.hasTemplate (classes[k]))
                         separable.push_back (classes[k]);
+                    else if (lowClass && ! residualUsed)
+                    {
+                        separable.push_back (classes[k]);
+                        residualUsed = true;
+                    }
+                }
                 if (separable.size() >= 2 && separable.front() == classes.front())
                 {
                     classes = separable;
