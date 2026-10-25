@@ -1,5 +1,6 @@
 #include "model/Pattern.h"
 #include "dsp/PatternPlayer.h"
+#include <map>
 #include <set>
 
 namespace bs
@@ -147,7 +148,7 @@ Pattern makeOriginal (const Recording& rec, const std::vector<Slice>& slices)
         PatternHit h;
         h.id = p.nextId++;
         h.sliceIndex = (int) i;
-        h.ppq = wrap (rec.sampleToQuarter (slices[i].start), length);
+        h.ppq = wrap (rec.sampleToQuarter (slices[i].start + slices[i].attack), length);   // en el ataque
         p.hits.push_back (h);
     }
 
@@ -353,6 +354,20 @@ std::shared_ptr<PlaybackSnapshot> buildSnapshot (const Recording& rec, const std
         return snap;
     }
 
+    // Fundido de entrada de cada recorte: 1 ms dentro del margen antes del ataque. Si
+    // no hay margen (un golpe justo al empezar la grabacion), muy corto, para no
+    // suavizar el ataque. La salida de un recorte dura lo mismo que la entrada del que
+    // le sigue en la grabacion: asi las dos curvas suman 1.
+    const int fullFade = crossfadeSamples (rec.sampleRate);
+    auto fadeInOf = [&] (const Slice& s)
+    {
+        return juce::jlimit (juce::jmax (1, fullFade / 10), fullFade, s.attack - fullFade);
+    };
+    std::map<juce::int64, int> fadeInAt;   // inicio -> entrada (las capas de un golpe comparten inicio)
+    for (const auto& s : slices)
+        if (s.hasAttack())
+            fadeInAt[s.start] = fadeInOf (s);
+
     for (const auto& h : pattern.hits)
     {
         if (! juce::isPositiveAndBelow (h.sliceIndex, (int) slices.size()) || h.gain <= 0.0f)
@@ -363,8 +378,19 @@ std::shared_ptr<PlaybackSnapshot> buildSnapshot (const Recording& rec, const std
         if (! mix.isAudible (s.cls))
             continue;
 
-        snap->events.push_back ({ wrap (groove.warp (h.ppq), snap->loopLengthQuarters),
-                                  s.audioStart(), s.length, h.gain, getInfo (s.cls).chokeGroup, (int) s.cls, s.isLayer() ? 1 : 0 });
+        // El ataque cae en la posicion del golpe; el recorte empieza un poco antes y
+        // suena fadeOut muestras de mas, apagandose.
+        int fadeIn = 0, fadeOut = 0;
+        if (s.hasAttack())
+        {
+            fadeIn = fadeInOf (s);
+            const auto next = fadeInAt.find (s.start + s.length);
+            fadeOut = next != fadeInAt.end() ? next->second : fullFade;
+        }
+        const double lead = (double) s.attack / snap->sourceSamplesPerQuarter;
+        snap->events.push_back ({ wrap (groove.warp (h.ppq) - lead, snap->loopLengthQuarters),
+                                  s.audioStart(), s.length + fadeOut, h.gain, getInfo (s.cls).chokeGroup, (int) s.cls, s.isLayer() ? 1 : 0,
+                                  fadeIn, fadeOut, s.attack });
     }
 
     std::sort (snap->events.begin(), snap->events.end(),

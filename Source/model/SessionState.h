@@ -23,11 +23,31 @@ struct Slice
     float electronic = -1.0f;   // probabilidad de sonido electronico (-1 = sin dato)
     int reference = -1;         // sonido de referencia mas parecido (ReferenceLibrary)
     juce::int64 layerStart = -1;// >= 0: capa separada (su audio esta en Recording::layers)
+    /** Muestras desde el inicio del recorte hasta el ataque (el punto que cae en la
+        cuadricula). Antes del ataque hay un margen de silencio o de cola para el
+        fundido de entrada. 0 = proyecto de una version anterior (ataque 1 ms despues
+        del inicio, sin margen tras el final). */
+    int attack = 0;
 
     bool isLayer() const noexcept               { return layerStart >= 0; }
     /** Donde empieza su audio (en la grabacion o en las capas separadas). */
     juce::int64 audioStart() const noexcept     { return isLayer() ? layerStart : start; }
+    /** Recorte con ataque medido: tras el final hay audio para el fundido cruzado
+        (en las capas separadas, guardado a continuacion de cada capa). */
+    bool hasAttack() const noexcept             { return attack > 0; }
+    /** Desde donde lo analiza el clasificador (1 ms antes del ataque, como el detector). */
+    juce::int64 analysisOffset (double sampleRate) const noexcept
+    {
+        return hasAttack() ? (juce::int64) juce::jmax (0, attack - (int) std::lround (0.001 * sampleRate)) : 0;
+    }
 };
+
+/** Fundido cruzado entre recortes seguidos: la entrada de uno y la salida del
+    anterior, sobre el margen antes del ataque (curvas complementarias que suman 1). */
+inline int crossfadeSamples (double sampleRate) noexcept
+{
+    return juce::jmax (1, (int) std::lround (0.001 * sampleRate));
+}
 
 /** Audio grabado mas el contexto musical del DAW en el momento de grabar. */
 struct Recording

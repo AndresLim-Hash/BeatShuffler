@@ -8,8 +8,9 @@ namespace bs::Exporter
 
 namespace
 {
-    // El recorte empieza 1 ms antes del ataque (pre-roll): la nota MIDI va en el ataque.
-    constexpr double preRollSeconds = 0.001;
+    // La nota MIDI va en el ataque. La posicion de los golpes ya es la del ataque,
+    // salvo en proyectos de versiones anteriores: alli el recorte empezaba 1 ms antes.
+    constexpr double legacyPreRollSeconds = 0.001;
 
     juce::AudioPlayHead::PositionInfo positionAt (double ppq, double bpm, int num, int den)
     {
@@ -91,15 +92,15 @@ juce::MidiFile buildMidi (const Session& session, const Groove& groove, bool ori
     seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (rec.numerator, rec.denominator), 0);
 
     const double loop = rec.lengthInQuarters();
-    const double attackOffset = preRollSeconds * rec.bpm / 60.0;   // en negras
-    const double noteLength = 0.25;                                // semicorchea
+    const double legacyOffset = legacyPreRollSeconds * rec.bpm / 60.0;   // en negras
+    const double noteLength = 0.25;                                      // semicorchea
 
     auto addNote = [&] (double q, const Slice& s, float gain)
     {
         if (! mix.isAudible (s.cls))
             return;
 
-        q = std::fmod (q + attackOffset, loop);
+        q = std::fmod (q + (s.hasAttack() ? 0.0 : legacyOffset), loop);
         if (q < 0.0) q += loop;
 
         const int velocity = juce::jlimit (1, 127, (int) std::round (s.velocity * juce::jmin (gain, 1.5f)));
@@ -113,7 +114,7 @@ juce::MidiFile buildMidi (const Session& session, const Groove& groove, bool ori
     if (original)
     {
         for (const auto& s : session.slices)
-            addNote (rec.sampleToQuarter (s.start), s, 1.0f);
+            addNote (rec.sampleToQuarter (s.start + s.attack), s, 1.0f);
     }
     else
     {

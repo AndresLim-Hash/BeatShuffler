@@ -223,7 +223,7 @@ void PatternPlayer::triggerRange (double from, double to, double hostSamplesPerQ
         for (; it != events.end() && it->ppq < b; ++it)
         {
             const int delay = (int) std::llround (delayBase + (it->ppq - a) * hostSamplesPerQuarter);
-            startVoice (it->srcStart, it->srcLength, 0.0, juce::jmax (0, delay), it->gain, it->chokeGroup, it->tag, it->source);
+            startVoice (it->srcStart, it->srcLength, 0.0, juce::jmax (0, delay), it->gain, it->chokeGroup, it->tag, it->source, it->fadeIn, it->fadeOut, it->attack);
         }
     };
 
@@ -254,7 +254,7 @@ void PatternPlayer::chase (double loopPos, double hostSamplesPerQuarter) noexcep
 
             if (elapsedSrc < (double) e.srcLength)
             {
-                startVoice (e.srcStart, e.srcLength, elapsedSrc, 0, e.gain, e.chokeGroup, e.tag, e.source);
+                startVoice (e.srcStart, e.srcLength, elapsedSrc, 0, e.gain, e.chokeGroup, e.tag, e.source, e.fadeIn, e.fadeOut, e.attack);
                 break;
             }
         }
@@ -262,7 +262,7 @@ void PatternPlayer::chase (double loopPos, double hostSamplesPerQuarter) noexcep
 }
 
 void PatternPlayer::startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
-                                int chokeGroup, int tag, int source) noexcept
+                                int chokeGroup, int tag, int source, int fadeIn, int fadeOut, int attack) noexcept
 {
     if (current == nullptr || srcLength <= 0)
         return;
@@ -309,13 +309,29 @@ void PatternPlayer::startVoice (juce::int64 srcStart, juce::int64 srcLength, dou
     target->end = srcEnd;
     target->delay = delay;
     target->gain = gain;
-    // Entrada: 1 ms, que cae en el pre-roll antes del ataque (no lo suaviza);
-    // al empezar a mitad de un golpe, 3 ms. Salida: hasta 6 ms, sin pasar de
-    // una cuarta parte del recorte, para que la cola no se corte en seco.
     const double srcRate = current->sourceSampleRate;
-    target->fadeInTotal = juce::jmax (1, (int) ((offsetIntoSlice > 0.0 ? 0.003 : 0.001) * hostSampleRate));
+    if (fadeIn > 0)
+    {
+        // Fundido cruzado: la entrada ocupa el margen antes del ataque y la salida las
+        // fadeOut muestras de mas tras el final (el margen del recorte siguiente), con
+        // curvas que suman 1. Al empezar a mitad de un golpe: si aun no ha llegado el
+        // ataque, la entrada acaba en el ataque; si ya sono, 3 ms.
+        const double toAttack = (double) attack - offsetIntoSlice;
+        const double fadeInSrc = offsetIntoSlice <= 0.0 ? (double) fadeIn
+                               : toAttack > 0.0 ? juce::jlimit (0.0001 * srcRate, 0.003 * srcRate, toAttack)
+                                                : 0.003 * srcRate;
+        target->fadeInTotal = juce::jmax (1, (int) std::lround (fadeInSrc * hostSampleRate / srcRate));
+        target->fadeLength = juce::jlimit (1.0, juce::jmax (1.0, (double) srcLength * 0.5), (double) juce::jmax (1, fadeOut));
+    }
+    else
+    {
+        // Versiones anteriores. Entrada: 1 ms, que cae en el pre-roll antes del ataque;
+        // al empezar a mitad de un golpe, 3 ms. Salida: hasta 6 ms, sin pasar de
+        // una cuarta parte del recorte, para que la cola no se corte en seco.
+        target->fadeInTotal = juce::jmax (1, (int) ((offsetIntoSlice > 0.0 ? 0.003 : 0.001) * hostSampleRate));
+        target->fadeLength = juce::jlimit (1.0, juce::jmax (1.0, 0.006 * srcRate), (double) srcLength * 0.25);
+    }
     target->fadeIn = target->fadeInTotal;
-    target->fadeLength = juce::jlimit (1.0, juce::jmax (1.0, 0.006 * srcRate), (double) srcLength * 0.25);
     target->release = -1;
     target->chokeGroup = chokeGroup;
     target->chokeAt = -1;

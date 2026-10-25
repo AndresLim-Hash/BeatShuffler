@@ -93,7 +93,8 @@ public:
     // --- Mute / solo por carril ----------------------------------------------
     const bs::MixState& getMixState() const noexcept     { return mix; }
     void toggleMute (bs::DrumClass);
-    void toggleSolo (bs::DrumClass);
+    /** additive = Ctrl / Cmd + clic (ver MixState::clickSolo). */
+    void toggleSolo (bs::DrumClass, bool additive = false);
 
     enum class ViewMode : int { Wave, Lanes };
     ViewMode getViewMode() const noexcept                { return viewMode; }
@@ -145,7 +146,8 @@ private:
     void rebuildPlayback();
     void performEdit (EditState after, const juce::String& actionName);
     void restoreEditState (const EditState& state);
-    bs::Pattern generate (const bs::Pattern& base, juce::uint32 seed) const;
+    /** Tirada del dado sin repetir lo que sonaba, las ultimas tiradas ni 'avoid'. */
+    bs::Pattern generate (const bs::Pattern& base, juce::uint32 seed, const std::vector<bs::Pattern>& avoid = {});
     void startEvolving();
     void stopEvolving();
     void queueNextEvolution();
@@ -166,6 +168,7 @@ private:
 
     bs::GeneratorSettings genSettings;
     juce::Random seedSource;
+    std::vector<bs::Pattern> recentRolls;   // ultimas tiradas (para no repetirse); se vacia con cada analisis
 
     std::vector<bs::Pattern> candidates;
     bs::Pattern candidateBase;

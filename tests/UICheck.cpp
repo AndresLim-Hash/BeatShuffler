@@ -425,6 +425,12 @@ private:
                         "S deja sonar solo el kick");
                 const auto soloStems = bs::Exporter::classesInPattern (processor->getSession(), processor->getMixState());
                 report (soloStems.size() == 1 && soloStems[0] == bs::DrumClass::Kick, "con el solo, solo se exporta el kick");
+                click (*pv, laneButton (bs::DrumClass::ClosedHat, true), juce::ModifierKeys::commandModifier);
+                report (processor->getMixState().isAudible (bs::DrumClass::Kick) && processor->getMixState().isAudible (bs::DrumClass::ClosedHat)
+                            && ! processor->getMixState().isAudible (bs::DrumClass::OpenHat),
+                        "Ctrl / Cmd + clic en S anade el hat al solo");
+                click (*pv, laneButton (bs::DrumClass::Kick, true));
+                report (processor->getMixState().solo == (1u << (int) bs::DrumClass::Kick), "clic normal en S: solo exclusivo otra vez");
                 break;
             }
 

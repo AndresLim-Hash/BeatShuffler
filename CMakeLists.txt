@@ -180,6 +180,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # Auditoria medible: deteccion por escenarios, recorte y fundidos, diversidad del dado.
+    juce_add_console_app(BeatShufflerAudit PRODUCT_NAME "BeatShufflerAudit")
+    target_sources(BeatShufflerAudit PRIVATE tests/Audit.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerAudit PRIVATE Source)
+    target_compile_definitions(BeatShufflerAudit PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerAudit
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Comprueba la separacion HQ con mezclas de golpes reales.
     juce_add_console_app(BeatShufflerSepCheck PRODUCT_NAME "BeatShufflerSepCheck")
     target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp)

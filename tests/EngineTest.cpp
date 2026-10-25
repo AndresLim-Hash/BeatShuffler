@@ -227,12 +227,13 @@ int main()
         ++expectedHits;
         const auto local = start - recStart;
 
+        // El ataque de cada recorte (lo que cae en la cuadricula) frente al golpe real
         const Slice* best = nullptr;
         for (const auto& s : slices)
-            if (best == nullptr || std::abs (s.start - local) < std::abs (best->start - local))
+            if (best == nullptr || std::abs (s.start + s.attack - local) < std::abs (best->start + best->attack - local))
                 best = &s;
 
-        const double errMs = best != nullptr ? std::abs ((double) (best->start - local)) / sr * 1000.0 : 1.0e9;
+        const double errMs = best != nullptr ? std::abs ((double) (best->start + best->attack - local)) / sr * 1000.0 : 1.0e9;
 
         if (errMs < 10.0)
         {
@@ -285,14 +286,7 @@ int main()
     session.recording = rec;
     session.slices = slices;
 
-    auto snap = std::make_shared<PlaybackSnapshot>();
-    snap->audio = rec.audio;
-    snap->sourceSampleRate = rec.sampleRate;
-    snap->sourceSamplesPerQuarter = rec.samplesPerQuarter();
-    snap->loopLengthQuarters = rec.lengthInQuarters();
-    snap->startPpq = rec.startPpq;
-    for (const auto& s : slices)
-        snap->events.push_back ({ rec.sampleToQuarter (s.start), s.start, s.length, 1.0f });
+    std::shared_ptr<const PlaybackSnapshot> snap = PatternOps::buildSnapshot (rec, slices, PatternOps::makeOriginal (rec, slices), Groove {});
 
     PatternPlayer player;
     player.prepare (sr);
@@ -319,7 +313,21 @@ int main()
         errEnergy += (double) (rendered[(size_t) i] - a) * (rendered[(size_t) i] - a);
     }
     const double snrDb = 10.0 * std::log10 (sigEnergy / juce::jmax (1.0e-20, errEnergy));
-    check (snrDb > 25.0, "reconstruccion fiel: SNR " + juce::String (snrDb, 1) + " dB (solo difiere en los fundidos)");
+    if (juce::SystemStats::getEnvironmentVariable ("BS_VERBOSE", {}).isNotEmpty())
+    {
+        for (int i = 0; i < (int) expectedLen; ++i)
+        {
+            const float e = std::abs (rendered[(size_t) i] - rec.audio->getSample (0, i));
+            if (e < 0.01f) continue;
+            juce::int64 nearest = 0; int idx = -1;
+            for (size_t k = 0; k < slices.size(); ++k)
+                if (slices[k].start <= i) { nearest = slices[k].start; idx = (int) k; }
+            std::cout << "  err " << e << " @" << i << " slice " << idx << " +" << (i - nearest) << " att " << (idx >= 0 ? slices[(size_t) idx].attack : -1)
+                      << " " << (idx >= 0 ? getClassName (slices[(size_t) idx].cls) : juce::String()) << std::endl;
+            i += 200;
+        }
+    }
+    check (snrDb > 60.0, "reconstruccion fiel: SNR " + juce::String (snrDb, 1) + " dB (fundidos cruzados que suman el original)");
 
     // Arranque a mitad de compas: los golpes en curso deben sonar (chase).
     {
@@ -465,6 +473,43 @@ int main()
         for (const auto& e : snapSwing->events)
             hatShifted = hatShifted || (std::abs (e.ppq - 0.5) < 1.0e-9 && e.chokeGroup == getInfo (DrumClass::ClosedHat).chokeGroup);
         check (hatShifted, "el patron que suena incluye el swing y el grupo de corte");
+
+        // Solo como en Ableton
+        {
+            using C = DrumClass;
+            MixState m;
+            auto only = [&m] (std::initializer_list<C> on)
+            {
+                for (int c = 0; c < numDrumClasses; ++c)
+                {
+                    const bool want = std::find (on.begin(), on.end(), (C) c) != on.end();
+                    if (m.isAudible ((C) c) != want) return false;
+                }
+                return true;
+            };
+
+            m.clickSolo (C::Kick, false);
+            check (only ({ C::Kick }), "solo: un clic deja sonar solo ese carril");
+            m.clickSolo (C::Snare, false);
+            check (only ({ C::Snare }) && ! m.isSolo (C::Kick), "solo: un clic en otro carril sustituye al anterior");
+            m.clickSolo (C::Kick, true);
+            m.clickSolo (C::ClosedHat, true);
+            check (only ({ C::Snare, C::Kick, C::ClosedHat }), "solo: Ctrl / Cmd + clic anade carriles");
+            m.clickSolo (C::Kick, true);
+            check (only ({ C::Snare, C::ClosedHat }), "solo: Ctrl / Cmd + clic quita uno y los demas siguen en solo");
+            m.clickSolo (C::OpenHat, false);
+            check (only ({ C::OpenHat }), "solo: un clic normal con varios en solo deja solo el nuevo");
+            m.clickSolo (C::OpenHat, false);
+            check (m.solo == 0 && m.isAudible (C::Kick) && m.isAudible (C::OpenHat), "solo: otro clic en el unico carril en solo lo quita");
+
+            m.muted = 1u << (int) C::Tom;
+            m.clickSolo (C::Kick, true);
+            m.clickSolo (C::Kick, true);
+            check (m.solo == 0 && ! m.isAudible (C::Tom) && m.isAudible (C::Kick) && m.isMuted (C::Tom),
+                   "solo: al quitar el ultimo solo vuelve la escucha normal con los mutes intactos");
+            m.clickSolo (C::Tom, false);
+            check (! m.isAudible (C::Tom) && ! m.isAudible (C::Kick), "solo: un carril en mute no suena aunque este en solo");
+        }
     }
 
     // --- 6. Corte por instrumento -------------------------------------------
@@ -1065,7 +1110,7 @@ int main()
             err += (double) (full.getSample (0, i) - a) * (full.getSample (0, i) - a);
         }
         const double snr = 10.0 * std::log10 (sig / juce::jmax (1.0e-20, err));
-        check (snr > 20.0, "el patron original exportado suena como la grabacion (SNR " + juce::String (snr, 1) + " dB)");
+        check (snr > 50.0, "el patron original exportado suena como la grabacion (SNR " + juce::String (snr, 1) + " dB)");
 
         // Stems: uno por sonido y sumados dan la mezcla exacta
         const auto classes = Exporter::classesInPattern (es);
@@ -1097,7 +1142,7 @@ int main()
             if (! m.isNoteOn()) continue;
             ++notes;
             notesOk = notesOk && m.getChannel() == 10;
-            const double expected = (0.75 + 0.001 * bpm / 60.0) * 960.0;
+            const double expected = 0.75 * 960.0;   // la posicion del golpe es la de su ataque
             positionOk = positionOk || (std::abs (m.getTimeStamp() - expected) < 1.0 && m.getNoteNumber() == slices[(size_t) es.pattern.hits[1].sliceIndex].midiNote);
         }
         check (notes == (int) es.pattern.hits.size() && notesOk && midi.getTimeFormat() == 960,
@@ -1218,7 +1263,7 @@ int main()
             auto layerSnap = PatternOps::buildSnapshot (ls.recording, ls.slices, ls.pattern, Groove {}, MixState {});
             bool hasLayerEvent = false;
             for (const auto& e : layerSnap->events)
-                hasLayerEvent = hasLayerEvent || (e.source == 1 && e.srcStart == 0 && e.srcLength == seg);
+                hasLayerEvent = hasLayerEvent || (e.source == 1 && e.srcStart == 0 && e.srcLength == seg + e.fadeOut);
             check (hasLayerEvent && layerSnap->layers == ls.recording.layers, "la capa separada suena desde su propio audio");
         }
 

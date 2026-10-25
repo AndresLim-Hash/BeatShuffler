@@ -10,7 +10,7 @@ Plugin VST3 (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta
 | **IA local** (sin conexión): 23 familias, 21 variantes, acústico/electrónico y descarte de golpes falsos, entrenada con ~63.000 samples | |
 | **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (red LarsNet en C++) | |
 | **Aprende de tus correcciones** y puede corregir todos los golpes iguales de una vez | |
-| Reproducción sincronizada, con corte por instrumento y fundidos anti-clic | |
+| Reproducción sincronizada, con corte por instrumento y fundidos cruzados que no tocan el ataque (el recorte empieza 2 ms antes de donde sube el golpe) | |
 | Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
 | **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
 | **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
@@ -35,12 +35,14 @@ Cada golpe pasa por una red neuronal (110 rasgos → 192 → 96 → 46 salidas) 
 
 | | Versión con reglas | Ahora |
 |---|---|---|
-| Familia correcta | 65,1 % | **88,7 %** |
-| Papel rítmico correcto | 71,8 % | **91,2 %** |
-| Golpes reales encontrados | 89,8 % | 89,5 % |
-| Trozos falsos | 16,5 % | **9,8 %** |
+| Familia correcta | 65,1 % | **88,8 %** |
+| Papel rítmico correcto | 71,8 % | **91,3 %** |
+| Golpes reales encontrados | 89,8 % | 90,0 % |
+| Trozos falsos | 16,5 % | **9,6 %** |
 | Batería acústica real, golpes sueltos / en loops | 44 % / 46 % | **98 % / 92 %** |
 | Variante correcta / origen acústico-electrónico | – | **93 % / 95 %** |
+
+**Auditoría** (`BeatShufflerAudit`): escenarios concretos (kick + hat a la vez, notas fantasma, reverb, golpes densos, percusión latina, stems), recorte y fundidos, y variedad del dado, comparados con la versión anterior en [docs/AUDITORIA.md](docs/AUDITORIA.md).
 
 Para reentrenar: `python -I tools/catalog_samples.py <colección> catalog.csv` y `BeatShufflerTrain --zenodo <carpeta> --catalog catalog.csv --out Source/dsp/ClassifierModel.inc --refs models/references.bsref --docs docs --root <colección>`.
 ### Aprende de tus correcciones
@@ -54,8 +56,11 @@ Clic derecho en un golpe → elige el tipo. Con **Todos los iguales (N golpes)**
 | **NO** | Cada golpe tal cual |
 | **FAST** | Aprende el sonido de cada instrumento de sus golpes limpios en tu propia grabación y separa los golpes con capas (NMF con plantillas + máscaras de Wiener). Rápido |
 | **HQ** | Además separa toda la grabación con **LarsNet** (kick, caja, toms, hi-hat, platos), una red de separación implementada en C++ dentro del plugin. Kick y toms salen muy limpios y la pista del kick ayuda a no confundir cajas con kicks. Tarda unos segundos (unos 4 s por cada 12 s de audio) |
+| **STEM** | La grabación es **un solo instrumento** (una pista de caja, de toms, de hats...): no se separan capas y todos los golpes quedan en la misma familia (la de la mayoría). Evita, por ejemplo, que un tom grave salga como kick |
 
 Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) y las capas suman exactamente el golpe original. Caja y hat cerrado se separan siempre con el método FAST (LarsNet los mezcla).
+
+El hat que suena **a la vez que el kick** se busca también cuando la red no lo ve: se mide en los agudos (5-16 kHz, a partir de ~10 ms, donde el kick ya casi no suena) contra los hats limpios de la grabación. Así funciona aunque **todos** los kicks lleven un hat encima. Las **notas fantasma** de caja se buscan con un pase más sensible y solo se aceptan si tienen el timbre de la caja grabada; los golpes suaves que la red llamaba tom o timbal y suenan como la caja pasan a ser caja.
 
 LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen licencia **CC BY-NC 4.0: solo uso no comercial**. Van dentro del plugin (`BeatShuffler.vst3/Contents/Resources/larsnet.bsnn`, convertidos con `tools/convert_larsnet.py`).
 
@@ -68,6 +73,7 @@ LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen lice
 | Qué hace cada control | Pasa el ratón por encima: lo explica la barra de abajo y un tooltip |
 | Zoom en el patrón | **Ctrl + rueda**; rueda para desplazarse; **Ctrl+0** para verlo entero |
 | Mute / solo / candado de un carril | Botones **M**, **S** y candado en la etiqueta de la fila (vista Carriles). Clic en el nombre: selecciona la fila |
+| Solo como en Ableton | Clic en **S**: solo ese carril (sustituye a los demás). **Ctrl** (Windows) o **Cmd** (Mac) + clic: añade o quita ese carril del solo sin tocar los otros. Otro clic en el único carril en solo lo quita. Al quitar el último solo vuelve la escucha normal, con los mutes como estaban. Un carril en mute no suena aunque esté en solo |
 | Medidor | IN = lo que entra de la pista, OUT = lo que sale. Clic para borrar el aviso de saturación |
 
 ## Cómo genera el dado
@@ -77,11 +83,13 @@ LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen lice
 Con un **género**, sus patrones mandan (`Source/gen/GrooveLibrary.cpp`, escritos como semicorcheas por instrumento, de 1, 2 o 4 compases):
 - Cada línea es **fija** (suena exactamente igual en cada compás: el kick a negras del house, el dembow, la clave), **núcleo** (siempre está; admite notas fantasma) o **libre** (adornos que pueden cambiar por los de otro groove del mismo género).
 - **Frase**: en bloques de 4 compases, el último (y con intensidad alta, el segundo) puede llevar una variante compatible del mismo género; nunca se mezclan clave 2-3 y 3-2 ni grooves de distinto backbeat.
-- **Fill**: los fills son del género y lo que el género no deja de tocar sigue sonando debajo (el kick del house y del reggaeton, la clave y la güira de la salsa, el llamador de la cumbia...). Tras el fill puede entrar un crash si el género lo usa.
+- **Fill**: los fills son del género y lo que el género no deja de tocar sigue sonando debajo (el kick del house y del reggaeton, la clave y la güira de la salsa, el llamador de la cumbia...). Tras el fill puede entrar un crash si el género lo usa. Además de los fills escritos, el dado **construye fills nuevos con la función que usa cada género** (subida de caja o palmas, bajada de toms, parada, redoble de hats, llamada de percusión, lineal, tresillo, carrera de kicks): ver [docs/GENEROS.md](docs/GENEROS.md), con las fuentes de cada género.
 - **Intensidad**: cuánta variación hay *dentro* del género. 0 % = su groove clásico más parecido a lo grabado, tal cual.
 - **Caos** no sigue reglas.
+- **Cambia el ritmo, no el sample**: cada línea usa el sample que más suena en el patrón. Si una variación deja el ritmo casi igual, se añaden adornos que el género admite (redobles de hat, hat abierto al final de frase, notas fantasma, anacrusa de kick) sin tocar las líneas fijas.
+- **Sin repeticiones**: cada tirada se aleja de lo que sonaba y de las 6 anteriores (se prueban hasta 10 semillas); las 4 propuestas también son distintas entre sí.
 
-La prueba automática comprueba **14.112 compases y 2.672 fills** de los 49 géneros: las líneas fijas exactas, el núcleo presente y la base sonando durante los fills.
+La prueba automática comprueba **14.112 compases y 2.619 fills** de los 49 géneros: las líneas fijas exactas, el núcleo presente y la base sonando durante los fills.
 
 ### Géneros
 
@@ -113,7 +121,7 @@ Los archivos se guardan en `Documentos\BeatShuffler\Exports` (botón **CARPETA**
 
 ## Precisión del reconocimiento
 
-Con datos reales, ver la tabla de *Reconocimiento con IA* más arriba. `BeatShufflerBench` mide además el análisis completo con 48 loops sintéticos de pop/rock, house, latino y hip hop: con la red, el acierto dentro de loops sube del 87,8 % al **93,8 %**, la detección del 96,6 % al **97,8 %**, los golpes falsos bajan de 23 a **12** y kick, caja, palmas y hat cerrado llegan al **100 %**. Tabla de la versión anterior (solo reglas), como referencia:
+Con datos reales, ver la tabla de *Reconocimiento con IA* más arriba. `BeatShufflerBench` mide además el análisis completo con 48 loops sintéticos de pop/rock, house, latino y hip hop: con la red, el acierto dentro de loops sube del 87,8 % al **94,3 %**, la detección del 96,6 % al **97,6 %**, los golpes falsos bajan de 23 a **14**, kick, caja y palmas llegan al **100 %** y los hats al **97 %**. Tabla de la versión anterior (solo reglas), como referencia:
 
 | | Aislados | Dentro de loops |
 |---|---|---|

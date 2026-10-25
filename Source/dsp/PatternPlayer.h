@@ -17,6 +17,13 @@ struct PatternEvent
     int chokeGroup = 0;         // >0: corta las colas que suenan del mismo grupo
     int tag = -1;               // tipo de sonido (para exportar stems)
     int source = 0;             // 0 = grabacion, 1 = capas separadas
+    /** Fundido cruzado (muestras de origen). La entrada dura fadeIn y acaba antes del
+        ataque; srcLength incluye fadeOut muestras de mas tras el final del recorte, donde
+        suena la salida, y fadeOut es la entrada del recorte que le sigue en la grabacion:
+        dos recortes seguidos suman exactamente el original. 0: fundidos de versiones
+        anteriores (1 ms de entrada, hasta 6 ms de salida dentro del recorte). */
+    int fadeIn = 0, fadeOut = 0;
+    int attack = 0;             // muestras desde srcStart hasta el ataque (0 = sin dato)
 };
 
 /** Patron inmutable que comparte el hilo de mensajes con el de audio. */
@@ -108,7 +115,7 @@ private:
     };
 
     void startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
-                     int chokeGroup = 0, int tag = -1, int source = 0) noexcept;
+                     int chokeGroup = 0, int tag = -1, int source = 0, int fadeIn = 0, int fadeOut = 0, int attack = 0) noexcept;
     void triggerRange (double from, double to, double hostSamplesPerQuarter) noexcept;
     void chase (double loopPos, double hostSamplesPerQuarter) noexcept;
     void killAllVoices() noexcept;

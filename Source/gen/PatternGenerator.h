@@ -73,6 +73,22 @@ public:
     /** Tipo de sonido grabado que tocaria una linea de la biblioteca (K, S, V...),
         o DrumClass::Count si no hay ninguno. */
     static DrumClass classForLine (const Session& session, const GeneratorSettings& settings, char line);
+
+    /** Diferencia de ritmo entre dos patrones dentro de una zona: 0 = mismo ritmo,
+        1 = nada en comun. Compara donde suena cada papel (kick, backbeat, hats...) a
+        resolucion de semicorchea y de tresillo; no mira que sample suena ni su volumen. */
+    static double rhythmDistance (const Session& session, const Pattern& a, const Pattern& b, juce::Range<double> zone);
+
+    /** Cambio de ritmo minimo que pide una tirada (mas intensidad, mas cambio). */
+    static double minimumChange (const GeneratorSettings& settings);
+
+    /** Como generate, pero sin repetirse: prueba varias semillas y se queda con la
+        primera tirada cuyo ritmo se aleja al menos minimumChange de la base y de cada
+        patron de 'avoid' (tiradas recientes, otras propuestas); si ninguna llega, con
+        la mas distinta. Sigue respetando el genero (solo elige entre tiradas validas). */
+    static Pattern generateDistinct (const Session& session, const Pattern& base, const GeneratorSettings& settings,
+                                     double zoneStart, double zoneEnd, juce::uint32 seed,
+                                     const std::vector<Pattern>& avoid, GenerationReport* report = nullptr);
 };
 
 } // namespace bs

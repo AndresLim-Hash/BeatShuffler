@@ -47,7 +47,8 @@ struct Groove
 
 //==============================================================================
 /** Mute y solo por tipo de sonido (carril). Afectan a lo que suena y a lo que
-    se exporta; no cambian el patron. */
+    se exporta; no cambian el patron. Como en Ableton, el mute manda: un carril
+    en mute no suena aunque este en solo, y el solo nunca borra los mutes. */
 struct MixState
 {
     juce::uint32 muted = 0;
@@ -58,7 +59,21 @@ struct MixState
 
     bool isAudible (DrumClass c) const noexcept
     {
-        return solo != 0 ? isSolo (c) : ! isMuted (c);
+        return ! isMuted (c) && (solo == 0 || isSolo (c));
+    }
+
+    /** Clic en el boton S, como en Ableton (solo exclusivo):
+          clic normal      - solo ese carril (sustituye a los demas); si ya era el
+                             unico en solo, se quita y todo vuelve a sonar.
+          additive (Ctrl / Cmd + clic) - anade el carril al solo o lo quita, sin
+                             tocar los demas; sin ninguno, todo vuelve a sonar. */
+    void clickSolo (DrumClass c, bool additive) noexcept
+    {
+        const auto b = 1u << (int) c;
+        if (additive)
+            solo ^= b;
+        else
+            solo = solo == b ? 0u : b;
     }
 };
 

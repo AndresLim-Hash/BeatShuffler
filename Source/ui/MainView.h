@@ -72,7 +72,7 @@ private:
     juce::Label sensitivityLabel;
     juce::TextButton listenPattern { "NUEVO" }, listenInput { "ENTRADA" };
     juce::Label listenLabel, barsLabel;
-    std::array<juce::TextButton, 3> separationButtons;
+    std::array<juce::TextButton, (size_t) bs::SeparationMode::Count> separationButtons;
     juce::Label separationLabel;
 
     // Generador

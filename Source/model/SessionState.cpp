@@ -53,6 +53,7 @@ namespace ids
     static const juce::Identifier variant    { "variant" };
     static const juce::Identifier electronic { "electronic" };
     static const juce::Identifier reference  { "reference" };
+    static const juce::Identifier attack     { "attack" };
 }
 
 static bool encodeFlac (const juce::AudioBuffer<float>& buffer, double sampleRate, juce::MemoryBlock& dest)
@@ -148,7 +149,8 @@ juce::ValueTree toValueTree (const Session& session)
          .setProperty (ids::group, sl.group, nullptr)
          .setProperty (ids::variant, (int) sl.variant, nullptr)
          .setProperty (ids::electronic, sl.electronic, nullptr)
-         .setProperty (ids::reference, sl.reference, nullptr);
+         .setProperty (ids::reference, sl.reference, nullptr)
+         .setProperty (ids::attack, sl.attack, nullptr);
         if (sl.isLayer())
             t.setProperty (ids::layerStart, sl.layerStart, nullptr);
         s.appendChild (t, nullptr);
@@ -242,6 +244,7 @@ bool fromValueTree (const juce::ValueTree& tree, Session& session)
         sl.variant      = (DrumVariant) juce::jlimit (0, (int) DrumVariant::Count - 1, (int) t.getProperty (ids::variant, 0));
         sl.electronic   = t.getProperty (ids::electronic, -1.0f);
         sl.reference    = t.getProperty (ids::reference, -1);
+        sl.attack       = juce::jmax (0, (int) t.getProperty (ids::attack, 0));
 
         const auto* src = rec.audioFor (sl);
         if (src != nullptr && sl.start >= 0 && sl.start < audio->getNumSamples() && sl.length > 0

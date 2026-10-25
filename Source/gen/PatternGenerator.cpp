@@ -3,6 +3,7 @@
 #include "model/Pattern.h"
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace bs
@@ -155,8 +156,8 @@ namespace
     //==============================================================================
     struct Context
     {
-        Context (const Session& s, const GeneratorSettings& g, juce::uint32 seed)
-            : session (s), slices (s.slices), settings (g), rng ((juce::int64) seed),
+        Context (const Session& s, const GeneratorSettings& g, juce::uint32 seed, const Pattern* basePattern = nullptr)
+            : session (s), slices (s.slices), settings (g), rng ((juce::int64) seed), base (basePattern),
               length (s.recording.lengthInQuarters()),
               quartersPerBar (s.recording.quartersPerBar()),
               beat (4.0 / juce::jmax (1, s.recording.denominator)),
@@ -174,6 +175,7 @@ namespace
         const std::vector<Slice>& slices;
         const GeneratorSettings& settings;
         juce::Random rng;
+        const Pattern* base;            // lo que sonaba antes de la tirada
         const double length, quartersPerBar, beat;
         const float intensity;
         std::array<std::vector<int>, numRoles> roleSlices;
@@ -227,9 +229,41 @@ namespace
             }
 
             if (v.valid())
-                v.main = v.pool[(size_t) pickIndex ((int) v.pool.size())];
+                v.main = mainSlice (v.pool);
 
             return voices[line] = v;
+        }
+
+        /** El sonido "de siempre" de una linea: el que mas suena en el patron (asi una
+            tirada cambia el ritmo, no el sample). Sin golpes, el de fuerza mediana. Con
+            mucha intensidad, a veces otro (un cambio de sonido buscado, no por azar). */
+        int mainSlice (const std::vector<int>& pool)
+        {
+            if (pool.empty())
+                return -1;
+
+            if (intensity >= 0.75f && pool.size() > 1 && chance() < 0.25f)
+                return pool[(size_t) pickIndex ((int) pool.size())];
+
+            std::map<int, int> uses;
+            if (base != nullptr)
+                for (const auto& h : base->hits)
+                    if (std::find (pool.begin(), pool.end(), h.sliceIndex) != pool.end())
+                        ++uses[h.sliceIndex];
+
+            int best = -1, bestUses = 0;
+            for (const auto& [slice, n] : uses)
+                if (n > bestUses || (n == bestUses && slices[(size_t) slice].velocity > slices[(size_t) best].velocity))
+                {
+                    best = slice;
+                    bestUses = n;
+                }
+            if (best >= 0)
+                return best;
+
+            auto byVelocity = pool;
+            std::sort (byVelocity.begin(), byVelocity.end(), [this] (int a, int b) { return slices[(size_t) a].velocity < slices[(size_t) b].velocity; });
+            return byVelocity[byVelocity.size() / 2];
         }
 
         /** Recorte para un golpe concreto de una linea. */
@@ -498,6 +532,424 @@ namespace
     }
 
     //==============================================================================
+    // Fills por funcion (fuentes en docs/GENEROS.md). Ademas de los fills escritos de
+    // cada genero, el dado construye fills nuevos con la funcion que ese genero usa:
+    // subida de caja o palmas, bajada de toms, parada, redoble de hats, llamada de
+    // percusion (abanico, chamada, repique), lineal, tresillo o carrera de kicks. Las
+    // celdas se combinan al azar, asi dos tiradas casi nunca dan el mismo fill.
+
+    enum class FillFunction { Build, Pickup, Toms, Stop, HatRoll, Call, Linear, Triplet, KickRun, Count };
+
+    const char* getFunctionName (FillFunction f)
+    {
+        static const char* names[] = { "subida", "anacrusa", "toms", "parada", "redoble de hats", "llamada", "lineal", "tresillo", "kicks" };
+        return names[juce::jlimit (0, (int) FillFunction::Count - 1, (int) f)];
+    }
+
+    struct FillProfile
+    {
+        std::array<float, (size_t) FillFunction::Count> weight {};
+        char back = 'S';            // backbeat: S caja, C palmas, I aro / rimshot
+        char call = 'T';            // llamada: T timbal / toms, P congas / tambora, B bongo
+        bool keepGroove = false;    // las subidas dejan sonar el resto del groove (electronica)
+        float procedural = 0.65f;   // parte de los fills construidos (el resto, de la biblioteca)
+    };
+
+    FillProfile fillProfile (StyleId s)
+    {
+        using F = FillFunction;
+        using S = StyleId;
+        FillProfile p;
+        auto w = [&p] (std::initializer_list<std::pair<F, float>> list) { for (const auto& [f, v] : list) p.weight[(size_t) f] = v; };
+
+        switch (s)
+        {
+            // 4x4: subidas de caja o palmas (de corcheas a semicorcheas y fusas, con
+            // crescendo), paradas y redobles cortos (Attack Magazine, MusicRadar).
+            case S::House: case S::DeepHouse: case S::Techno: case S::Trance: case S::Hardstyle:
+                w ({ { F::Build, 3.0f }, { F::Pickup, 2.0f }, { F::Stop, 1.5f }, { F::HatRoll, 1.0f },
+                     { F::KickRun, s == S::Hardstyle ? 2.0f : s == S::Trance ? 1.0f : 0.5f } });
+                p.back = 'C';
+                p.keepGroove = true;
+                break;
+            case S::Disco: case S::Synthwave:
+                w ({ { F::Toms, 2.0f }, { F::Pickup, 2.0f }, { F::Build, 1.5f }, { F::Stop, 1.0f } });
+                break;
+            case S::Electro: case S::MiamiBass:
+                w ({ { F::Pickup, 2.0f }, { F::Stop, 2.0f }, { F::KickRun, 1.5f }, { F::Linear, 1.0f }, { F::Build, 1.0f } });
+                p.keepGroove = true;
+                break;
+            case S::UKGarage:
+                w ({ { F::Pickup, 2.0f }, { F::HatRoll, 2.0f }, { F::Linear, 1.0f }, { F::Stop, 1.0f }, { F::Build, 1.0f } });
+                p.keepGroove = true;
+                break;
+            case S::Dubstep:
+                w ({ { F::Stop, 2.0f }, { F::Build, 2.0f }, { F::HatRoll, 1.5f }, { F::Linear, 1.0f } });
+                break;
+            // Breaks: cortes y reordenaciones del break (edits), subidas de caja.
+            case S::DnB: case S::Jungle: case S::Breakbeat:
+                w ({ { F::Linear, 3.0f }, { F::Build, 2.0f }, { F::Pickup, 1.5f }, { F::Stop, 1.0f },
+                     { F::Toms, s == S::Breakbeat ? 1.0f : 0.3f } });
+                break;
+            case S::Footwork: case S::JerseyClub:
+                w ({ { F::KickRun, 3.0f }, { F::HatRoll, 1.5f }, { F::Stop, 1.0f }, { F::Pickup, 1.0f } });
+                p.back = 'C';
+                break;
+            case S::Amapiano: case S::AfroHouse: case S::Gqom:
+                w ({ { F::Call, 3.0f }, { F::Pickup, 1.5f }, { F::HatRoll, 1.0f }, { F::Stop, 1.0f }, { F::Build, 0.5f } });
+                p.back = s == S::Amapiano ? 'I' : 'C';
+                p.call = 'P';
+                p.keepGroove = true;
+                break;
+            // Hip hop: pocos fills, sobre todo cortes y anacrusas.
+            case S::HipHop:
+                w ({ { F::Stop, 2.5f }, { F::Pickup, 2.0f }, { F::Linear, 1.0f }, { F::Toms, 0.5f } });
+                p.procedural = 0.5f;
+                break;
+            // Trap y drill: redobles de hats a fusas y tresillos, paradas.
+            case S::Trap: case S::UKDrill: case S::Phonk:
+                w ({ { F::HatRoll, 3.5f }, { F::Stop, 2.0f }, { F::Triplet, 1.5f }, { F::KickRun, 1.0f }, { F::Pickup, 1.0f } });
+                p.keepGroove = true;
+                break;
+            case S::Reggaeton: case S::Dembow: case S::BrazilianFunk: case S::NeoMambo:
+                w ({ { F::Pickup, 2.5f }, { F::Call, 2.0f }, { F::Stop, 1.5f }, { F::Build, s == S::Dembow ? 1.5f : 1.0f } });
+                break;
+            case S::Dancehall: case S::Reggae:
+                w ({ { F::Toms, 2.0f }, { F::Pickup, 2.0f }, { F::Stop, 1.0f }, { F::Call, 0.5f } });
+                p.back = 'I';
+                break;
+            case S::Afrobeats: case S::Soca:
+                w ({ { F::Call, 2.5f }, { F::Pickup, 1.5f }, { F::HatRoll, 1.0f }, { F::Stop, 1.0f } });
+                p.call = 'P';
+                p.keepGroove = true;
+                break;
+            // Latino: la percusion avisa del cambio (abanico del timbal, repique, chamada).
+            case S::Salsa: case S::ChaChaCha:
+                w ({ { F::Call, 4.0f }, { F::Pickup, 1.0f } });
+                p.call = 'T';
+                break;
+            case S::Bolero: case S::Bachata:
+                w ({ { F::Call, 3.0f }, { F::Pickup, 1.0f } });
+                p.call = 'B';
+                break;
+            case S::Merengue: case S::Cumbia: case S::AfroTraditional:
+                w ({ { F::Call, 3.0f }, { F::Pickup, 1.0f }, { F::Stop, s == S::Merengue ? 1.0f : 0.3f } });
+                p.call = 'P';
+                break;
+            case S::Samba:
+                w ({ { F::Call, 3.0f }, { F::Stop, 1.5f }, { F::Pickup, 1.0f } });
+                p.call = 'T';
+                break;
+            case S::BossaNova:
+                w ({ { F::Pickup, 2.0f }, { F::Toms, 1.0f }, { F::Call, 0.5f } });
+                p.back = 'I';
+                p.procedural = 0.5f;
+                break;
+            // Banda: bajadas de toms con crash, anacrusas de caja (Modern Drummer, Gear4music).
+            case S::Pop: case S::Rock: case S::Indie:
+                w ({ { F::Toms, 3.0f }, { F::Pickup, 2.0f }, { F::Build, 1.0f }, { F::Stop, 0.7f }, { F::Linear, 0.5f } });
+                break;
+            case S::Punk:
+                w ({ { F::Toms, 2.0f }, { F::Build, 2.0f }, { F::Pickup, 1.5f } });
+                break;
+            case S::Metal:
+                w ({ { F::Toms, 2.0f }, { F::KickRun, 2.5f }, { F::Build, 1.5f }, { F::Triplet, 1.0f } });
+                break;
+            case S::Funk: case S::Afrobeat:
+                w ({ { F::Linear, 3.0f }, { F::Pickup, 2.0f }, { F::Toms, 1.0f }, { F::Stop, 1.0f },
+                     { F::Call, s == S::Afrobeat ? 1.0f : 0.0f } });
+                break;
+            // Swing: fills en tresillo y "setups" de kick y caja.
+            case S::Jazz: case S::Blues:
+                w ({ { F::Triplet, 3.0f }, { F::Pickup, 2.0f }, { F::Toms, s == S::Blues ? 1.5f : 1.0f } });
+                break;
+            case S::None: case S::Count:
+                w ({ { F::Toms, 2.0f }, { F::Pickup, 2.0f }, { F::Build, 1.0f }, { F::Stop, 1.0f }, { F::Linear, 1.0f }, { F::HatRoll, 1.0f } });
+                break;
+        }
+
+        return p;
+    }
+
+    /** Construye un fill de 'steps' semicorcheas con una funcion. */
+    struct FillBuilder
+    {
+        Context& ctx;
+        const FillProfile& profile;
+        int steps;
+        StyleId style;
+
+        int beats() const                  { return juce::jmax (1, steps / 4); }
+        std::string blank() const          { return std::string ((size_t) steps, '.'); }
+        float I() const                    { return ctx.intensity; }
+
+        const char* pickCell (std::initializer_list<const char*> cells)
+        {
+            return *(cells.begin() + ctx.pickIndex ((int) cells.size()));
+        }
+
+        /** Escribe una celda de 4 pasos en el tiempo b (sin pasarse del final). */
+        void put (std::string& line, int b, const char* cell) const
+        {
+            for (int k = 0; k < 4 && cell[k] != 0; ++k)
+            {
+                const int i = b * 4 + k;
+                if (i < steps)
+                    line[(size_t) i] = cell[k];
+            }
+        }
+
+        /** Las 'x' de una celda en tonos de tom/conga: de agudo a grave a lo largo del fill. */
+        std::string pitched (const std::string& rhythm) const
+        {
+            std::string out = rhythm;
+            int count = 0, n = 0;
+            for (char c : rhythm) count += (c == 'x' || c == 'X') ? 1 : 0;
+            for (auto& c : out)
+            {
+                if (c != 'x' && c != 'X')
+                    continue;
+                const float pos = count > 1 ? (float) n / (float) (count - 1) : 0.0f;
+                const char p = pos < 0.34f ? 'h' : pos < 0.67f ? 'm' : 'l';
+                c = c == 'X' ? (char) (p - 'a' + 'A') : p;
+                ++n;
+            }
+            return out;
+        }
+
+        Lines make (FillFunction f)
+        {
+            Lines l;
+            l.name = juce::String ("fill: ") + getFunctionName (f);
+            l.crescendo = true;
+            l.replaceAll = true;
+            const char back = profile.back;
+
+            switch (f)
+            {
+                case FillFunction::Build:
+                {
+                    // De corcheas a semicorcheas; al final, fusas si hay intensidad.
+                    std::string s = blank();
+                    for (int i = 0; i < steps; ++i)
+                    {
+                        const float pos = (float) i / (float) steps;
+                        const bool dense = pos >= 0.5f || I() >= 0.7f || steps <= 4;
+                        if (dense || i % 2 == 0)
+                            s[(size_t) i] = 'x';
+                    }
+                    if (I() >= 0.55f && ctx.chance() < 0.6f)
+                        for (int i = juce::jmax (0, steps - (ctx.chance() < 0.5f ? 2 : 4)); i < steps; ++i)
+                            s[(size_t) i] = 'r';
+                    if (steps >= 8 && ctx.chance() < 0.4f)   // acentos sincopados (3+3+2) en la segunda mitad
+                        for (int i : { 0, 3, 6 })
+                            if (steps / 2 + i < steps && s[(size_t) (steps / 2 + i)] == 'x')
+                                s[(size_t) (steps / 2 + i)] = 'X';
+                    s.back() = s.back() == 'r' ? 'r' : 'X';
+                    l.lines.push_back ({ back, s });
+                    l.replaceAll = ! profile.keepGroove;
+                    break;
+                }
+
+                case FillFunction::Pickup:
+                {
+                    // Anacrusa: el fill vive en el ultimo tiempo (y algo del anterior).
+                    std::string s = blank(), k = blank();
+                    put (s, beats() - 1, pickCell ({ "..xx", ".xxx", "x.xx", "xxxX", ".x.X", "f.xx", "..rX", "x.xX" }));
+                    if (beats() >= 2 && ctx.chance() < 0.3f + 0.5f * I())
+                        put (s, beats() - 2, pickCell ({ "x...", "..x.", "x.x.", "...x", "x..x" }));
+                    if (ctx.chance() < 0.45f)
+                        put (k, beats() - 1, pickCell ({ "X...", "X..x", "x.x." }));
+                    l.lines.push_back ({ back, s });
+                    if (k.find_first_not_of ('.') != std::string::npos)
+                        l.lines.push_back ({ 'K', k });
+                    l.replaceAll = ! profile.keepGroove;
+                    break;
+                }
+
+                case FillFunction::Toms:
+                {
+                    // Bajada de la caja a los toms, de agudo a grave (crash al volver).
+                    std::string s = blank(), rhythm = blank(), k = blank();
+                    for (int b = 0; b < beats(); ++b)
+                    {
+                        const char* cell = I() >= 0.7f && ctx.chance() < 0.3f ? "t-t-"
+                                         : pickCell ({ "xxxx", "x.xx", "xx.x", "x.x.", "xxx.", "xxxx" });
+                        if (b == 0 && beats() > 1 && ctx.chance() < 0.6f)
+                            put (s, b, cell);
+                        else
+                            put (rhythm, b, cell);
+                    }
+                    const std::string t = pitched (rhythm);
+                    if (ctx.chance() < 0.5f) k[0] = 'X';
+                    if (I() >= 0.7f && ctx.chance() < 0.5f) k[(size_t) steps - 4] = 'x';
+                    l.lines.push_back ({ 'T', t });
+                    if (s.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ back, s });
+                    if (k.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ 'K', k });
+                    break;
+                }
+
+                case FillFunction::Stop:
+                {
+                    // Parada: todo calla y un golpe (o kick + caja) cierra antes de volver.
+                    std::string s = blank(), k = blank();
+                    const int opt = ctx.pickIndex (3);
+                    if (opt == 0)      { s.back() = 'X'; }
+                    else if (opt == 1) { s[(size_t) steps - 2] = 'X'; k[(size_t) steps - 2] = 'X'; }
+                    else               { k[(size_t) steps - 2] = 'x'; k[(size_t) steps - 1] = 'x'; s.back() = 'X'; }
+                    l.lines.push_back ({ back, s });
+                    if (k.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ 'K', k });
+                    l.crescendo = false;
+                    break;
+                }
+
+                case FillFunction::HatRoll:
+                {
+                    // Hats a semicorcheas con redobles de fusas o tresillos (trap, drill).
+                    std::string h = blank();
+                    for (int b = 0; b < beats(); ++b)
+                    {
+                        const bool last = b == beats() - 1;
+                        const float pr = last ? 0.85f : 0.25f + 0.45f * I();
+                        put (h, b, ctx.chance() < pr ? pickCell ({ "rrrr", "t-t-", "xxrr", "x.rr", "rrxx", "t-xx" })
+                                                     : pickCell ({ "xxxx", "x.x.", "xxx." }));
+                    }
+                    l.lines.push_back ({ 'H', h });
+                    if (ctx.chance() < 0.3f)
+                    {
+                        std::string o = blank();
+                        o[(size_t) steps - 2] = 'X';
+                        h[(size_t) steps - 2] = '.';
+                        l.lines.front().second = h;
+                        l.lines.push_back ({ 'O', o });
+                    }
+                    l.replaceAll = false;
+                    break;
+                }
+
+                case FillFunction::Call:
+                {
+                    // Llamada de percusion: frase sincopada (tresillo 3+3+2, cinquillo) y un
+                    // redoble o carrera al final que avisa de la vuelta.
+                    std::string p = blank();
+                    for (int b = 0; b < beats() - 1; ++b)
+                        put (p, b, pickCell ({ "X..X", "..X.", "X.X.", "x.xx", "X..x", "x.X.", "xx.x" }));
+                    put (p, beats() - 1, style == StyleId::Bachata || style == StyleId::Bolero ? pickCell ({ "rrrr", "xxxx", ".rrr" })
+                                       : style == StyleId::Merengue ? pickCell ({ "xxxx", "xxxX", "rrxx" })
+                                       : pickCell ({ ".rrr", "rrrX", "xxxx", "x.xX", "..rr" }));
+                    const char line = profile.call;
+                    l.lines.push_back ({ line, isPitchedLine (line) ? pitched (p) : p });
+                    l.replaceAll = ! profile.keepGroove;
+                    break;
+                }
+
+                case FillFunction::Linear:
+                {
+                    // Lineal: una voz cada vez (caja, tom, kick), como un paradiddle repartido.
+                    std::string s = blank(), t = blank(), k = blank();
+                    for (int b = 0; b < beats(); ++b)
+                    {
+                        const char* cell = pickCell ({ "RLRR", "LRLL", "RLLF", "RFLF", "FRLR", "RRLF", "RLFF" });
+                        for (int i = 0; i < 4 && b * 4 + i < steps; ++i)
+                        {
+                            const int at = b * 4 + i;
+                            if (I() < 0.4f && i % 2 == 1)
+                                continue;
+                            const char v = cell[i];
+                            if (v == 'R') s[(size_t) at] = i == 0 ? 'X' : 'x';
+                            else if (v == 'L') t[(size_t) at] = 'x';
+                            else k[(size_t) at] = 'x';
+                        }
+                    }
+                    s.back() = 'X';
+                    t.back() = '.';
+                    k.back() = '.';
+                    l.lines.push_back ({ back, s });
+                    if (t.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ 'T', pitched (t) });
+                    if (k.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ 'K', k });
+                    break;
+                }
+
+                case FillFunction::Triplet:
+                {
+                    // Tresillos (swing, shuffle, trap): de la caja a los toms.
+                    std::string s = blank(), rhythm = blank();
+                    for (int b = 0; b < beats(); ++b)
+                    {
+                        const char* cell = I() < 0.4f ? pickCell ({ "x.s.", "x...", "..s." }) : pickCell ({ "t-t-", "t-x.", "x.t-", "x.s." });
+                        if (b < beats() / 2 || beats() == 1 || ctx.chance() < 0.4f)
+                            put (s, b, cell);
+                        else
+                            put (rhythm, b, cell);
+                    }
+                    s.back() = s.back() == '.' ? 'X' : s.back();
+                    l.lines.push_back ({ back, s });
+                    if (rhythm.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ 'T', pitched (rhythm) });
+                    break;
+                }
+
+                case FillFunction::KickRun:
+                {
+                    // Carrera de kicks: semicorcheas (metal, hardstyle) o el patron de cinco
+                    // kicks del jersey club (1, 5, 9, 12, 15), tresillos de footwork.
+                    std::string k = blank(), s = blank();
+                    if (style == StyleId::JerseyClub && steps >= 16)
+                        k = std::string ("X...X...X..X..X.").substr (0, (size_t) steps);
+                    else
+                        for (int b = 0; b < beats(); ++b)
+                            if (b >= beats() / 2 || style == StyleId::Metal)
+                                put (k, b, style == StyleId::Footwork ? pickCell ({ "t-t-", "x.t-", "t-x." })
+                                                                      : pickCell ({ "xxxx", "x.xx", "xxx.", "X.xx" }));
+                    if (style == StyleId::Metal)
+                        for (int b = 0; b < beats(); ++b)
+                            put (s, b, pickCell ({ "X...", "x.x.", "X..x" }));
+                    else
+                        s.back() = 'X';
+                    l.lines.push_back ({ 'K', k });
+                    l.lines.push_back ({ back, s });
+                    l.replaceAll = style == StyleId::Metal;
+                    break;
+                }
+
+                case FillFunction::Count:
+                    break;
+            }
+
+            return l;
+        }
+    };
+
+    /** Un fill construido para el genero, o nada si no se puede tocar con lo grabado. */
+    std::optional<Lines> proceduralFill (Context& ctx, StyleId style, int steps)
+    {
+        const auto profile = fillProfile (style);
+        FillBuilder builder { ctx, profile, juce::jmax (4, steps), style };
+
+        std::vector<std::pair<FillFunction, float>> options;
+        for (int f = 0; f < (int) FillFunction::Count; ++f)
+            if (profile.weight[(size_t) f] > 0.0f)
+                options.push_back ({ (FillFunction) f, profile.weight[(size_t) f] });
+
+        // Hasta tres intentos: una funcion puede no tener sonidos (toms sin toms...).
+        for (int attempt = 0; attempt < 3 && ! options.empty(); ++attempt)
+        {
+            float total = 0.0f;
+            for (const auto& o : options) total += o.second;
+            float r = ctx.chance() * total;
+            size_t chosen = options.size() - 1;
+            for (size_t i = 0; i < options.size(); ++i)
+                if ((r -= options[i].second) <= 0.0f) { chosen = i; break; }
+
+            auto l = builder.make (options[chosen].first);
+            if (! ctx.playable (l).empty())
+                return l;
+            options.erase (options.begin() + (std::ptrdiff_t) chosen);
+        }
+
+        return std::nullopt;
+    }
+
+    //==============================================================================
     // Fills
 
     /** Coloca un fill del genero que acaba en range.getEnd(). Las lineas 'keep' del
@@ -510,17 +962,23 @@ namespace
         const int needed = juce::jmax (1, (int) std::round (range.getLength() / stepQ));
         const float I = ctx.intensity;
 
-        // Candidatos: la misma duracion pesa mas; los cortos van al final; de los
+        // Fill construido con una funcion del genero, o uno escrito de su biblioteca.
+        // De los escritos, la misma duracion pesa mas; los cortos van al final; de los
         // largos se usa su final.
         std::vector<Lines> candidates;
-        for (const auto& [f, w] : lib.fills)
-        {
-            auto l = toLines (*f, w);
-            if (ctx.playable (l).empty())
-                continue;
-            l.weight *= l.length() == needed ? 3.0f : 1.0f;
-            candidates.push_back (l);
-        }
+        if (ctx.chance() < fillProfile (style).procedural)
+            if (auto built = proceduralFill (ctx, style, needed))
+                candidates.push_back (*built);
+
+        if (candidates.empty())
+            for (const auto& [f, w] : lib.fills)
+            {
+                auto l = toLines (*f, w);
+                if (ctx.playable (l).empty())
+                    continue;
+                l.weight *= l.length() == needed ? 3.0f : 1.0f;
+                candidates.push_back (l);
+            }
 
         const auto* fill = ctx.weightedPick (candidates);
         if (fill == nullptr)
@@ -1265,6 +1723,160 @@ namespace
 
         return out;
     }
+
+    //==============================================================================
+    // Cambio garantizado: una variacion que deja el ritmo casi igual (el genero manda
+    // y su groove es el mismo que ya sonaba) recibe adornos que el genero admite, hasta
+    // que el ritmo cambie de verdad. Las lineas fijas del genero no se tocan; en las de
+    // nucleo solo se anaden golpes; en las libres, tambien se quitan o se mueven.
+
+    using RhythmSet = std::set<std::pair<int, int>>;
+
+    RhythmSet rhythmOf (const Session& s, const Pattern& p, juce::Range<double> zone)
+    {
+        RhythmSet r;
+        for (const auto& h : p.hits)
+            if (juce::isPositiveAndBelow (h.sliceIndex, (int) s.slices.size()) && h.gain > 0.0f && inZone (h.ppq, zone))
+                r.insert ({ (int) getRole (s.slices[(size_t) h.sliceIndex].cls), (int) std::lround (h.ppq * 12.0) });   // semicorchea y tresillo
+        return r;
+    }
+
+    double distanceOf (const RhythmSet& a, const RhythmSet& b)
+    {
+        if (a.empty() && b.empty())
+            return 0.0;
+        int inter = 0;
+        for (const auto& x : a)
+            inter += (int) b.count (x);
+        return 1.0 - (double) inter / (double) ((int) a.size() + (int) b.size() - inter);
+    }
+
+    void ensureChange (Context& ctx, const Pattern& base, Pattern& out, juce::Range<double> zone, double target)
+    {
+        const auto& st = getStyle (ctx.settings.style);
+        const bool genre = isGenre (ctx.settings.style);
+        const juce::String fixedChars (st.fixed), coreChars (st.core);
+
+        // Que puede hacer cada tipo de sonido: 0 nada (linea fija), 1 solo anadir (nucleo), 2 todo.
+        std::map<DrumClass, int> freedom;
+        for (const char* c = st.fixed; *c != 0; ++c)
+            for (auto cls : ctx.voice (*c).classes) freedom[cls] = 0;
+        for (const char* c = st.core; *c != 0; ++c)
+            for (auto cls : ctx.voice (*c).classes) if (freedom.count (cls) == 0) freedom[cls] = 1;
+        auto level = [&] (DrumClass c) { const auto it = freedom.find (c); return ctx.settings.isLocked (c) ? 0 : it != freedom.end() ? it->second : 2; };
+
+        const auto baseRhythm = rhythmOf (ctx.session, base, zone);
+        auto enough = [&] { return distanceOf (rhythmOf (ctx.session, out, zone), baseRhythm) >= target; };
+        if (enough())
+            return;
+
+        const double qpb = ctx.quartersPerBar;
+        const int firstBar = (int) std::ceil (zone.getStart() / qpb - 1.0e-9);
+        const int lastBar = (int) std::floor (zone.getEnd() / qpb + 1.0e-9) - 1;
+        if (lastBar < firstBar)
+            return;
+
+        const auto& hat = ctx.voice ('H');
+        const DrumClass hatCls = hat.valid() ? hat.cls : DrumClass::Count;
+        const char backLine = coreChars.containsChar ('C') && ! coreChars.containsChar ('S') ? 'C' : 'S';
+        const auto& back = ctx.voice (backLine);
+
+        // Sobre todo al final de las frases (compas 2 y 4), como un musico.
+        auto pickBar = [&]
+        {
+            std::vector<int> bars;
+            for (int b = firstBar; b <= lastBar; ++b)
+            {
+                bars.push_back (b);
+                if ((b - firstBar) % 2 == 1) bars.push_back (b);
+                if ((b - firstBar) % 4 == 3) bars.push_back (b);
+            }
+            return bars[(size_t) ctx.pickIndex ((int) bars.size())];
+        };
+
+        auto hatsIn = [&] (double from, double to)
+        {
+            std::vector<int> idx;
+            for (int i = 0; i < (int) out.hits.size(); ++i)
+                if (ctx.classOf (out.hits[(size_t) i]) == hatCls && out.hits[(size_t) i].ppq >= from - 1.0e-9 && out.hits[(size_t) i].ppq < to - 1.0e-9)
+                    idx.push_back (i);
+            return idx;
+        };
+
+        for (int attempt = 0; attempt < 12 && ! enough(); ++attempt)
+        {
+            const int bar = pickBar();
+            const double b0 = bar * qpb;
+            const int op = ctx.pickIndex (6);
+
+            if (op == 0 && hatCls != DrumClass::Count && level (hatCls) >= 1 && ! hatsIn (b0, b0 + qpb).empty())
+            {
+                // Redoble de hat (dos fusas o un tresillo) antes de un tiempo.
+                const int beatsInBar = juce::jmax (1, (int) std::round (qpb / ctx.beat));
+                const double at = b0 + ctx.pickIndex (beatsInBar) * ctx.beat + 0.75 * ctx.beat;
+                const bool triplet = ctx.chance() < 0.4f;
+                for (int k = 0; k < (triplet ? 3 : 2); ++k)
+                {
+                    const double q = at + k * (triplet ? 1.0 / 6.0 : 0.125);
+                    if (inZone (q, zone))
+                        ctx.add (out, hat.main, q, 0.5f + 0.15f * (float) k);
+                }
+            }
+            else if (op == 1 && ctx.has (DrumClass::OpenHat) && level (DrumClass::OpenHat) >= 1)
+            {
+                // Hat abierto en el ultimo contratiempo del compas (el cerrado de ahi se quita
+                // si su linea lo permite).
+                const double at = b0 + qpb - 0.5 * ctx.beat;
+                if (inZone (at, zone))
+                {
+                    if (hatCls != DrumClass::Count && level (hatCls) == 2)
+                        ctx.removeIf (out, { at - 0.03, at + 0.03 }, [&] (const PatternHit& h) { return ctx.classOf (h) == hatCls; });
+                    ctx.add (out, ctx.loudest (DrumClass::OpenHat), at, 0.8f);
+                }
+            }
+            else if (op == 2 && back.valid() && level (back.cls) >= 1 && (! genre || st.ghostProb > 0.0f))
+            {
+                // Nota fantasma de caja en una semicorchea debil libre.
+                const double q = b0 + (ctx.pickIndex ((int) std::round (qpb / stepQ) / 2) * 2 + 1) * stepQ;
+                if (inZone (q, zone) && ! occupied (ctx, out, q, [&] (const PatternHit& h) { return ctx.roleOf (h) == Role::Back; }, 0.13))
+                    ctx.add (out, ctx.softest (back.cls), q, 0.3f);
+            }
+            else if (op == 3 && ctx.has (DrumClass::Kick) && level (DrumClass::Kick) >= 1)
+            {
+                // Anacrusa de kick en la ultima semicorchea del compas.
+                const double q = b0 + qpb - stepQ;
+                if (inZone (q, zone) && ! occupied (ctx, out, q, [&] (const PatternHit& h) { return ctx.roleOf (h) == Role::Kick || ctx.roleOf (h) == Role::Back; }, 0.1))
+                    ctx.add (out, ctx.voice ('K').main, q, 0.7f);
+            }
+            else if (op == 4 && hatCls != DrumClass::Count && level (hatCls) == 2)
+            {
+                // Quitar dos semicorcheas debiles de hat (deja respirar el groove).
+                std::vector<int> weak;
+                for (int i : hatsIn (b0, b0 + qpb))
+                {
+                    const double inBeat = std::fmod (out.hits[(size_t) i].ppq - b0, ctx.beat);
+                    if (std::abs (inBeat - 0.25 * ctx.beat) < 0.03 || std::abs (inBeat - 0.75 * ctx.beat) < 0.03)
+                        weak.push_back (out.hits[(size_t) i].id);
+                }
+                if (weak.size() >= 3)
+                    out = PatternOps::remove (out, { weak[(size_t) ctx.pickIndex ((int) weak.size())] });
+            }
+            else if (op == 5)
+            {
+                // Percusion libre desplazada media parte (otra conversacion con el groove).
+                std::vector<int> perc;
+                for (int i : hitsWhere (ctx, out, { b0, b0 + qpb }, [&] (const PatternHit& h) { return ctx.roleOf (h) == Role::Perc && level (ctx.classOf (h)) == 2; }))
+                    perc.push_back (i);
+                const double shift = (ctx.chance() < 0.5f ? -0.5 : 0.5) * ctx.beat;
+                for (int i : perc)
+                {
+                    auto& h = out.hits[(size_t) i];
+                    double q = std::fmod (h.ppq - b0 + shift + qpb, qpb);
+                    h.ppq = b0 + q;
+                }
+            }
+        }
+    }
 }
 
 //==============================================================================
@@ -1293,7 +1905,7 @@ Pattern PatternGenerator::generate (const Session& session, const Pattern& base,
     if (! session.recording.isValid() || session.slices.empty())
         return base;
 
-    Context ctx (session, settings, seed);
+    Context ctx (session, settings, seed, &base);
     const auto zone = getTargetZone (session, settings, zoneStart, zoneEnd);
 
     if (zone.getLength() <= 0.0)
@@ -1303,13 +1915,76 @@ Pattern PatternGenerator::generate (const Session& session, const Pattern& base,
 
     switch (settings.mode)
     {
-        case GenMode::Variation: return genre ? genreVariation (ctx, base, zone, report) : neutralVariation (ctx, base, zone, report);
+        case GenMode::Variation:
+        {
+            auto out = genre ? genreVariation (ctx, base, zone, report) : neutralVariation (ctx, base, zone, report);
+            ensureChange (ctx, base, out, zone, minimumChange (settings));
+            return out;
+        }
         case GenMode::Fill:      return genre ? genreFill (ctx, base, zone, report) : neutralFill (ctx, base, zone, report);
         case GenMode::Chaos:     return chaos (ctx, base, zone);
         case GenMode::Count:     break;
     }
 
     return base;
+}
+
+double PatternGenerator::rhythmDistance (const Session& session, const Pattern& a, const Pattern& b, juce::Range<double> zone)
+{
+    return distanceOf (rhythmOf (session, a, zone), rhythmOf (session, b, zone));
+}
+
+double PatternGenerator::minimumChange (const GeneratorSettings& settings)
+{
+    const float I = juce::jlimit (0.0f, 1.0f, settings.intensity);
+    switch (settings.mode)
+    {
+        case GenMode::Variation: return 0.03 + 0.2 * I;
+        case GenMode::Fill:      return 0.1;
+        case GenMode::Chaos:     return 0.15;
+        case GenMode::Count:     break;
+    }
+    return 0.0;
+}
+
+Pattern PatternGenerator::generateDistinct (const Session& session, const Pattern& base, const GeneratorSettings& settings,
+                                            double zoneStart, double zoneEnd, juce::uint32 seed,
+                                            const std::vector<Pattern>& avoid, GenerationReport* report)
+{
+    const auto zone = getTargetZone (session, settings, zoneStart, zoneEnd);
+    const double target = minimumChange (settings);
+    juce::Random seeds ((juce::int64) seed);
+
+    Pattern best = base;
+    GenerationReport bestReport;
+    double bestScore = -1.0;
+
+    // Hasta 10 tiradas: gana la primera que cambia lo bastante y no se parece a las
+    // recientes; si ninguna, la que mas se aleja de la que mas se le parece.
+    for (int attempt = 0; attempt < 10; ++attempt)
+    {
+        GenerationReport r;
+        auto p = generate (session, base, settings, zoneStart, zoneEnd, attempt == 0 ? seed : (juce::uint32) seeds.nextInt(), &r);
+        const auto rp = rhythmOf (session, p, zone);
+        const double fromBase = distanceOf (rp, rhythmOf (session, base, zone));
+        double fromRecent = 1.0;
+        for (const auto& a : avoid)
+            fromRecent = juce::jmin (fromRecent, distanceOf (rp, rhythmOf (session, a, zone)));
+
+        const double score = juce::jmin (fromBase / juce::jmax (1.0e-6, target), fromRecent / juce::jmax (1.0e-6, 0.75 * target));
+        if (score > bestScore)
+        {
+            bestScore = score;
+            best = std::move (p);
+            bestReport = std::move (r);
+        }
+        if (score >= 1.0)
+            break;
+    }
+
+    if (report != nullptr)
+        *report = std::move (bestReport);
+    return best;
 }
 
 DrumClass PatternGenerator::classForLine (const Session& session, const GeneratorSettings& settings, char line)

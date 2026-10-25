@@ -171,9 +171,11 @@ bs::HitFeatures BeatShufflerProcessor::featuresOf (int sliceIndex) const
         for (size_t i = 0; i < mono.size(); ++i)
             mono[i] += src->getSample (ch, (int) (from + (juce::int64) i)) / (float) src->getNumChannels();
 
+    // Desde el mismo punto que el analisis (1 ms antes del ataque, no desde el margen).
     bs::HitClassifier classifier (rec.sampleRate);
-    const auto start = s.audioStart() - from;
-    return classifier.extract (mono, start, s.length, start);
+    const auto offset = s.analysisOffset (rec.sampleRate);
+    const auto start = s.audioStart() - from + offset;
+    return classifier.extract (mono, start, s.length - offset, start);
 }
 
 void BeatShufflerProcessor::setSliceClass (int sliceIndex, bs::DrumClass cls)
@@ -330,9 +332,17 @@ void BeatShufflerProcessor::toggleLock (bs::DrumClass c)
     setGeneratorSettings (s);
 }
 
-bs::Pattern BeatShufflerProcessor::generate (const bs::Pattern& base, juce::uint32 seed) const
+bs::Pattern BeatShufflerProcessor::generate (const bs::Pattern& base, juce::uint32 seed, const std::vector<bs::Pattern>& avoid)
 {
-    return bs::PatternGenerator::generate (session, base, genSettings, session.selectionStart, session.selectionEnd, seed);
+    // Sin repetirse: ni lo que sonaba ni las ultimas tiradas (ver generateDistinct).
+    auto avoidAll = recentRolls;
+    avoidAll.insert (avoidAll.end(), avoid.begin(), avoid.end());
+    auto result = bs::PatternGenerator::generateDistinct (session, base, genSettings, session.selectionStart, session.selectionEnd,
+                                                          seed, avoidAll);
+    recentRolls.push_back (result);
+    if (recentRolls.size() > 6)
+        recentRolls.erase (recentRolls.begin());
+    return result;
 }
 
 void BeatShufflerProcessor::rollDice()
@@ -357,8 +367,9 @@ void BeatShufflerProcessor::makeCandidates (int count)
 
     candidateBase = session.pattern;
 
+    // Cada propuesta evita tambien las anteriores: A, B, C y D suenan distintas.
     for (int i = 0; i < count; ++i)
-        candidates.push_back (generate (candidateBase, (juce::uint32) seedSource.nextInt()));
+        candidates.push_back (generate (candidateBase, (juce::uint32) seedSource.nextInt(), candidates));
 
     auditionCandidate (0);
 }
@@ -505,9 +516,9 @@ void BeatShufflerProcessor::toggleMute (bs::DrumClass c)
     rebuildPlayback();
 }
 
-void BeatShufflerProcessor::toggleSolo (bs::DrumClass c)
+void BeatShufflerProcessor::toggleSolo (bs::DrumClass c, bool additive)
 {
-    mix.solo ^= 1u << (int) c;
+    mix.clickSolo (c, additive);
     ++sessionVersion;
     rebuildPlayback();
 }
@@ -565,6 +576,7 @@ void BeatShufflerProcessor::timerCallback()
             genSettings.evolve = false;
             candidates.clear();
             activeCandidate = -1;
+            recentRolls.clear();
             session.slices = std::move (analysisResult.slices);
             session.recording.layers = analysisResult.layers;
             session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
@@ -698,6 +710,7 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     if (bs::SessionIO::fromValueTree (tree.getChildWithName ("Session"), loaded))
     {
         session = std::move (loaded);
+        recentRolls.clear();
 
         // Proyectos guardados antes de existir el editor: patron original.
         if (session.pattern.hits.empty() && ! session.slices.empty())

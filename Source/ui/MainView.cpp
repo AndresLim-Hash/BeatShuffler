@@ -113,6 +113,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     separationButtons[2].setTooltip (bs::StemSeparator::isModelAvailable()
         ? "Separar capas HQ: red LarsNet (kick, caja, toms, hats, platos) + FAST. Mas limpio y ayuda a reconocer el kick; tarda unos segundos"
         : "Separar capas HQ: no se encuentra el modelo larsnet.bsnn (se usara FAST)");
+    separationButtons[3].setTooltip ("STEM: la grabacion es un solo instrumento (una pista de caja, de toms, de hats...). Sin capas y todos los golpes de la misma familia");
     styleCaption (separationLabel, "SEPARAR CAPAS");
     addAndMakeVisible (separationLabel);
 
@@ -836,11 +837,11 @@ void BeatShufflerMainView::resized()
     listenInput.setBounds (listenArea.removeFromLeft (95).reduced (3, 0));
 
     controls.removeFromLeft (30);
-    auto sepArea = controls.removeFromLeft (3 * 62);
+    auto sepArea = controls.removeFromLeft ((int) separationButtons.size() * 50);
     separationLabel.setBounds (sepArea.removeFromTop (18));
     sepArea = sepArea.withSizeKeepingCentre (sepArea.getWidth(), 36);
     for (auto& b : separationButtons)
-        b.setBounds (sepArea.removeFromLeft (62).reduced (3, 0));
+        b.setBounds (sepArea.removeFromLeft (50).reduced (2, 0));
 
     // Generador
     area.removeFromTop (panelGap);

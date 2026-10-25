@@ -894,7 +894,7 @@ void PatternView::mouseDown (const juce::MouseEvent& e)
         const auto buttons = getLaneButtons (lane);
 
         if (buttons.mute.expanded (2.0f).contains (e.position))       processor.toggleMute (cls);
-        else if (buttons.solo.expanded (2.0f).contains (e.position))  processor.toggleSolo (cls);
+        else if (buttons.solo.expanded (2.0f).contains (e.position))  processor.toggleSolo (cls, e.mods.isCommandDown());
         else if (buttons.lock.expanded (2.0f).contains (e.position))  processor.toggleLock (cls);
         else
         {
