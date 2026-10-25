@@ -22,6 +22,7 @@
 #include "dsp/DrumAnalyzer.h"
 #include "gen/PatternGenerator.h"
 #include "gen/GrooveLibrary.h"
+#include "gen/FillMotifs.h"
 #include "export/Exporter.h"
 #include "model/Pattern.h"
 #include "dsp/OnsetDetector.h"
@@ -1237,6 +1238,478 @@ namespace
     }
 
     //==============================================================================
+    // Se distinguen lo generado y lo real? Prueba de dos muestras con vecinos: se mezclan
+    // los dos grupos y cada uno se adivina por sus 5 vecinos mas cercanos (sin el mismo).
+    // 50 % = no se distinguen (lo generado se parece a lo real en conjunto, tambien en su
+    // variedad); 100 % = se distinguen siempre. Y la variedad: distancia media entre dos
+    // generados frente a la de dos reales (1 = la misma variedad).
+    template <typename Dist>
+    std::pair<double, double> twoSample (const std::vector<std::vector<float>>& gen, const std::vector<std::vector<float>>& real, Dist dist)
+    {
+        if (gen.size() < 6 || real.size() < 6)
+            return { 0.0, 0.0 };
+        std::vector<std::pair<const std::vector<float>*, bool>> all;
+        for (const auto& g : gen) all.push_back ({ &g, true });
+        for (size_t i = 0; i < real.size() && i < gen.size() * 2; ++i) all.push_back ({ &real[i], false });
+        int right = 0;
+        for (size_t i = 0; i < all.size(); ++i)
+        {
+            std::vector<std::pair<double, bool>> nn;
+            for (size_t j = 0; j < all.size(); ++j)
+                if (j != i) nn.push_back ({ dist (*all[i].first, *all[j].first), all[j].second });
+            std::partial_sort (nn.begin(), nn.begin() + 5, nn.end());
+            int votesGen = 0;
+            for (int k = 0; k < 5; ++k) votesGen += nn[(size_t) k].second ? 1 : 0;
+            right += (votesGen >= 3) == all[i].second ? 1 : 0;
+        }
+        auto spread = [&] (const std::vector<std::vector<float>>& v)
+        {
+            double s = 0;
+            int n = 0;
+            for (size_t i = 0; i < v.size() && i < 96; ++i)
+                for (size_t j = i + 1; j < v.size() && j < 96; ++j) { s += dist (v[i], v[j]); ++n; }
+            return n > 0 ? s / n : 0.0;
+        };
+        const double sr = spread (real);
+        return { 100.0 * right / (double) all.size(), sr > 0.0 ? spread (gen) / sr : 0.0 };
+    }
+
+    //==============================================================================
+    // Fills del dado frente a fills reales de la biblioteca MIDI que el plugin no ve
+    // (fills_eval.tsv): una segunda referencia, ademas del Groove MIDI Dataset.
+
+    void auditLibraryFills (const juce::File& evalDir, juce::String& md)
+    {
+        juce::StringArray rows;
+        evalDir.getChildFile ("fills_eval.tsv").readLines (rows);
+        if (rows.size() < 2)
+        {
+            std::cout << "  fills de la biblioteca: no se encontro fills_eval.tsv en " << evalDir.getFullPathName() << "\n";
+            return;
+        }
+        // Como mucho 200 por estilo y 15 por carpeta (una carpeta de fills tiene muchos
+        // distintos), repartidos entre bibliotecas.
+        struct Real { juce::String style, group; std::vector<float> f; };
+        std::vector<Real> real;
+        std::map<juce::String, int> perStyle, perGroup;
+        rows.remove (0);
+        std::sort (rows.begin(), rows.end(), [] (const juce::String& a, const juce::String& b)
+                   { return a.fromLastOccurrenceOf ("\t", false, false).hashCode64() < b.fromLastOccurrenceOf ("\t", false, false).hashCode64(); });
+        for (int i = 0; i < rows.size(); ++i)
+        {
+            const auto p = juce::StringArray::fromTokens (rows[i], "\t", "");
+            if (p.size() < 4 || findStyle (p[0]) == StyleId::None || perStyle[p[0]] >= 200)
+                continue;
+            if (++perGroup[p[0] + p[3].upToLastOccurrenceOf ("/", false, false)] > 15)
+                continue;
+            std::vector<gmd::Hit> hits;
+            for (const auto& t : juce::StringArray::fromTokens (p[2], " ", ""))
+            {
+                const auto q = juce::StringArray::fromTokens (t, ":", "");
+                if (q.size() == 4)
+                {
+                    gmd::Hit h;
+                    h.pos = juce::jlimit (0, 95, q[0].getIntValue());
+                    h.line = q[1][0] == 'I' ? 'I' : q[1][0];
+                    h.pitch = q[2] == "-" ? 0 : (char) q[2][0];
+                    h.level = q[3].getIntValue();
+                    hits.push_back (h);
+                }
+            }
+            if (hits.size() < 3)
+                continue;
+            std::sort (hits.begin(), hits.end(), [] (const gmd::Hit& a, const gmd::Hit& b) { return a.pos < b.pos; });
+            ++perStyle[p[0]];
+            real.push_back ({ p[0], p[3].upToLastOccurrenceOf ("/", false, false), fillFeatures (hits) });
+        }
+
+        const size_t dims = real.front().f.size();
+        std::vector<float> mean (dims, 0.0f), sd (dims, 0.0f);
+        for (const auto& r : real) for (size_t d = 0; d < dims; ++d) mean[d] += r.f[d] / (float) real.size();
+        for (const auto& r : real) for (size_t d = 0; d < dims; ++d) sd[d] += (r.f[d] - mean[d]) * (r.f[d] - mean[d]) / (float) real.size();
+        for (auto& x : sd) x = std::sqrt (x) + 0.05f;
+        auto dist = [&] (const std::vector<float>& a, const std::vector<float>& b)
+        {
+            double s = 0;
+            for (size_t d = 0; d < dims; ++d) { const double x = (a[d] - b[d]) / sd[d]; s += x * x; }
+            return std::sqrt (s);
+        };
+        auto classify = [&] (const std::vector<float>& v, int skip = -1)
+        {
+            std::vector<std::pair<double, int>> nn;
+            for (int i = 0; i < (int) real.size(); ++i)
+                if (skip < 0 || real[(size_t) i].group != real[(size_t) skip].group)
+                    nn.push_back ({ dist (v, real[(size_t) i].f), i });
+            std::partial_sort (nn.begin(), nn.begin() + 5, nn.end());
+            std::map<juce::String, double> votes;
+            for (int k = 0; k < 5; ++k) votes[real[(size_t) nn[(size_t) k].second].style] += 1.0 / (1.0 + nn[(size_t) k].first);
+            return std::max_element (votes.begin(), votes.end(), [] (auto& a, auto& b) { return a.second < b.second; })->first;
+        };
+        std::map<juce::String, std::pair<int, int>> ceiling;
+        std::vector<double> realNearest;
+        for (int i = 0; i < (int) real.size(); ++i)
+        {
+            ceiling[real[(size_t) i].style].first += classify (real[(size_t) i].f, i) == real[(size_t) i].style ? 1 : 0;
+            ++ceiling[real[(size_t) i].style].second;
+            double best = 1.0e9;
+            for (int j = 0; j < (int) real.size(); ++j)
+                if (real[(size_t) j].group != real[(size_t) i].group) best = juce::jmin (best, dist (real[(size_t) i].f, real[(size_t) j].f));
+            realNearest.push_back (best);
+        }
+        std::sort (realNearest.begin(), realNearest.end());
+        const double realLike = realNearest[(size_t) (0.75 * (double) (realNearest.size() - 1))];
+        int okAll = 0;
+        for (const auto& [st, c] : ceiling) okAll += c.first;
+        std::cout << "  fills reales de la biblioteca (evaluacion): " << real.size() << "; se reconocen por su estilo el " << num (DetStats::pct (okAll, (int) real.size())) << " % (techo)\n";
+        md << "### Fills frente a fills reales de la biblioteca MIDI\n\n| Genero | Fills reales | Techo | Reconocido | Parece real | Distancia | Distintos | Se distingue de los reales (50 = no) | Variedad frente a la real |\n|---|---|---|---|---|---|---|---|---|\n";
+
+        const auto s = generatorSession();
+        double sumAcc = 0, sumLike = 0, sumDist = 0, sumApart = 0, sumVariety = 0;
+        int nStyles = 0;
+        for (const auto& [key, count] : perStyle)
+        {
+            if (count < 10)
+                continue;
+            const auto style = findStyle (key);
+            GeneratorSettings set;
+            set.style = style;
+            set.mode = GenMode::Fill;
+            set.fillLength = FillLength::OneBar;
+            int right = 0, total = 0, like = 0;
+            double nearest = 0;
+            std::set<std::vector<std::pair<int, char>>> distinct;
+            std::vector<std::vector<float>> genF;
+            for (float in : { 0.3f, 0.6f, 0.9f })
+            {
+                set.intensity = in;
+                std::vector<Pattern> recent;
+                for (int k = 0; k < 16; ++k)
+                {
+                    const auto p = roll (s, s.pattern, set, (juce::uint32) (700 + k + (int) (in * 100)), recent);
+                    const auto hits = fillFromPattern (s, p, 12.0);
+                    if (hits.empty()) continue;
+                    const auto v = fillFeatures (hits);
+                    genF.push_back (v);
+                    right += classify (v) == key ? 1 : 0;
+                    double best = 1.0e9, any = 1.0e9;
+                    for (const auto& r : real)
+                    {
+                        const double d = dist (v, r.f);
+                        any = juce::jmin (any, d);
+                        if (r.style == key) best = juce::jmin (best, d);
+                    }
+                    nearest += best;
+                    like += any <= realLike ? 1 : 0;
+                    std::vector<std::pair<int, char>> sig;
+                    for (const auto& h : hits) sig.push_back ({ h.pos, h.line });
+                    distinct.insert (sig);
+                    ++total;
+                }
+            }
+            const double acc = DetStats::pct (right, total), lk = DetStats::pct (like, total), d = nearest / juce::jmax (1, total);
+            std::vector<std::vector<float>> realF;
+            for (const auto& r : real) if (r.style == key) realF.push_back (r.f);
+            const auto [apart, variety] = twoSample (genF, realF, dist);
+            sumAcc += acc; sumLike += lk; sumDist += d; sumApart += apart; sumVariety += variety; ++nStyles;
+            std::cout << "    " << juce::String (getStyleName (style)).paddedRight (' ', 22) << " reales " << juce::String (count).paddedLeft (' ', 3)
+                      << "  techo " << num (DetStats::pct (ceiling[key].first, ceiling[key].second)).paddedLeft (' ', 5) << " %   reconocido " << num (acc).paddedLeft (' ', 5)
+                      << " %   parece real " << num (lk).paddedLeft (' ', 5) << " %   distancia " << num (d, 2) << "   distintos " << (int) distinct.size() << "/" << total
+                      << "   se distingue del real " << num (apart).paddedLeft (' ', 5) << " %   variedad " << num (variety, 2) << "\n";
+            md << "| " << getStyleName (style) << " | " << count << " | " << num (DetStats::pct (ceiling[key].first, ceiling[key].second)) << " % | " << num (acc) << " % | "
+               << num (lk) << " % | " << num (d, 2) << " | " << (int) distinct.size() << " / " << total << " | " << num (apart) << " % | " << num (variety, 2) << " |\n";
+        }
+        const auto line = "fills frente a la biblioteca (medias): reconocidos " + num (sumAcc / juce::jmax (1, nStyles)) + " %, parecen reales "
+                        + num (sumLike / juce::jmax (1, nStyles)) + " %, distancia " + num (sumDist / juce::jmax (1, nStyles), 2)
+                        + ", se distinguen de los reales " + num (sumApart / juce::jmax (1, nStyles)) + " % (50 = no), variedad " + num (sumVariety / juce::jmax (1, nStyles), 2);
+        std::cout << "  " << line << "\n";
+        md << "\n**" << line << "**\n\n";
+    }
+
+    //==============================================================================
+    // Grooves del dado frente a grooves reales de la biblioteca MIDI que el plugin no ve
+    // (tools/midilib/exportar.py los aparta: grooves_eval.tsv).
+
+    struct GrooveHit { int bar, pos, role, level; };   // pos en 1/24 de negra (0..95); papel 0..7
+
+    int grooveRole (char line)
+    {
+        switch (line)
+        {
+            case 'K': return 0;
+            case 'S': case 'C': case 'I': return 1;
+            case 'H': case 'Z': return 2;
+            case 'O': return 3;
+            case 'R': return 4;
+            case 'Y': return 5;
+            case 'T': return 6;
+            default:  return 7;   // P B W V A: percusion
+        }
+    }
+
+    /** Rasgos de un groove: donde caen kick, backbeat y hat en las 16 semicorcheas (fraccion
+        de compases), golpes por compas de cada papel, fantasmas de caja, swing y sincopa. */
+    std::vector<float> grooveFeatures (const std::vector<GrooveHit>& hits, int bars)
+    {
+        std::vector<float> f (48 + 8 + 3, 0.0f);
+        const float nb = (float) juce::jmax (1, bars);
+        std::set<std::tuple<int, int, int>> cells;
+        int snare = 0, ghosts = 0, off8 = 0, offTrip = 0, kick = 0, kickOdd = 0;
+        for (const auto& h : hits)
+        {
+            const int cell = juce::jlimit (0, 15, (int) std::lround (h.pos / 6.0) % 16);
+            if (h.role <= 2)
+                cells.insert ({ h.bar, h.role, cell });
+            f[(size_t) (48 + h.role)] += 1.0f / nb / 8.0f;
+            if (h.role == 1) { ++snare; ghosts += h.level == 0 ? 1 : 0; }
+            if (h.role >= 2 && h.role <= 4)
+            {
+                const int inBeat = h.pos % 24;
+                off8 += (inBeat >= 10 && inBeat < 14) ? 1 : 0;
+                offTrip += (inBeat >= 14 && inBeat <= 18) ? 1 : 0;
+            }
+            if (h.role == 0) { ++kick; kickOdd += (cell % 2 == 1) ? 1 : 0; }
+        }
+        for (const auto& [bar, role, cell] : cells)
+            f[(size_t) (role * 16 + cell)] += 1.0f / nb;
+        f[56] = snare > 0 ? (float) ghosts / snare : 0.0f;
+        f[57] = off8 + offTrip > 0 ? (float) offTrip / (off8 + offTrip) : 0.0f;
+        f[58] = kick > 0 ? (float) kickOdd / kick : 0.0f;
+        return f;
+    }
+
+    void auditGrooves (const juce::File& evalDir, juce::String& md)
+    {
+        juce::StringArray rows;
+        evalDir.getChildFile ("grooves_eval.tsv").readLines (rows);
+        if (rows.size() < 2)
+        {
+            std::cout << "  grooves: no se encontro grooves_eval.tsv en " << evalDir.getFullPathName() << "\n";
+            return;
+        }
+
+        // Grooves reales de evaluacion: como mucho 200 por estilo y 8 por carpeta (cancion o
+        // seccion), repartidos entre bibliotecas (orden por huella de la ruta, siempre el mismo).
+        struct Real { juce::String style; std::vector<float> f; juce::String group; };
+        std::vector<Real> real;
+        std::map<juce::String, int> perStyle, perGroup;
+        rows.remove (0);
+        std::sort (rows.begin(), rows.end(), [] (const juce::String& a, const juce::String& b)
+                   { return a.fromLastOccurrenceOf ("\t", false, false).hashCode64() < b.fromLastOccurrenceOf ("\t", false, false).hashCode64(); });
+        for (int i = 0; i < rows.size(); ++i)
+        {
+            const auto p = juce::StringArray::fromTokens (rows[i], "\t", "");
+            if (p.size() < 5 || findStyle (p[0]) == StyleId::None || perStyle[p[0]] >= 200)
+                continue;
+            if (++perGroup[p[0] + p[4].upToLastOccurrenceOf ("/", false, false)] > 8)
+                continue;
+            std::vector<GrooveHit> hits;
+            for (const auto& t : juce::StringArray::fromTokens (p[3], " ", ""))
+            {
+                const auto q = juce::StringArray::fromTokens (t, ":", "");
+                if (q.size() == 4)
+                    hits.push_back ({ q[0].getIntValue(), q[1].getIntValue(), grooveRole (q[2][0]), q[3].getIntValue() });
+            }
+            if (hits.size() < 4)
+                continue;
+            ++perStyle[p[0]];
+            real.push_back ({ p[0], grooveFeatures (hits, p[2].getIntValue()), p[4].upToLastOccurrenceOf ("/", false, false) });
+        }
+
+        const size_t dims = real.front().f.size();
+        std::vector<float> mean (dims, 0.0f), sd (dims, 0.0f);
+        for (const auto& r : real) for (size_t d = 0; d < dims; ++d) mean[d] += r.f[d] / (float) real.size();
+        for (const auto& r : real) for (size_t d = 0; d < dims; ++d) sd[d] += (r.f[d] - mean[d]) * (r.f[d] - mean[d]) / (float) real.size();
+        for (auto& x : sd) x = std::sqrt (x) + 0.05f;
+        auto dist = [&] (const std::vector<float>& a, const std::vector<float>& b)
+        {
+            double s = 0;
+            for (size_t d = 0; d < dims; ++d) { const double x = (a[d] - b[d]) / sd[d]; s += x * x; }
+            return std::sqrt (s);
+        };
+        // skip: un groove real se clasifica sin los de su misma cancion o seccion.
+        auto classify = [&] (const std::vector<float>& v, int skip = -1)
+        {
+            std::vector<std::pair<double, int>> nn;
+            for (int i = 0; i < (int) real.size(); ++i)
+                if (skip < 0 || real[(size_t) i].group != real[(size_t) skip].group)
+                    nn.push_back ({ dist (v, real[(size_t) i].f), i });
+            std::partial_sort (nn.begin(), nn.begin() + 5, nn.end());
+            std::map<juce::String, double> votes;
+            for (int k = 0; k < 5; ++k) votes[real[(size_t) nn[(size_t) k].second].style] += 1.0 / (1.0 + nn[(size_t) k].first);
+            return std::max_element (votes.begin(), votes.end(), [] (auto& a, auto& b) { return a.second < b.second; })->first;
+        };
+
+        // Techo: grooves reales clasificados con los de otras canciones; y "parece real"
+        // (percentil 75 de la distancia de un groove real al real mas cercano de otra cancion).
+        std::map<juce::String, std::pair<int, int>> ceiling;
+        std::vector<double> realNearest;
+        for (int i = 0; i < (int) real.size(); ++i)
+        {
+            ceiling[real[(size_t) i].style].first += classify (real[(size_t) i].f, i) == real[(size_t) i].style ? 1 : 0;
+            ++ceiling[real[(size_t) i].style].second;
+            double best = 1.0e9;
+            for (int j = 0; j < (int) real.size(); ++j)
+                if (real[(size_t) j].group != real[(size_t) i].group) best = juce::jmin (best, dist (real[(size_t) i].f, real[(size_t) j].f));
+            realNearest.push_back (best);
+        }
+        std::sort (realNearest.begin(), realNearest.end());
+        const double realLike = realNearest[(size_t) (0.75 * (double) (realNearest.size() - 1))];
+        int okAll = 0;
+        for (const auto& [st, c] : ceiling) okAll += c.first;
+        std::cout << "  grooves reales de evaluacion: " << real.size() << " de " << ceiling.size() << " estilos; se reconocen por su estilo el "
+                  << num (DetStats::pct (okAll, (int) real.size())) << " % (techo del metodo)\n";
+        md << "### Grooves frente a grooves reales (biblioteca MIDI)\n\nGrooves reales apartados (" << (int) real.size() << ", hasta 200 por estilo). Un groove real se reconoce por su estilo el "
+           << num (DetStats::pct (okAll, (int) real.size())) << " % de las veces (techo del metodo).\n\n"
+           << "| Genero | Grooves reales | Techo | Reconocido como su estilo | Parece un groove real | Distancia al real mas cercano de su estilo | Distintos | Se distingue de los reales (50 = no) | Variedad frente a la real |\n|---|---|---|---|---|---|---|---|---|\n";
+
+        const auto s = generatorSession();
+        auto toHits = [&] (const Pattern& p)
+        {
+            std::vector<GrooveHit> out;
+            for (const auto& h : p.hits)
+            {
+                if (! juce::isPositiveAndBelow (h.sliceIndex, (int) s.slices.size()) || h.gain <= 0.0f)
+                    continue;
+                const auto& sl = s.slices[(size_t) h.sliceIndex];
+                char line = 'P';
+                switch (getRole (sl.cls))
+                {
+                    case Role::Kick:      line = 'K'; break;
+                    case Role::Back:      line = 'S'; break;
+                    case Role::HatClosed: line = 'H'; break;
+                    case Role::HatOpen:   line = 'O'; break;
+                    case Role::Cymbal:    line = sl.cls == DrumClass::Crash ? 'Y' : 'R'; break;
+                    case Role::Tom:       line = 'T'; break;
+                    default:              line = 'P'; break;
+                }
+                const float level = h.gain * (float) sl.velocity / 127.0f;
+                const int x = (int) std::lround (h.ppq * 24.0);
+                out.push_back ({ x / 96, x % 96, grooveRole (line), level >= 0.85f ? 2 : level < 0.45f ? 0 : 1 });
+            }
+            return out;
+        };
+
+        double sumAcc = 0, sumLike = 0, sumDist = 0, sumApart = 0, sumVariety = 0;
+        int nStyles = 0;
+        for (const auto& [key, count] : perStyle)
+        {
+            const auto style = findStyle (key);
+            if (count < 10)
+                continue;
+            GeneratorSettings set;
+            set.style = style;
+            set.mode = GenMode::Variation;
+            int right = 0, total = 0, like = 0, barsAll = 0, barsLib = 0;
+            double nearest = 0;
+            std::set<std::vector<std::tuple<int, int, int>>> distinct;
+            std::vector<std::vector<float>> genF;
+            for (float in : { 0.3f, 0.6f, 0.9f })
+            {
+                set.intensity = in;
+                std::vector<Pattern> recent;
+                for (int k = 0; k < 16; ++k)
+                {
+                    GenerationReport rep;
+                    const auto p = PatternGenerator::generateDistinct (s, s.pattern, set, 0, 0, (juce::uint32) (500 + k + (int) (in * 100)), recent, &rep);
+                    recent.push_back (p);
+                    if (recent.size() > 6) recent.erase (recent.begin());
+                    for (const auto& b : rep.bars)
+                        if (juce::isPositiveAndBelow (b.groove, (int) getLibrary (style).grooves.size()))
+                        {
+                            ++barsAll;
+                            barsLib += juce::String (getLibrary (style).grooves[(size_t) b.groove].family).startsWith ("lib:") ? 1 : 0;
+                        }
+                    const auto hits = toHits (p);
+                    const auto v = grooveFeatures (hits, 4);
+                    genF.push_back (v);
+                    if (k == 0 && juce::SystemStats::getEnvironmentVariable ("BS_GR_DEBUG", {}) == key)
+                    {
+                        // Rejilla del groove generado (2 compases) para revisarlo a mano, y los
+                        // grooves de la biblioteca que uso (el mismo generate con informe).
+                        GenerationReport rep;
+                        PatternGenerator::generate (s, s.pattern, set, 0, 0, (juce::uint32) (500 + k + (int) (in * 100)), &rep);
+                        juce::String used;
+                        for (const auto& b : rep.bars)
+                            if (juce::isPositiveAndBelow (b.groove, (int) getLibrary (style).grooves.size()))
+                                used << getLibrary (style).grooves[(size_t) b.groove].name << " / " << getLibrary (style).grooves[(size_t) juce::jmax (0, b.decor)].name << "; ";
+                        std::cout << "    -- " << key << " " << num (in * 100) << " %  (generate: " << used << ")\n";
+                        for (int role = 0; role <= 4; ++role)
+                        {
+                            juce::String row;
+                            for (int c = 0; c < 32; ++c)
+                            {
+                                char ch = '.';
+                                for (const auto& h : hits)
+                                    if (h.role == role && h.bar * 16 + juce::jlimit (0, 15, (int) std::lround (h.pos / 6.0) % 16) == c)
+                                        ch = h.pos % 6 == 0 ? (h.level == 2 ? 'X' : h.level == 1 ? 'x' : 'g') : 't';
+                                row << ch << (c == 15 ? "|" : "");
+                            }
+                            std::cout << "       " << "KSHOR"[role] << " " << row << "\n";
+                        }
+                    }
+                    right += classify (v) == key ? 1 : 0;
+                    double best = 1.0e9, any = 1.0e9;
+                    for (const auto& r : real)
+                    {
+                        const double d = dist (v, r.f);
+                        any = juce::jmin (any, d);
+                        if (r.style == key) best = juce::jmin (best, d);
+                    }
+                    nearest += best;
+                    like += any <= realLike ? 1 : 0;
+                    std::vector<std::tuple<int, int, int>> sig;
+                    for (const auto& h : hits) sig.push_back ({ h.bar, h.pos, h.role });
+                    std::sort (sig.begin(), sig.end());
+                    distinct.insert (sig);
+                    ++total;
+                }
+            }
+            const double acc = DetStats::pct (right, total), lk = DetStats::pct (like, total), d = nearest / juce::jmax (1, total);
+            const auto& c = ceiling[key];
+            std::vector<std::vector<float>> realF;
+            for (const auto& r : real) if (r.style == key) realF.push_back (r.f);
+            const auto [apart, variety] = twoSample (genF, realF, dist);
+            if (juce::SystemStats::getEnvironmentVariable ("BS_GR_DIFF", {}) == key)
+            {
+                // Rasgos en los que mas se separan lo generado y lo real (en desviaciones tipicas).
+                std::vector<std::pair<double, int>> diff;
+                for (size_t dd = 0; dd < dims; ++dd)
+                {
+                    double g = 0, rr = 0;
+                    for (const auto& x : genF) g += x[dd] / genF.size();
+                    for (const auto& x : realF) rr += x[dd] / realF.size();
+                    diff.push_back ({ (g - rr) / sd[dd], (int) dd });
+                }
+                std::sort (diff.begin(), diff.end(), [] (auto& a, auto& b) { return std::abs (a.first) > std::abs (b.first); });
+                auto name = [] (int dd) -> juce::String
+                {
+                    if (dd < 48) return juce::String::charToString ("KSH"[dd / 16]) + " casilla " + juce::String (dd % 16);
+                    if (dd < 56) return juce::String ("golpes/compas ") + "KSHORYTP"[dd - 48];
+                    return dd == 56 ? "fantasmas de caja" : dd == 57 ? "swing" : "kick en semicorchea impar";
+                };
+                for (int k = 0; k < 10; ++k)
+                    std::cout << "      " << name (diff[(size_t) k].second) << ": " << num (diff[(size_t) k].first, 2) << "\n";
+            }
+            sumAcc += acc; sumLike += lk; sumDist += d; sumApart += apart; sumVariety += variety; ++nStyles;
+            int written = 0, played = 0;
+            for (const auto& g : getLibrary (style).grooves) (juce::String (g.family).startsWith ("lib:") ? played : written) += 1;
+            std::cout << "    " << juce::String (getStyleName (style)).paddedRight (' ', 22) << " grooves " << written << "+" << played
+                      << " reales " << juce::String (count).paddedLeft (' ', 3)
+                      << "  techo " << num (DetStats::pct (c.first, c.second)).paddedLeft (' ', 5) << " %   reconocido " << num (acc).paddedLeft (' ', 5)
+                      << " %   parece real " << num (lk).paddedLeft (' ', 5) << " %   distancia " << num (d, 2) << "   distintos " << (int) distinct.size() << "/" << total
+                      << "   se distingue del real " << num (apart).paddedLeft (' ', 5) << " %   variedad " << num (variety, 2)
+                      << "   compases de la biblioteca " << num (DetStats::pct (barsLib, barsAll)) << " %\n";
+            md << "| " << getStyleName (style) << " | " << count << " | " << num (DetStats::pct (c.first, c.second)) << " % | " << num (acc) << " % | " << num (lk) << " % | "
+               << num (d, 2) << " | " << (int) distinct.size() << " / " << total << " | " << num (apart) << " % | " << num (variety, 2) << " |\n";
+        }
+        const auto line = "grooves (medias): reconocidos como su estilo " + num (sumAcc / juce::jmax (1, nStyles)) + " %, parecen grooves reales "
+                        + num (sumLike / juce::jmax (1, nStyles)) + " %, distancia al real mas cercano de su estilo " + num (sumDist / juce::jmax (1, nStyles), 2)
+                        + ", se distinguen de los reales " + num (sumApart / juce::jmax (1, nStyles)) + " % (50 = no), variedad " + num (sumVariety / juce::jmax (1, nStyles), 2);
+        std::cout << "  " << line << "\n";
+        md << "\n**" << line << "**\n\n";
+    }
+
+    //==============================================================================
     // Sin genero frente a caos: diversidad y coherencia
 
     struct CreativeStats
@@ -1337,6 +1810,7 @@ int main (int argc, char** argv)
     juce::File gmdRoot ("C:/Users/YinYan/BeatShufflerTraining/gmd/groove");
     juce::File demoDir;
     juce::StringArray onlyScenarios;   // deteccion: solo estos escenarios (vacio = todos)
+    juce::File midiEval ("C:/Users/YinYan/BeatShufflerTraining/midi/eval");   // grooves y fills apartados de la biblioteca MIDI
     std::vector<SeparationMode> kickSnareModes { SeparationMode::Off, SeparationMode::Fast, SeparationMode::HQ };
     AnalysisOptions opts;
     opts.separation = SeparationMode::Fast;   // la opcion por defecto del plugin
@@ -1350,6 +1824,7 @@ int main (int argc, char** argv)
         else if (k == "--gmd") gmdRoot = juce::File (v);
         else if (k == "--demos") demoDir = juce::File (v);
         else if (k == "--escenarios") onlyScenarios = juce::StringArray::fromTokens (v, ",", "");
+        else if (k == "--midieval") midiEval = juce::File (v);
 #ifndef BS_AUDIT_R1
         else if (k == "--kickgrave") opts.kickPresence = (float) v.getDoubleValue();
         else if (k == "--kickcapa") opts.kickLayer = (float) v.getDoubleValue();
@@ -1752,6 +2227,35 @@ int main (int argc, char** argv)
     // --- Fills frente a fills reales ---------------------------------------------------------
     if (sections.contains ("fills"))
         auditFills (gmdRoot, md);
+
+    // --- Grooves frente a grooves reales de la biblioteca MIDI -------------------------------
+    if (sections.contains ("grooves"))
+        auditGrooves (midiEval, md);
+    if (sections.contains ("fillsbib"))
+        auditLibraryFills (midiEval, md);
+
+    // --- Inventario de cada genero en el plugin (para docs/GENEROS_ESPECIFICACION.md) -------
+    if (sections.contains ("catalogo"))
+    {
+        std::map<juce::String, int> libFills, gmdFills;
+        for (int m = 0; m < getNumFillMotifs(); ++m)
+            (juce::String (getFillMotif (m).style) == "lib" ? libFills : gmdFills)[getFillMotif (m).family] += 1;
+        md << "### Inventario por genero\n\n| Genero | Key | Aprox. | Grooves escritos | Grooves de la biblioteca | Fills escritos | Fills de la biblioteca | Estado |\n|---|---|---|---|---|---|---|---|\n";
+        for (int i = 1; i < (int) StyleId::Count; ++i)
+        {
+            const auto id = (StyleId) i;
+            const auto& st = getStyle (id);
+            int written = 0, played = 0;
+            for (const auto& g : getLibrary (id).grooves) (juce::String (g.family).startsWith ("lib:") ? played : written) += 1;
+            const auto* pending = getPendingReason (id);
+            const auto row = juce::String (st.name) + " | " + st.key + " | " + (st.approx ? "si" : "no") + " | " + juce::String (written) + " | " + juce::String (played)
+                           + " | " + juce::String ((int) getLibrary (id).fills.size()) + " | " + juce::String (libFills[st.key]) + " | "
+                           + (pending != nullptr ? juce::String ("pendiente: ") + pending : juce::String ("activo"));
+            std::cout << "  " << row << "\n";
+            md << "| " << row << " |\n";
+        }
+        md << "\n";
+    }
 
     // --- Sin genero frente a caos ------------------------------------------------------------
     if (sections.contains ("singenero"))

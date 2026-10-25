@@ -121,6 +121,20 @@ StyleId findStyle (const juce::String& key)
     return StyleId::None;
 }
 
+const char* getPendingReason (StyleId id)
+{
+    switch (id)
+    {
+        case StyleId::AfroHouse: return "construido (house + celulas afro); sin grooves ni fills reales";
+        case StyleId::Gqom:      return "fuentes parciales; sin grooves ni fills reales";
+        case StyleId::Phonk:     return "fuentes parciales (guias de produccion); sin grooves ni fills reales";
+        case StyleId::Afrobeats: return "fuentes parciales; la biblioteca solo tiene afrobeat de los 70 (otro genero)";
+        case StyleId::NeoMambo:  return "construido a partir del mambo y el dembow; sin grooves ni fills reales";
+        case StyleId::Bachata:   return "descripciones parciales; en la biblioteca, 5 patrones de percusion y 3 fills";
+        default:                 return nullptr;
+    }
+}
+
 StyleId styleFromLegacyIndex (int index)
 {
     static const StyleId legacy[] = {

@@ -1,4 +1,8 @@
 ﻿#include "gen/GrooveLibrary.h"
+#include <array>
+#include <bitset>
+#include <map>
+#include <string>
 
 namespace bs
 {
@@ -17,6 +21,43 @@ int grooveBars (const GrooveTemplate& g)
     for (const auto& l : g.lines)
         len = juce::jmax (len, lineLength (l.steps));
     return juce::jmax (1, len / 16);
+}
+
+double feelOffset (const GrooveFeel& feel, char line, int step, double offset)
+{
+    double shift = 0.0;
+    const int inBeat = ((step % 4) + 4) % 4;
+    if (inBeat == 2 && feel.swing8 > 0.0f)
+    {
+        // La corchea a contratiempo: recta (0,5) o de swing ('s', un sexto mas tarde).
+        const double rel = offset - step * 0.25;
+        shift = feel.swing8 - (rel > 0.15 ? 0.5 + 1.0 / 6.0 : 0.5);
+    }
+    else if (inBeat % 2 == 1)
+    {
+        shift = feel.swing16;
+    }
+
+    for (const char* p = feel.lag; *p != 0; ++p)
+        if (*p == line && (p[1] == '+' || p[1] == '-'))
+        {
+            shift += std::atoi (p + 1) / 1000.0;
+            break;
+        }
+
+    return juce::jmax (0.0, offset + shift);
+}
+
+GrooveFeel feelAtTempo (const GrooveFeel& feel, float grooveBpm, double bpm)
+{
+    GrooveFeel out = feel;
+    if (feel.swing8 < 0.58f || grooveBpm <= 0.0f || bpm <= 0.0)
+        return out;
+    const double ratio = feel.swing8 / juce::jmax (0.01, 1.0 - (double) feel.swing8);
+    const double adapted = juce::jlimit (1.0, 3.5, ratio + 0.01 * ((double) grooveBpm - bpm));
+    out.swing8 = (float) (adapted / (1.0 + adapted));
+    out.swing16 = feel.swing16 * (float) ((out.swing8 - 0.5) / juce::jmax (0.01, (double) feel.swing8 - 0.5));   // la 'e' sigue al tresillo
+    return out;
 }
 
 std::vector<StepHit> parseLine (const char* steps)
@@ -65,6 +106,8 @@ std::vector<StepHit> parseLine (const char* steps)
 // Fills. Cada uno tiene la duracion de sus lineas: 4 = 1 tiempo, 8 = 2, 16 = 1 compas.
 namespace
 {
+   #include "gen/LibraryGrooves.inc"
+
     const std::vector<FillTemplate>& fills()
     {
         static const std::vector<FillTemplate> list = {
@@ -733,6 +776,65 @@ namespace
             },
             F { { fill ("perc8"), 2.0f }, { fill ("perc4"), 2.0f }, { fill ("conga16"), 1.0f } }
         };
+
+        // Grooves tocados de la biblioteca MIDI (tools/midilib/exportar.py), con su tempo y su
+        // sensacion. Solo los que tienen todas las lineas fijas del genero y, si todos los
+        // grooves escritos del genero comparten al menos 3 golpes de esa linea en cada compas
+        // (el kick a negras del house), tambien esos golpes: es su identidad. Con menos golpes
+        // en comun (rock: kick en el 1) no es una regla del genero sino de sus grooves escritos.
+        auto cellsOf = [] (const std::string& bar)
+        {
+            std::bitset<16> b;
+            for (size_t i = 0; i < 16 && i < bar.size(); ++i)
+                b[i] = bar[i] != '.' && bar[i] != '-';
+            return b;
+        };
+
+        std::array<std::map<char, std::bitset<16>>, (size_t) StyleId::Count> identity;
+        for (int s = 1; s < (int) StyleId::Count; ++s)
+            for (const char* c = getStyle ((StyleId) s).fixed; *c != 0; ++c)
+            {
+                std::bitset<16> common;
+                common.set();
+                for (const auto& g : libs[(size_t) s].grooves)
+                {
+                    bool has = false;
+                    for (const auto& l : g.lines)
+                        if (l.instrument == *c)
+                        {
+                            has = true;
+                            const std::string steps (l.steps);
+                            for (size_t b = 0; b + 16 <= steps.size(); b += 16)
+                                common &= cellsOf (steps.substr (b, 16));
+                        }
+                    if (! has)
+                        common.reset();
+                }
+                identity[(size_t) s][*c] = libs[(size_t) s].grooves.empty() || common.count() < 3 ? std::bitset<16>() : common;
+            }
+
+        for (const auto& lg : libraryGrooves)
+        {
+            const auto id = findStyle (lg.style);
+            if (id == S::None)
+                continue;
+            bool ok = true;
+            for (const char* c = getStyle (id).fixed; *c != 0 && ok; ++c)
+            {
+                const GrooveLine* line = nullptr;
+                for (const auto& l : lg.groove.lines)
+                    if (l.instrument == *c) line = &l;
+                ok = line != nullptr;
+                if (! ok)
+                    break;
+                const auto need = identity[(size_t) id][*c];
+                const std::string steps (line->steps);
+                for (size_t b = 0; b + 16 <= steps.size(); b += 16)
+                    ok = ok && (cellsOf (steps.substr (b, 16)) & need) == need;
+            }
+            if (ok)
+                libs[(size_t) id].grooves.push_back (lg.groove);
+        }
 
         return libs;
     }

@@ -4,6 +4,7 @@
 #include "model/Pattern.h"
 #include <functional>
 #include <map>
+#include <cstring>
 #include <optional>
 #include <set>
 
@@ -49,6 +50,8 @@ namespace
         bool crescendo = true;
         bool replaceAll = true;
         juce::String family;
+        GrooveFeel feel;         // grooves de la biblioteca MIDI: donde caen de verdad los golpes
+        float bpm = 0.0f;        // tempo al que se toco (0 = escrito)
 
         int length() const
         {
@@ -74,6 +77,8 @@ namespace
         Lines l { t.name, {}, t.weight, true, true, t.family };
         for (const auto& g : t.lines)
             l.lines.push_back ({ g.instrument, g.steps });
+        l.feel = t.feel;
+        l.bpm = t.bpm;
         return l;
     }
 
@@ -331,9 +336,10 @@ namespace
             p.hits.push_back (h);
         }
 
-        /** Coloca un compas de un groove (con su fase si dura 2 o 4 compases). */
+        /** Coloca un compas de un groove (con su fase si dura 2 o 4 compases). Las lineas
+            'exact' (las fijas del genero, su identidad) van en su casilla, sin la sensacion. */
         void placeBar (Pattern& out, const Lines& g, const std::set<char>& which, double barStart, int absBar,
-                       juce::Range<double> zone, float dynamics)
+                       juce::Range<double> zone, float dynamics, const char* exact = "")
         {
             for (const auto& [line, steps] : g.lines)
             {
@@ -347,13 +353,15 @@ namespace
                 const int lineBars = juce::jmax (1, (int) steps.size() / 16);
                 const int seg = absBar % lineBars;
                 const auto bar = steps.substr ((size_t) seg * 16, 16);
+                const auto feel = feelAtTempo (g.feel, g.bpm, session.recording.bpm);
 
                 for (const auto& h : parseLine (bar.c_str()))
                 {
                     if (h.offset >= quartersPerBar - 1.0e-9)
                         continue;   // compases mas cortos que 4/4
 
-                    const double q = barStart + h.offset;
+                    const bool fixedLine = std::strchr (exact, line) != nullptr;
+                    const double q = barStart + (fixedLine ? h.offset : feelOffset (feel, line, h.step, h.offset));
                     if (! inZone (q, zone))
                         continue;
 
@@ -963,8 +971,8 @@ namespace
 
     struct MotifSource { const char* family; float weight; const char* prefer; };
 
-    /** Fills reales que encajan con cada genero; vacio = el genero no tiene datos. */
-    std::vector<MotifSource> motifSources (StyleId s)
+    /** Fills del Groove MIDI Dataset que encajan con cada genero. */
+    std::vector<MotifSource> gmdSources (StyleId s)
     {
         using S = StyleId;
         switch (s)
@@ -988,6 +996,24 @@ namespace
                                                       { "latin", 0.6f, "latin" }, { "reggae", 0.5f, "reggae" }, { "jazz", 0.4f, "jazz" } };
             default:                         return {};
         }
+    }
+
+    /** Fills reales que encajan con cada genero: los del GMD de su familia y los suyos de la
+        biblioteca MIDI (family = key del estilo). Vacio = el genero no tiene datos. */
+    std::vector<MotifSource> motifSources (StyleId s)
+    {
+        auto out = gmdSources (s);
+        static const std::set<juce::String> withLibrary = []
+        {
+            std::set<juce::String> keys;
+            for (int m = 0; m < getNumFillMotifs(); ++m)
+                if (juce::String (getFillMotif (m).style) == "lib")
+                    keys.insert (getFillMotif (m).family);
+            return keys;
+        }();
+        if (s != StyleId::None && withLibrary.count (getStyle (s).key) != 0)
+            out.push_back ({ getStyle (s).key, out.empty() ? 1.0f : 0.5f, "lib" });
+        return out;
     }
 
     bool swingFeel (StyleId s)    { return s == StyleId::Jazz || s == StyleId::Blues; }
@@ -1217,8 +1243,7 @@ namespace
             case 'T':
             {
                 if (ctx.voice ('T').valid()) return 'T';
-                const auto& srcs = motifSources (style);
-                const bool latin = ! srcs.empty() && juce::String (srcs.front().family) == "latin";
+                const bool latin = juce::String (getStyle (style).category) == "Latino";
                 return latin && ctx.voice ('P').valid() ? 'P' : 'S';
             }
             case 'O': return ctx.voice ('O').valid() ? 'O' : 'H';
@@ -1436,11 +1461,32 @@ namespace
         if (usable.size() > 1)
         {
             const auto now = grooveFromPattern (ctx.session, base, "ahora");
+            // Los grooves tocados (con tempo) encajan mejor cerca del tempo de la grabacion; a
+            // medio o doble tiempo tambien, algo menos (muchos MIDI de reggae estan a doble tiempo).
+            const double recBpm = ctx.session.recording.bpm;
+            auto tempoFit = [recBpm] (const Lines& g)
+            {
+                if (g.bpm <= 0.0f || recBpm <= 0.0)
+                    return 1.0f;
+                double r = std::abs (std::log2 ((double) g.bpm / recBpm));
+                r = juce::jmin (r, std::abs (r - 1.0) + 0.15);
+                return 0.5f + 0.5f * (float) std::exp (-1.5 * r);
+            };
+            std::vector<float> score (grooves.size(), 0.0f);
+            for (int i : usable)
+                score[(size_t) i] = (similarity (now, grooves[(size_t) i]) + 0.04f * grooves[(size_t) i].weight) * tempoFit (grooves[(size_t) i]);
             auto ranked = usable;
-            std::sort (ranked.begin(), ranked.end(), [&] (int a, int b)
-                       { return similarity (now, grooves[(size_t) a]) + 0.04f * grooves[(size_t) a].weight
-                              > similarity (now, grooves[(size_t) b]) + 0.04f * grooves[(size_t) b].weight; });
-            const int open = 1 + (int) std::round (I * (float) (ranked.size() - 1));
+            std::sort (ranked.begin(), ranked.end(), [&] (int a, int b) { return score[(size_t) a] > score[(size_t) b]; });
+            // Abanico por parecido: con poca intensidad, solo los grooves casi tan parecidos como
+            // el mejor; con toda, cualquiera (abre despacio al principio: I al cuadrado). Abrirlo por
+            // numero de grooves daba saltos con la biblioteca MIDI (rock: cambio de 0,07 a 0,49 al
+            // 25 %). Con pocos grooves (8 o menos), como antes.
+            const float top = score[(size_t) ranked.front()], low = score[(size_t) ranked.back()];
+            const float threshold = top - I * I * (top - low);
+            int open = 0;
+            while (open < (int) ranked.size() && score[(size_t) ranked[(size_t) open]] >= threshold - 1.0e-6f)
+                ++open;
+            open = juce::jmax (open, 1 + (int) std::round (I * (float) (juce::jmin ((int) ranked.size(), 8) - 1)));
             std::vector<Lines> pickable;
             for (int k = 0; k < open; ++k) pickable.push_back (grooves[(size_t) ranked[(size_t) k]]);
             const auto* g = ctx.weightedPick (pickable);
@@ -1540,6 +1586,19 @@ namespace
             if (I > 0.5f && ctx.chance() < (I - 0.5f) * 2.0f)
                 drop.insert (c);
 
+        // El pulso del groove sustituye al grabado: si el groove lleva la cuenta en el ride (o
+        // en el shaker), el hat cerrado grabado se calla, como un bateria que pasa al ride; y al
+        // reves. Antes sonaban los dos (BeatShufflerAudit, grooves de metal y jazz). El hat
+        // abierto no cuenta: suele ser un acento junto al cerrado.
+        auto keepsTime = [] (DrumClass c) { return c == DrumClass::ClosedHat || c == DrumClass::Ride || c == DrumClass::Shaker; };
+        bool grooveKeepsTime = false;
+        for (auto c : used)
+            grooveKeepsTime = grooveKeepsTime || keepsTime (c);
+        if (grooveKeepsTime)
+            for (auto c : foreign)
+                if (keepsTime (c))
+                    drop.insert (c);
+
         Pattern out = base;
         ctx.removeIf (out, zone, [&] (const PatternHit& h)
         {
@@ -1555,8 +1614,8 @@ namespace
             const double barStart = absBar * ctx.quartersPerBar;
             const auto& sk = grooves[(size_t) skeleton[(size_t) b]];
 
-            ctx.placeBar (out, sk, skeletonLines (b), barStart, absBar, zone, I * 0.5f);
-            ctx.placeBar (out, grooves[(size_t) decor[(size_t) b]], decorLines (b), barStart, absBar, zone, I);
+            ctx.placeBar (out, sk, skeletonLines (b), barStart, absBar, zone, I * 0.5f, st.fixed);
+            ctx.placeBar (out, grooves[(size_t) decor[(size_t) b]], decorLines (b), barStart, absBar, zone, I, st.fixed);
 
             if (report != nullptr)
                 report->bars.push_back ({ barStart, skeleton[(size_t) b], decor[(size_t) b], absBar % sk.bars() });
@@ -1698,7 +1757,7 @@ namespace
                 for (int b = 0; b < bars.count; ++b)
                 {
                     const int absBar = bars.first + b;
-                    ctx.placeBar (out, *skeleton, keep, absBar * ctx.quartersPerBar, absBar, zone, 0.0f);
+                    ctx.placeBar (out, *skeleton, keep, absBar * ctx.quartersPerBar, absBar, zone, 0.0f, st.fixed);
                     if (report != nullptr)
                         report->bars.push_back ({ absBar * ctx.quartersPerBar, best, best, absBar % skeleton->bars() });
                 }

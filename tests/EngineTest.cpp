@@ -829,8 +829,9 @@ int main()
 
         const double qpb = 4.0;
 
-        // Posiciones (negras, redondeadas) de una linea de groove en un compas.
-        auto linePositions = [&] (const GrooveTemplate& g, char line, double barStart, int absBar, juce::Range<double> window)
+        // Posiciones (negras, redondeadas) de una linea de groove en un compas. Los grooves
+        // tocados llevan su sensacion, salvo en las lineas fijas del genero (exact).
+        auto linePositions = [&] (const GrooveTemplate& g, char line, double barStart, int absBar, juce::Range<double> window, bool exact)
         {
             std::set<long> pos;
             for (const auto& l : g.lines)
@@ -842,7 +843,7 @@ int main()
                 const auto bar = steps.substring ((absBar % lineBars) * 16, (absBar % lineBars) * 16 + 16);
                 for (const auto& h : parseLine (bar.toRawUTF8()))
                 {
-                    const double q = barStart + h.offset;
+                    const double q = barStart + (exact ? h.offset : feelOffset (feelAtTempo (g.feel, g.bpm, ss.recording.bpm), line, h.step, h.offset));
                     if (h.offset < qpb - 1.0e-9 && window.contains (q))
                         pos.insert (std::lround (q * 1000.0));
                 }
@@ -887,7 +888,7 @@ int main()
                     const auto cls = lineClass (l.instrument);
                     if (cls == DrumClass::Count)
                         continue;
-                    const auto pos = linePositions (g, l.instrument, b.start, absBar, window);
+                    const auto pos = linePositions (g, l.instrument, b.start, absBar, window, fixed.containsChar (l.instrument));
                     if (fixed.containsChar (l.instrument))
                         exact[cls].insert (pos.begin(), pos.end());
                     else if (core.containsChar (l.instrument))
@@ -929,7 +930,7 @@ int main()
                             const bool isFree = ! fixed.containsChar (line) && ! core.containsChar (line);
                             const auto& g = lib.grooves[(size_t) (isFree ? b.decor : b.groove)];
                             const auto cls = lineClass (line);
-                            if (cls != DrumClass::Count && hitPositions (p, cls, window) != linePositions (g, line, b.start, absBar, window))
+                            if (cls != DrumClass::Count && hitPositions (p, cls, window) != linePositions (g, line, b.start, absBar, window, fixed.containsChar (line)))
                                 errors.add (what + " fill " + f.name + " compas " + juce::String (absBar + 1) + ": " + juce::String::charToString (line) + " no sigue sonando");
                         }
                     }

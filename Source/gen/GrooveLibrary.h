@@ -33,13 +33,41 @@ struct GrooveLine
     const char* steps;
 };
 
+/** Donde caen de verdad los golpes de un groove tocado (de la biblioteca MIDI): las casillas
+    dicen la semicorchea, la sensacion el desplazamiento real. Por defecto no cambia nada. */
+struct GrooveFeel
+{
+    float swing8 = 0.0f;     // > 0: la corchea a contratiempo cae aqui (en negras: 0,5 recta, 0,667 tresillo)
+    float swing16 = 0.0f;    // retraso de las semicorcheas impares, en negras
+    const char* lag = "";    // adelanto o retraso medio de cada linea, en milesimas de negra: "S+12 H-4"
+};
+
 struct GrooveTemplate
 {
     const char* name;
     std::vector<GrooveLine> lines;
     float weight = 1.0f;
     const char* family = "";    // las variaciones de frase solo mezclan grooves de la misma familia
+    float bpm = 0.0f;           // tempo al que se toco (0 = escrito, sin tempo)
+    GrooveFeel feel;
 };
+
+/** Un groove de la biblioteca MIDI para un estilo (Source/gen/LibraryGrooves.inc). */
+struct LibraryGroove
+{
+    const char* style;          // key de Styles.cpp
+    GrooveTemplate groove;
+};
+
+/** Posicion (negras desde el inicio del compas) de un golpe de la casilla 'step' (0..15)
+    con la sensacion del groove. Nunca antes del inicio del compas. */
+double feelOffset (const GrooveFeel& feel, char line, int step, double offset);
+
+/** La sensacion de un groove tocado a 'grooveBpm' cuando suena a 'bpm': la proporcion de
+    swing (larga / corta) baja al subir el tempo (Friberg y Sundstrom 2002; Honing y de Haas
+    2008: unos 2:1 hacia 200 BPM, mas larga despacio, casi recta muy deprisa). Aproximacion
+    lineal: 0,01 de proporcion por BPM, entre 1:1 y 3,5:1. */
+GrooveFeel feelAtTempo (const GrooveFeel& feel, float grooveBpm, double bpm);
 
 struct FillTemplate
 {

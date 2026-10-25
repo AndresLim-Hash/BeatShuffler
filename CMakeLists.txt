@@ -191,6 +191,16 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # Indice de una biblioteca de MIDI de bateria (formato, tempo, compas, mapa de notas).
+    juce_add_console_app(BeatShufflerMidiScan PRODUCT_NAME "BeatShufflerMidiScan")
+    target_sources(BeatShufflerMidiScan PRIVATE tools/MidiScan.cpp)
+    target_compile_definitions(BeatShufflerMidiScan PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(BeatShufflerMidiScan
+        PRIVATE
+            juce::juce_audio_basics
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Auditoria medible: deteccion por escenarios, recorte y fundidos, diversidad del dado.
     juce_add_console_app(BeatShufflerAudit PRODUCT_NAME "BeatShufflerAudit")
     target_sources(BeatShufflerAudit PRIVATE tests/Audit.cpp ${BEATSHUFFLER_ENGINE_SOURCES})

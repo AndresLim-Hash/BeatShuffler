@@ -37,6 +37,13 @@ lo que el plugin hace, se indica como «aprox.».
    toms, platos, percusión) a resolución de semicorchea y de tresillo. El sample y el
    volumen no cuentan. Es `PatternGenerator::rhythmDistance`.
 
+## Biblioteca MIDI de EZdrummer (ronda 3)
+
+Desde la ronda 3, cada género con datos tiene también grooves y fills tocados de la
+biblioteca MIDI de EZdrummer del usuario, con su sensación (swing y desfases reales). Qué hay
+de cada género, de dónde sale y qué géneros quedan pendientes de investigación:
+`docs/GENEROS_ESPECIFICACION.md`. El informe de la ronda: `docs/BIBLIOTECA_MIDI_RONDA3.md`.
+
 ## Fills reales (ronda 2)
 
 Para los géneros de batería tocada, el fill sale ahora de **fills reales** tocados

@@ -140,6 +140,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         for (int s = 0; s < (int) bs::StyleId::Count; ++s)
         {
             const auto& st = bs::getStyle ((bs::StyleId) s);
+            if (bs::getPendingReason ((bs::StyleId) s) != nullptr)
+                continue;
             if (section != st.category && juce::String (st.category).isNotEmpty())
             {
                 section = st.category;
@@ -147,6 +149,16 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
             }
             styleBox.addItem (bs::getStyleName ((bs::StyleId) s), s + 1);
         }
+
+        // Pendientes de investigacion: al final y desactivados (un proyecto que ya los usa
+        // los sigue mostrando y funcionando; no se pueden elegir de nuevo).
+        styleBox.addSectionHeading ("Pendientes de investigacion");
+        for (int s = 0; s < (int) bs::StyleId::Count; ++s)
+            if (bs::getPendingReason ((bs::StyleId) s) != nullptr)
+            {
+                styleBox.addItem (bs::getStyleName ((bs::StyleId) s) + " (pendiente)", s + 1);
+                styleBox.setItemEnabled (s + 1, false);
+            }
     }
     styleBox.setTooltip ("Genero del dado. Sin genero: varia lo grabado. Con un genero, Variacion y Fill respetan sus patrones; Caos no");
     styleBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.style = (bs::StyleId) (styleBox.getSelectedId() - 1); }); };

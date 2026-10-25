@@ -84,4 +84,10 @@ StyleId styleFromLegacyIndex (int index);
 
 inline bool isGenre (StyleId s) noexcept   { return s != StyleId::None; }
 
+/** Motivo por el que un genero esta pendiente de investigacion (no se ofrece en el menu;
+    un proyecto que ya lo usa sigue funcionando), o nullptr si esta activo. Criterio
+    (docs/GENEROS_ESPECIFICACION.md): patrones aproximados, sin grooves de la biblioteca MIDI
+    y sin fills reales. */
+const char* getPendingReason (StyleId id);
+
 } // namespace bs
