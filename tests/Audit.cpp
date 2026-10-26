@@ -14,11 +14,22 @@
 //              intensidades: diversidad ritmica real (no cambios de sample),
 //              casi-duplicados, tiradas que solo cambian el sample, variedad de
 //              fills y de compases dentro de la frase.
+//   separacion Capa de kick (y de hat o caja) frente a lo que toco cada uno solo, banda
+//              a banda (cuanto kick queda, cuanto del otro se cuela), en los golpes de
+//              kick + hat y kick + caja; con --modos fast,hq compara los dos modos con
+//              los mismos loops.
+//   fillskit   Fills con grabaciones de seis kits (kick, caja y hat; con toms; con
+//              crash; kick y caja; palmas; percusion) frente a fills reales tocados con
+//              esos mismos instrumentos: duplicados, percusion, huecos, realismo.
 //
 // Uso: BeatShufflerAudit <catalog.csv> <29kSamplesDrumsDataset> [--secciones deteccion,recorte,generador]
-//                        [--loops 40] [--md salida.md] [--etiqueta texto]
+//                        [--loops 40] [--md salida.md] [--etiqueta texto] [--modos fast,hq]
+//                        [--escenarios kick+hat,mezcla] [--semilla 0] [--tiradas 10]
+//   --semilla cambia los loops de cajakick y separacion (para validar con loops que no
+//   se usaron al ajustar); --tiradas, las tiradas por genero e intensidad de fillskit.
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_dsp/juce_dsp.h>
 #include "dsp/DrumAnalyzer.h"
 #include "gen/PatternGenerator.h"
 #include "gen/GrooveLibrary.h"
@@ -27,6 +38,7 @@
 #include "model/Pattern.h"
 #include "dsp/OnsetDetector.h"
 #include "GmdFills.h"
+#include <complex>
 #include <iostream>
 #include <map>
 #include <set>
@@ -916,7 +928,7 @@ namespace
                             what << getClassName (sl.cls) << (sl.isLayer() ? "(capa)" : "") << " " << num (sl.confidence, 2) << " grupo " << sl.group << "; ";
                     juce::String fams;
                     for (int c = 0; c < numDrumClasses; ++c) if ((e.families >> c) & 1u) fams << getClassName ((DrumClass) c) << "+";
-                    std::cout << "    KICK EN CAJA " << loop.scenario << ": real " << fams << " -> " << what << "\n";
+                    std::cout << "    KICK EN CAJA " << loop.scenario << " a " << num ((double) e.attack / rate, 3) << " s: real " << fams << " -> " << what << "\n";
                 }
                 // Energia de la caja dentro del stem de kick: proyeccion del error sobre la caja real.
                 const double snareIn = es > 1.0e-12 ? cross * cross / es : 0.0;
@@ -998,6 +1010,166 @@ namespace
              + " %  |  stem de kick: SDR " + num (KickSnareStats::db (k.loopK, k.loopErr)) + " dB, SIR caja " + num (KickSnareStats::db (k.loopK, k.loopSnareIn))
              + " dB, SIR hat " + num (KickSnareStats::db (k.loopK, k.loopHatIn)) + " dB  |  kick + caja: SDR " + num (KickSnareStats::db (k.bothE, k.bothErr))
              + " dB  |  fantasmas tras caja " + num (100.0 * k.phantomAfterSnare / juce::jmax (1, k.snareEvents)) + " por 100";
+    }
+
+    // --- Separacion por bandas: kick y hat que suenan a la vez ------------------------
+    // En cada golpe real de kick + hat (sin caja) se compara la capa de kick con lo que
+    // toco el kick solo, banda a banda: la capa se ajusta (minimos cuadrados) como
+    // a * kick real + c * hat real + resto. a: cuanto kick real queda (0 dB = todo, el
+    // caracter del kick); c: cuanto hat se cuela. Lo mismo con la capa de hat.
+    struct SepStats
+    {
+        static constexpr int numBands = 6;
+        static constexpr double edges[numBands + 1] = { 20.0, 60.0, 150.0, 500.0, 2000.0, 6000.0, 20000.0 };
+        static constexpr const char* names[numBands] = { "sub", "grave", "cuerpo", "medio", "clic", "agudo" };
+        std::array<double, numBands> kk {}, kKeep {}, hatInKick {}, kErr {}, hh {}, hKeep {}, kickInHat {}, hErr {};
+        double kE = 0, kErrE = 0, hE = 0, hErrE = 0, attE = 0, attErr = 0;
+        double soloE = 0, soloErr = 0;   // kicks solos (sin hat ni caja): la capa no debe estropearlos
+        int events = 0, separated = 0;
+    };
+
+    void addSeparation (SepStats& st, const Loop& loop, const AnalysisResult& res, DrumClass partner = DrumClass::ClosedHat)
+    {
+        Session s;
+        s.recording = loop.rec;
+        s.recording.layers = res.layers;
+        s.slices = res.slices;
+        s.pattern = PatternOps::makeOriginal (s.recording, s.slices);
+        const auto kickStem = Exporter::render (s, Groove {}, (int) DrumClass::Kick);
+        const auto hatStem = Exporter::render (s, Groove {}, (int) partner);
+        const int n = kickStem.getNumSamples();
+        auto trackOf = [&] (DrumClass c) -> const std::vector<float>*
+        {
+            const auto it = loop.tracks.find ((int) c);
+            return it != loop.tracks.end() ? &it->second : nullptr;
+        };
+        const auto* K = trackOf (DrumClass::Kick);
+        const auto* H = trackOf (partner);
+        if (K == nullptr)
+            return;
+        auto at = [n] (const std::vector<float>* v, juce::int64 j) { return v != nullptr && j < (juce::int64) v->size() && j < n ? (double) (*v)[(size_t) j] : 0.0; };
+
+        const auto preds = predictions (loop, res.slices);
+        constexpr int order = 13, size = 1 << order;
+        juce::dsp::FFT fft (order);
+        std::array<std::vector<float>, 4> spec;
+        for (auto& v : spec) v.assign ((size_t) size * 2, 0.0f);
+
+        const Labels kh = bit (DrumClass::Kick) | bit (partner);
+        for (size_t i = 0; i < loop.truth.size(); ++i)
+        {
+            const auto& e = loop.truth[i];
+            const auto next = i + 1 < loop.truth.size() ? loop.truth[i + 1].attack : (juce::int64) n;
+            const auto from = juce::jmax ((juce::int64) 0, e.attack - (juce::int64) (0.002 * rate));
+            const auto to = juce::jmin ((juce::int64) n, juce::jmin (e.attack + (juce::int64) (0.08 * rate), next - (juce::int64) (0.002 * rate)));
+            if (to - from < (juce::int64) (0.01 * rate))
+                continue;
+
+            if (e.families == bit (DrumClass::Kick))
+            {
+                double eK = 0, eErr = 0;
+                for (auto j = from; j < to; ++j)
+                {
+                    const double d = kickStem.getSample (0, (int) j) - at (K, j);
+                    eK += at (K, j) * at (K, j);
+                    eErr += d * d;
+                }
+                st.soloE += eK;
+                st.soloErr += eErr;
+                if (juce::SystemStats::getEnvironmentVariable ("BS_SEP_DEBUG", {}).isNotEmpty() && eErr > 0.05 * eK)
+                {
+                    juce::String what;
+                    for (const auto& sl : res.slices)
+                        if (std::abs (sl.start + attackOf (sl, 0) - e.attack) < (juce::int64) (0.03 * rate))
+                            what << getClassName (sl.cls) << (sl.isLayer() ? "(capa)" : "") << " " << num (sl.confidence, 2)
+                                 << " a " << num ((double) (sl.start + attackOf (sl, 0) - e.attack) / rate * 1000.0, 1) << " ms; ";
+                    std::cout << "    KICK SOLO " << loop.scenario << " SDR " << num (KickSnareStats::db (eK, eErr)) << " dB -> " << what << "\n";
+                }
+                continue;
+            }
+            if (e.families != kh || H == nullptr)
+                continue;
+
+            ++st.events;
+            st.separated += (preds[i] & kh) == kh ? 1 : 0;
+            const auto attTo = juce::jmin (to, e.attack + (juce::int64) (0.01 * rate));
+            for (auto j = from; j < to; ++j)
+            {
+                const double k = at (K, j), h = at (H, j);
+                const double dk = kickStem.getSample (0, (int) j) - k, dh = hatStem.getSample (0, (int) j) - h;
+                st.kE += k * k; st.kErrE += dk * dk;
+                st.hE += h * h; st.hErrE += dh * dh;
+                if (j < attTo) { st.attE += k * k; st.attErr += dk * dk; }
+            }
+
+            // Espectros del tramo: capa de kick, kick real, hat real, capa de hat
+            const int len = (int) juce::jmin ((juce::int64) size, to - from);
+            for (auto& v : spec) std::fill (v.begin(), v.end(), 0.0f);
+            for (int j = 0; j < len; ++j)
+            {
+                spec[0][(size_t) j] = kickStem.getSample (0, (int) from + j);
+                spec[1][(size_t) j] = (float) at (K, from + j);
+                spec[2][(size_t) j] = (float) at (H, from + j);
+                spec[3][(size_t) j] = hatStem.getSample (0, (int) from + j);
+            }
+            for (auto& v : spec) fft.performRealOnlyForwardTransform (v.data(), true);
+
+            for (int b = 0; b < SepStats::numBands; ++b)
+            {
+                const int b0 = juce::jmax (1, (int) std::ceil (SepStats::edges[b] * size / rate));
+                const int b1 = juce::jmin (size / 2, (int) (SepStats::edges[b + 1] * size / rate));
+                // Productos de cada par de senales en la banda (Parseval)
+                double KK = 0, HH = 0, KH = 0, EK = 0, EH = 0, FK = 0, FH = 0, EKerr = 0, FHerr = 0;
+                for (int q = b0; q <= b1; ++q)
+                {
+                    const std::complex<double> E (spec[0][(size_t) (2 * q)], spec[0][(size_t) (2 * q + 1)]);
+                    const std::complex<double> Kq (spec[1][(size_t) (2 * q)], spec[1][(size_t) (2 * q + 1)]);
+                    const std::complex<double> Hq (spec[2][(size_t) (2 * q)], spec[2][(size_t) (2 * q + 1)]);
+                    const std::complex<double> F (spec[3][(size_t) (2 * q)], spec[3][(size_t) (2 * q + 1)]);
+                    KK += std::norm (Kq); HH += std::norm (Hq); KH += (Kq * std::conj (Hq)).real();
+                    EK += (E * std::conj (Kq)).real(); EH += (E * std::conj (Hq)).real();
+                    FK += (F * std::conj (Kq)).real(); FH += (F * std::conj (Hq)).real();
+                    EKerr += std::norm (E - Kq); FHerr += std::norm (F - Hq);
+                }
+                // E ~ a K + c H  y  F ~ d H + g K
+                const double det = KK * HH - KH * KH;
+                if (det <= 1.0e-18 * (KK * HH + 1.0e-30))
+                    continue;
+                const double a = (EK * HH - EH * KH) / det, c = (EH * KK - EK * KH) / det;
+                const double d = (FH * KK - FK * KH) / det, g = (FK * HH - FH * KH) / det;
+                st.kk[(size_t) b] += KK;
+                st.kKeep[(size_t) b] += a * KK;
+                st.hatInKick[(size_t) b] += c * c * HH;
+                st.kErr[(size_t) b] += EKerr;
+                st.hh[(size_t) b] += HH;
+                st.hKeep[(size_t) b] += d * HH;
+                st.kickInHat[(size_t) b] += g * g * KK;
+                st.hErr[(size_t) b] += FHerr;
+            }
+        }
+    }
+
+    juce::String separationLine (const SepStats& st)
+    {
+        auto db = [] (double a, double b) { return KickSnareStats::db (a, b); };
+        juce::String s = "kick+hat " + juce::String (st.events) + " golpes, separados " + num (DetStats::pct (st.separated, st.events))
+                       + " %  |  capa de kick: SDR " + num (db (st.kE, st.kErrE)) + " dB, ataque (10 ms) " + num (db (st.attE, st.attErr))
+                       + " dB  |  capa de hat: SDR " + num (db (st.hE, st.hErrE)) + " dB  |  kick solo: SDR " + num (db (st.soloE, st.soloErr)) + " dB";
+        s << "\n      banda             ";
+        for (auto* nm : SepStats::names) s << juce::String (nm).paddedLeft (' ', 8);
+        s << "\n      kick conservado dB";
+        for (int b = 0; b < SepStats::numBands; ++b) s << num (20.0 * std::log10 (juce::jmax (1.0e-6, st.kKeep[(size_t) b] / juce::jmax (1.0e-30, st.kk[(size_t) b])))).paddedLeft (' ', 8);
+        s << "\n      hat en el kick dB ";
+        for (int b = 0; b < SepStats::numBands; ++b) s << num (-db (st.kk[(size_t) b], st.hatInKick[(size_t) b])).paddedLeft (' ', 8);
+        s << "\n      SDR kick dB       ";
+        for (int b = 0; b < SepStats::numBands; ++b) s << num (db (st.kk[(size_t) b], st.kErr[(size_t) b])).paddedLeft (' ', 8);
+        s << "\n      hat conservado dB ";
+        for (int b = 0; b < SepStats::numBands; ++b) s << num (20.0 * std::log10 (juce::jmax (1.0e-6, st.hKeep[(size_t) b] / juce::jmax (1.0e-30, st.hh[(size_t) b])))).paddedLeft (' ', 8);
+        s << "\n      kick en el hat dB ";
+        for (int b = 0; b < SepStats::numBands; ++b) s << num (-db (st.hh[(size_t) b], st.kickInHat[(size_t) b])).paddedLeft (' ', 8);
+        s << "\n      SDR hat dB        ";
+        for (int b = 0; b < SepStats::numBands; ++b) s << num (db (st.hh[(size_t) b], st.hErr[(size_t) b])).paddedLeft (' ', 8);
+        return s;
     }
 
     //==============================================================================
@@ -1272,6 +1444,271 @@ namespace
         };
         const double sr = spread (real);
         return { 100.0 * right / (double) all.size(), sr > 0.0 ? spread (gen) / sr : 0.0 };
+    }
+
+    //==============================================================================
+    // Fills con solo los instrumentos grabados: grabaciones con kits concretos (kick, caja
+    // y hat; con toms; con crash; kick y caja; palmas; percusion). Mide si el fill usa
+    // algo que no esta en la grabacion, golpes duplicados (mismo sonido en el mismo sitio),
+    // huecos, y si se parece a los fills reales tocados con esos mismos instrumentos
+    // (fills del GMD de evaluacion que solo usan esas lineas).
+
+    int kitRolls = 10;   // tiradas por genero e intensidad en fillskit (--tiradas)
+    int seedOffset = 0;  // --semilla: otros loops en cajakick y separacion (validar sin los loops con los que se ajusto)
+
+    Session kitSession (const std::vector<DrumClass>& kit)
+    {
+        Session ss;
+        ss.recording.audio = std::make_shared<juce::AudioBuffer<float>> (1, 44100 * 8);
+        ss.recording.audio->clear();
+        ss.recording.sampleRate = 44100.0;
+        ss.recording.bpm = 120.0;
+        ss.recording.bars = 4;
+        std::map<DrumClass, int> first;
+        for (auto c : kit)
+        {
+            first[c] = (int) ss.slices.size();
+            for (int k = 0; k < 3; ++k)
+            {
+                Slice s;
+                s.start = (juce::int64) (ss.slices.size() * 4000);
+                s.length = 3000;
+                s.cls = c;
+                s.velocity = 60 + 25 * k;
+                s.pitchHz = 80.0f + 60.0f * (float) k + 5.0f * (float) c;
+                s.group = (int) c;
+                ss.slices.push_back (s);
+            }
+        }
+        auto has = [&] (DrumClass c) { return first.count (c) != 0; };
+        auto put = [&] (DrumClass c, int k, double q, float g = 1.0f)
+        {
+            if (! has (c)) return;
+            PatternHit h; h.id = ss.pattern.nextId++; h.sliceIndex = first[c] + k; h.ppq = q; h.gain = g; ss.pattern.hits.push_back (h);
+        };
+        const auto back = has (DrumClass::Snare) ? DrumClass::Snare : DrumClass::Clap;
+        for (int bar = 0; bar < 4; ++bar)
+        {
+            const double b = bar * 4.0;
+            put (DrumClass::Kick, 2, b);
+            put (DrumClass::Kick, 2, b + 2.5);
+            if (bar % 2 == 1) put (DrumClass::Kick, 1, b + 3.25);
+            put (back, 2, b + 1.0);
+            put (back, 2, b + 3.0);
+            put (back, 0, b + 1.75, 0.6f);
+            for (int e = 0; e < 8; ++e) put (DrumClass::ClosedHat, e % 2 == 0 ? 2 : 1, b + e * 0.5);
+            if (bar == 3) put (DrumClass::OpenHat, 1, b + 3.5);
+            if (bar == 0) put (DrumClass::Crash, 2, b);
+            put (DrumClass::Conga, 1, b + 1.5);
+            put (DrumClass::Conga, 0, b + 3.5);
+        }
+        return ss;
+    }
+
+    /** Fills de evaluacion de la biblioteca MIDI (fills_eval.tsv, que el plugin no lleva):
+        como mucho 15 por carpeta. */
+    std::vector<std::vector<gmd::Hit>> libraryEvalFills (const juce::File& evalDir)
+    {
+        std::vector<std::vector<gmd::Hit>> out;
+        juce::StringArray rows;
+        evalDir.getChildFile ("fills_eval.tsv").readLines (rows);
+        if (rows.size() < 2)
+            return out;
+        rows.remove (0);
+        std::map<juce::String, int> perGroup;
+        for (const auto& row : rows)
+        {
+            const auto p = juce::StringArray::fromTokens (row, "\t", "");
+            if (p.size() < 4 || ++perGroup[p[0] + p[3].upToLastOccurrenceOf ("/", false, false)] > 15)
+                continue;
+            std::vector<gmd::Hit> hits;
+            for (const auto& t : juce::StringArray::fromTokens (p[2], " ", ""))
+            {
+                const auto q = juce::StringArray::fromTokens (t, ":", "");
+                if (q.size() != 4)
+                    continue;
+                gmd::Hit h;
+                h.pos = juce::jlimit (0, 95, q[0].getIntValue());
+                h.line = q[1][0];
+                h.pitch = q[2] == "-" ? 0 : (char) q[2][0];
+                h.level = q[3].getIntValue();
+                hits.push_back (h);
+            }
+            std::sort (hits.begin(), hits.end(), [] (const gmd::Hit& a, const gmd::Hit& b) { return a.pos < b.pos; });
+            out.push_back (hits);
+        }
+        return out;
+    }
+
+    void auditFillKits (const juce::File& gmdRoot, const juce::File& midiEval, juce::String& md)
+    {
+        const auto all = gmd::load (gmdRoot);
+        std::vector<gmd::Fill> evalFills;
+        for (const auto& f : all)
+            if (f.split != "train") evalFills.push_back (f);
+        for (auto& hits : libraryEvalFills (midiEval))
+        {
+            gmd::Fill f;
+            f.hits = std::move (hits);
+            evalFills.push_back (f);
+        }
+        if (evalFills.empty())
+        {
+            std::cout << "  fills por kit: no se encontraron fills reales\n";
+            return;
+        }
+
+        struct Kit { const char* name; std::vector<DrumClass> classes; const char* lines; };
+        using D = DrumClass;
+        const std::vector<Kit> kits {
+            { "kick + caja + hat", { D::Kick, D::Snare, D::ClosedHat }, "KSHOR" },
+            { "kick + caja + hat + toms", { D::Kick, D::Snare, D::ClosedHat, D::Tom }, "KSHORT" },
+            { "kick + caja + hat + abierto + crash", { D::Kick, D::Snare, D::ClosedHat, D::OpenHat, D::Crash }, "KSHORY" },
+            { "kick + caja", { D::Kick, D::Snare }, "KS" },
+            { "kick + palmas + hats", { D::Kick, D::Clap, D::ClosedHat, D::OpenHat }, "KSCHOR" },
+            { "kick + caja + hat + percusion", { D::Kick, D::Snare, D::ClosedHat, D::Conga, D::Bongo, D::Cowbell }, "KSHOR" },
+        };
+        const StyleId styles[] = { StyleId::Rock, StyleId::Pop, StyleId::Funk, StyleId::HipHop, StyleId::Reggae, StyleId::Jazz,
+                                   StyleId::Salsa, StyleId::House, StyleId::Trap, StyleId::None };
+
+        md << "### Fills con los instrumentos grabados\n\nCada kit con 10 generos (rock, pop, funk, hip hop, reggae, jazz, salsa, house, trap, sin genero), "
+              "intensidad 30/60/90 % y " << kitRolls << " tiradas. Referencia: fills reales de evaluacion (GMD y biblioteca MIDI, que el plugin no lleva) "
+              "tocados solo con los instrumentos de ese kit (hat abierto y ride cuentan como hat; palmas como caja).\n\n"
+              "| Kit | Fills | Percusion por fill | Duplicados por fill | Golpes por tiempo (reales) | Hueco mayor, semicorcheas (reales) | Caja (reales) | Parece real | Se distingue de los reales |"
+#if BS_FILL_NOTES
+              " Notas sin instrumento (no suenan) | Notas juntadas | En otro de su familia |"
+#endif
+              "\n|---|---|---|---|---|---|---|---|---|"
+#if BS_FILL_NOTES
+              "---|---|---|"
+#endif
+              "\n";
+
+        for (const auto& kit : kits)
+        {
+            const juce::String allowed (kit.lines);
+            auto lineOk = [&] (char l) { return allowed.containsChar (l); };
+            // Reales con esas lineas (hat abierto y ride como hat si el kit no los tiene)
+            std::vector<std::vector<gmd::Hit>> real;
+            for (const auto& f : evalFills)
+            {
+                bool ok = f.hits.size() >= 2;
+                for (const auto& h : f.hits) ok = ok && lineOk (h.line);
+                if (! ok) continue;
+                auto hits = f.hits;
+                for (auto& h : hits)
+                {
+                    if ((h.line == 'O' || h.line == 'R') && ! std::count (kit.classes.begin(), kit.classes.end(), h.line == 'O' ? D::OpenHat : D::Ride)) h.line = 'H';
+                    if (h.line == 'C') h.line = 'S';
+                }
+                real.push_back (hits);
+            }
+
+            auto stats = [] (const std::vector<gmd::Hit>& hits, double& density, double& gap, double& snare)
+            {
+                density = (double) hits.size() / 4.0;
+                int last = 0, g = 0, sn = 0;
+                for (const auto& h : hits) { g = juce::jmax (g, h.pos - last); last = h.pos; sn += (h.line == 'S' || h.line == 'I') ? 1 : 0; }
+                g = juce::jmax (g, 96 - last);
+                gap = g / 6.0;   // en semicorcheas
+                snare = hits.empty() ? 0.0 : (double) sn / (double) hits.size();
+            };
+
+            std::vector<std::vector<float>> realF, genF;
+            double rD = 0, rG = 0, rS = 0;
+            for (const auto& r : real)
+            {
+                double d, g, sn; stats (r, d, g, sn); rD += d; rG += g; rS += sn;
+                realF.push_back (fillFeatures (r));
+            }
+            const double nr = juce::jmax ((size_t) 1, real.size());
+
+            // Distancia estandarizada con los reales del kit; 'parece real' = tan cerca de un real
+            // como el 75 % de los reales entre si.
+            const size_t dims = realF.empty() ? 0 : realF.front().size();
+            std::vector<float> mean (dims, 0.0f), sd (dims, 0.0f);
+            for (const auto& v : realF) for (size_t d = 0; d < dims; ++d) mean[d] += v[d] / (float) realF.size();
+            for (const auto& v : realF) for (size_t d = 0; d < dims; ++d) sd[d] += (v[d] - mean[d]) * (v[d] - mean[d]) / (float) realF.size();
+            for (auto& x : sd) x = std::sqrt (x) + 0.05f;
+            auto dist = [&] (const std::vector<float>& a, const std::vector<float>& b)
+            {
+                double s = 0;
+                for (size_t d = 0; d < dims; ++d) { const double x = (a[d] - b[d]) / sd[d]; s += x * x; }
+                return std::sqrt (s);
+            };
+            std::vector<double> nearest;
+            for (size_t i = 0; i < realF.size(); ++i)
+            {
+                double best = 1.0e9;
+                for (size_t j = 0; j < realF.size(); ++j) if (j != i) best = juce::jmin (best, dist (realF[i], realF[j]));
+                nearest.push_back (best);
+            }
+            std::sort (nearest.begin(), nearest.end());
+            const double realLike = nearest.empty() ? 0.0 : nearest[(size_t) (0.75 * (double) (nearest.size() - 1))];
+
+            const auto s = kitSession (kit.classes);
+            std::set<DrumClass> present (kit.classes.begin(), kit.classes.end());
+            int fills = 0, foreign = 0, dups = 0, like = 0;
+            double gD = 0, gG = 0, gS = 0;
+            int notes = 0, dropped = 0, merged = 0, other = 0;
+            for (auto style : styles)
+            {
+                GeneratorSettings set;
+                set.style = style;
+                set.mode = GenMode::Fill;
+                set.fillLength = FillLength::OneBar;
+                for (float in : { 0.3f, 0.6f, 0.9f })
+                {
+                    set.intensity = in;
+                    std::vector<Pattern> recent;
+                    for (int k = 0; k < kitRolls; ++k)
+                    {
+                        const auto seed = (juce::uint32) (900 + k + (int) (in * 100) + 37 * (int) style);
+                        GenerationReport rep;
+                        const auto p = PatternGenerator::generate (s, s.pattern, set, 0, 0, seed, &rep);
+                        juce::ignoreUnused (recent);
+#if BS_FILL_NOTES
+                        for (const auto& f : rep.fills) { notes += f.notes; dropped += f.dropped; merged += f.merged; other += f.otherInstrument; }
+#endif
+                        std::vector<const PatternHit*> zone;
+                        for (const auto& h : p.hits)
+                            if (h.ppq >= 12.0 - 1.0e-6 && juce::isPositiveAndBelow (h.sliceIndex, (int) s.slices.size()))
+                                zone.push_back (&h);
+                        for (auto* h : zone)
+                        {
+                            const auto c = s.slices[(size_t) h->sliceIndex].cls;
+                            foreign += present.count (c) == 0 || c == D::Conga || c == D::Bongo || c == D::Cowbell ? 1 : 0;
+                        }
+                        for (size_t a = 0; a < zone.size(); ++a)
+                            for (size_t b = a + 1; b < zone.size(); ++b)
+                                dups += s.slices[(size_t) zone[a]->sliceIndex].cls == s.slices[(size_t) zone[b]->sliceIndex].cls
+                                        && std::abs (zone[a]->ppq - zone[b]->ppq) < 0.03 ? 1 : 0;
+                        const auto hits = fillFromPattern (s, p, 12.0);
+                        double d, g, sn; stats (hits, d, g, sn); gD += d; gG += g; gS += sn;
+                        const auto v = fillFeatures (hits);
+                        double best = 1.0e9;
+                        for (const auto& r : realF) best = juce::jmin (best, dist (v, r));
+                        like += best <= realLike ? 1 : 0;
+                        genF.push_back (v);
+                        ++fills;
+                    }
+                }
+            }
+            juce::ignoreUnused (notes, dropped, merged, other);
+            const auto [twoS, variety] = twoSample (genF, realF, dist);
+            juce::ignoreUnused (variety);
+            const double nf = juce::jmax (1, fills);
+            juce::String row;
+            row << "| " << kit.name << " | " << fills << " | " << num (foreign / nf, 2) << " | " << num (dups / nf, 2) << " | " << num (gD / nf, 2) << " (" << num (rD / nr, 2) << ") | "
+                << num (gG / nf, 1) << " (" << num (rG / nr, 1) << ") | " << num (100.0 * gS / nf) << " % (" << num (100.0 * rS / nr) << " %) | "
+                << num (100.0 * like / nf) << " % | " << num (twoS) << " % (" << (int) real.size() << " reales) |";
+#if BS_FILL_NOTES
+            row << " " << num (DetStats::pct (dropped, notes)) << " % | " << num (DetStats::pct (merged, notes)) << " % | " << num (DetStats::pct (other, notes)) << " % |";
+#endif
+            std::cout << "  " << row << std::endl;
+            md << row << "\n";
+        }
+        md << "\n";
     }
 
     //==============================================================================
@@ -1819,6 +2256,8 @@ int main (int argc, char** argv)
         const juce::String k (argv[i]), v (argv[i + 1]);
         if (k == "--secciones") sections = juce::StringArray::fromTokens (v, ",", "");
         else if (k == "--loops") loopsPerScenario = v.getIntValue();
+        else if (k == "--tiradas") kitRolls = v.getIntValue();
+        else if (k == "--semilla") seedOffset = v.getIntValue();
         else if (k == "--md") mdOut = juce::File (v);
         else if (k == "--etiqueta") tag = v;
         else if (k == "--gmd") gmdRoot = juce::File (v);
@@ -1851,7 +2290,7 @@ int main (int argc, char** argv)
 
     // --- Sonidos de prueba ---------------------------------------------------------
     Library lib, acoustic;
-    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves"))
+    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves"))
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -2128,14 +2567,44 @@ int main (int argc, char** argv)
         for (auto sc : { "caja-grave", "mezcla", "fantasmas", "stem-caja", "stem-kick" })
             for (auto sep : kickSnareModes)
             {
+                if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
+                    continue;
                 auto o = opts;
                 o.separation = sep;
                 KickSnareStats k;
-                juce::Random rs (11);
+                juce::Random rs (11 + seedOffset);
                 for (const auto& loop : makeScenario (sc, lib, acoustic, juce::String (sc).startsWith ("stem") ? loopsPerScenario / 2 : loopsPerScenario, rs))
                     addKickSnare (k, loop, DrumAnalyzer::analyze (loop.rec, o));
                 const auto s = juce::String (sc).paddedRight (' ', 11) + " " + getSeparationName (sep).paddedRight (' ', 5) + kickSnareLine (k);
                 std::cout << "  " << s << "\n";
+                md << s << "\n";
+            }
+        md << "```\n\n";
+    }
+
+    // --- Separacion por bandas (FAST frente a HQ, mismos loops) -----------------------------
+    if (sections.contains ("separacion"))
+    {
+        md << "### Separacion de kick y hat por bandas\n\n```\n";
+        for (auto sc : { "kick+hat", "mezcla", "caja-grave" })
+            for (auto sep : kickSnareModes)
+            {
+                if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
+                    continue;
+                auto o = opts;
+                o.separation = sep;
+                SepStats st, ks;
+                juce::Random rs (23 + seedOffset);
+                for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
+                {
+                    const auto res = DrumAnalyzer::analyze (loop.rec, o);
+                    addSeparation (st, loop, res);
+                    addSeparation (ks, loop, res, DrumClass::Snare);
+                }
+                auto s = juce::String (sc).paddedRight (' ', 11) + " " + getSeparationName (sep).paddedRight (' ', 5) + separationLine (st);
+                if (ks.events > 0)
+                    s << "\n    con caja en lugar de hat: " << separationLine (ks).replace ("kick+hat", "kick+caja").replace ("hat", "caja");
+                std::cout << "  " << s << std::endl;
                 md << s << "\n";
             }
         md << "```\n\n";
@@ -2227,6 +2696,8 @@ int main (int argc, char** argv)
     // --- Fills frente a fills reales ---------------------------------------------------------
     if (sections.contains ("fills"))
         auditFills (gmdRoot, md);
+    if (sections.contains ("fillskit"))
+        auditFillKits (gmdRoot, midiEval, md);
 
     // --- Grooves frente a grooves reales de la biblioteca MIDI -------------------------------
     if (sections.contains ("grooves"))

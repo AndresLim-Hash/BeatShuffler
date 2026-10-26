@@ -47,9 +47,9 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     addAndMakeVisible (helpButton);
 
     // --- Grabacion -----------------------------------------------------------
-    recordButton.setTooltip ("Grabar: queda armado y graba desde el siguiente compas cuando el DAW esta en Play. "
+    recordButton.setTooltip ("Grabar: pulsa y dale a Play en el DAW. Empieza en el siguiente compas. "
                              "Otro clic cancela.");
-    meter.setTooltip ("Nivel: IN es lo que entra de la pista, OUT lo que sale del plugin");
+    meter.setTooltip ("Nivel: IN = lo que entra de la pista; OUT = lo que sale del plugin");
     addAndMakeVisible (meter);
     recordButton.onClick = [this]
     {
@@ -80,8 +80,9 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     sensitivity.setRange (0.0, 1.0, 0.01);
     sensitivity.setValue (processor.getSensitivity(), juce::dontSendNotification);
     sensitivity.setDoubleClickReturnValue (true, 0.5);
-    sensitivity.setTooltip ("Sensibilidad de deteccion: lo suave que puede ser un golpe para contarlo. Mas alto: el detector ve hats y notas fantasma mas suaves, la IA descarta menos golpes dudosos y acepta fantasmas mas debiles (hasta -70 dB); mas bajo: solo los golpes claros.\n"
-                            "Al cambiarla se vuelve a analizar y el patron vuelve al original.");
+    sensitivity.setTooltip ("Sensibilidad: lo suave que puede ser un golpe para detectarlo.\n"
+                            "Mas alta: tambien hats suaves y notas fantasma. Mas baja: solo los golpes claros.\n"
+                            "Al cambiarla se vuelve a analizar la grabacion y el patron vuelve al original. Doble clic: centro.");
     sensitivity.onDragEnd = [this] { processor.setSensitivity ((float) sensitivity.getValue()); };
     sensitivity.onValueChange = [this]
     {
@@ -92,8 +93,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     styleCaption (sensitivityLabel, "SENSIBILIDAD");
     addAndMakeVisible (sensitivityLabel);
 
-    listenPattern.setTooltip ("Reproduce el patron editado sincronizado con el DAW");
-    listenInput.setTooltip ("Deja pasar el audio original de la pista");
+    listenPattern.setTooltip ("NUEVO: escuchar tu patron editado, a tempo con el DAW");
+    listenInput.setTooltip ("ENTRADA: escuchar la pista original, sin cambios");
     listenPattern.onClick = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Pattern); updateListenButtons(); };
     listenInput.onClick   = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Input);   updateListenButtons(); };
     addAndMakeVisible (listenPattern);
@@ -108,12 +109,12 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         b.onClick = [this, m] { processor.setSeparation ((bs::SeparationMode) m); updateSeparationButtons(); };
         addAndMakeVisible (b);
     }
-    separationButtons[0].setTooltip ("Separar capas: no. Cada golpe tal cual (si suenan kick y hat a la vez, es un solo golpe)");
-    separationButtons[1].setTooltip ("Separar capas FAST: kick + hat, caja + crash... en golpes distintos, con los sonidos limpios de tu grabacion. Rapido");
+    separationButtons[0].setTooltip ("NO: no separa. Si dos instrumentos suenan a la vez (kick + hat), quedan como un solo golpe");
+    separationButtons[1].setTooltip ("FAST: separa los instrumentos que suenan a la vez (kick + hat, caja + crash) usando los golpes limpios de tu grabacion. Al instante");
     separationButtons[2].setTooltip (bs::StemSeparator::isModelAvailable()
-        ? "Separar capas HQ: red LarsNet (kick, caja, toms, hats, platos) + FAST. Mas limpio y ayuda a reconocer el kick; tarda unos segundos"
-        : "Separar capas HQ: no se encuentra el modelo larsnet.bsnn (se usara FAST)");
-    separationButtons[3].setTooltip ("STEM: la grabacion es un solo instrumento (una pista de caja, de toms, de hats...). Sin capas y todos los golpes de la misma familia");
+        ? "HQ: lo mismo que FAST y, ademas, separa con una red neuronal el kick de la caja cuando en tu grabacion siempre suenan juntos (FAST no puede). Tarda unos segundos"
+        : "HQ: falta el archivo del modelo (larsnet.bsnn). Se usara FAST");
+    separationButtons[3].setTooltip ("STEM: la pista es un solo instrumento (solo caja, solo toms, solo hats...). No separa y todos los golpes son de ese instrumento");
     styleCaption (separationLabel, "SEPARAR CAPAS");
     addAndMakeVisible (separationLabel);
 
@@ -129,9 +130,9 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         b.onClick = [this, m] { changeGenerator ([m] (auto& s) { s.mode = (bs::GenMode) m; }); };
         addAndMakeVisible (b);
     }
-    modeButtons[0].setTooltip ("Variacion: cambia el patron; con un genero, siguiendo sus patrones en cada compas");
-    modeButtons[1].setTooltip ("Fill: crea un remate al final de la zona (o del loop)");
-    modeButtons[2].setTooltip ("Caos: reorganiza sin reglas");
+    modeButtons[0].setTooltip ("VARIACION: cambia el ritmo del patron. Con un genero, sigue sus ritmos tipicos");
+    modeButtons[1].setTooltip ("FILL: crea un fill al final de la zona (o del loop), solo con los instrumentos que grabaste");
+    modeButtons[2].setTooltip ("CAOS: mezcla los golpes libremente, sin reglas de genero");
     styleCaption (modeLabel, "MODO");
     addAndMakeVisible (modeLabel);
 
@@ -160,7 +161,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
                 styleBox.setItemEnabled (s + 1, false);
             }
     }
-    styleBox.setTooltip ("Genero del dado. Sin genero: varia lo grabado. Con un genero, Variacion y Fill respetan sus patrones; Caos no");
+    styleBox.setTooltip ("Genero: el estilo que sigue el dado en VARIACION y FILL. Sin genero: variaciones de lo que grabaste. CAOS no lo usa");
     styleBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.style = (bs::StyleId) (styleBox.getSelectedId() - 1); }); };
     addAndMakeVisible (styleBox);
     styleCaption (styleLabel, "GENERO");
@@ -170,7 +171,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     intensity.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     intensity.setRange (0.0, 1.0, 0.01);
     intensity.setDoubleClickReturnValue (true, 0.5);
-    intensity.setTooltip ("Intensidad: cuanto se aparta la tirada. Con genero: 0% = el groove del genero mas parecido a lo grabado; mas alto = otros grooves del genero, variantes al final de la frase, adornos y fills mas largos. Sin genero: el riesgo (cuantas lineas se mezclan de otros estilos y cuanto se transforman). En FILL: lo complejo del fill. En CAOS: cuantos golpes y subdivisiones");
+    intensity.setTooltip ("Intensidad: cuanto cambia cada tirada. Baja: cerca de lo que grabaste. Alta: mas cambios, adornos y fills mas largos.\n"
+                          "En FILL: lo complejo del fill. En CAOS: cuantos golpes se mueven. Sin genero: cuanto se mezcla con otros estilos");
     intensity.onValueChange = [this] { changeGenerator ([this] (auto& s) { s.intensity = (float) intensity.getValue(); }); };
     addAndMakeVisible (intensity);
     styleCaption (intensityLabel, "INTENSIDAD");
@@ -178,7 +180,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     for (int f = 0; f < (int) bs::FillLength::Count; ++f)
         fillBox.addItem (bs::getFillLengthName ((bs::FillLength) f), f + 1);
-    fillBox.setTooltip ("Duracion del fill (al final de la zona o del loop)");
+    fillBox.setTooltip ("Duracion del fill, al final de la zona (o del loop)");
     fillBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.fillLength = (bs::FillLength) (fillBox.getSelectedId() - 1); }); };
     addAndMakeVisible (fillBox);
     styleCaption (fillLabel, "FILL");
@@ -186,9 +188,9 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     for (int bars : { 2, 4, 8, 16 })
         evolveBox.addItem (juce::String (bars) + " compases", bars);
-    evolveBox.setTooltip ("Cada cuantos compases cambia el patron al evolucionar");
+    evolveBox.setTooltip ("Cada cuantos compases cambia el patron con EVOLUCIONAR");
     evolveBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.evolveBars = evolveBox.getSelectedId(); }); };
-    evolveButton.setTooltip ("Tira el dado solo mientras suena: una variacion nueva cada N compases, justo al empezar el compas");
+    evolveButton.setTooltip ("EVOLUCIONAR: mientras suena, el dado tira solo cada N compases (al empezar el compas)");
     evolveButton.onClick = [this] { changeGenerator ([] (auto& s) { s.evolve = ! s.evolve; }); };
     evolveButton.setColour (juce::TextButton::buttonOnColourId, bs::Palette::accent2);
     addAndMakeVisible (evolveBox);
@@ -204,8 +206,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     legend.onToggleLock = [this] (bs::DrumClass c) { processor.toggleLock (c); };
 
     // --- Barra de edicion ----------------------------------------------------
-    viewWave.setTooltip ("Vista de onda: los golpes en una sola linea");
-    viewLanes.setTooltip ("Vista de carriles: una fila por instrumento. Arrastra un golpe a otra fila para cambiar su sonido");
+    viewWave.setTooltip ("ONDA: todos los golpes en una sola linea");
+    viewLanes.setTooltip ("CARRILES: una fila por instrumento. Arrastra un golpe a otra fila para cambiarle el instrumento");
     viewWave.onClick  = [this] { patternView.startViewTransition(); processor.setViewMode (BeatShufflerProcessor::ViewMode::Wave);  updateEditButtons(); patternView.sessionChanged(); };
     viewLanes.onClick = [this] { patternView.startViewTransition(); processor.setViewMode (BeatShufflerProcessor::ViewMode::Lanes); updateEditButtons(); patternView.sessionChanged(); };
     addAndMakeVisible (viewWave);
@@ -213,7 +215,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     for (int d = 0; d < (int) bs::GridDivision::Count; ++d)
         gridBox.addItem (bs::getGridName ((bs::GridDivision) d), d + 1);
-    gridBox.setTooltip ("Cuadricula: a que pasos se ajustan los golpes al moverlos");
+    gridBox.setTooltip ("Rejilla: a que pasos se ajustan los golpes al moverlos");
     gridBox.onChange = [this]
     {
         auto g = processor.getGroove();
@@ -231,7 +233,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     swing.setRange (0.0, 1.0, 0.01);
     swing.setDoubleClickReturnValue (true, 0.0);
     swing.setColour (juce::Slider::rotarySliderFillColourId, bs::Palette::accent2);
-    swing.setTooltip ("Swing: retrasa los contratiempos. 67% = sensacion de tresillo. Doble clic: 0");
+    swing.setTooltip ("Swing: retrasa los contratiempos. 67 % = sensacion de tresillo. Doble clic: 0");
     swing.onValueChange = [this]
     {
         auto g = processor.getGroove();
@@ -247,7 +249,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     undoButton.onClick = [this] { processor.undo(); };
     redoButton.onClick = [this] { processor.redo(); };
     deleteButton.onClick = [this] { patternView.deleteSelection(); };
-    originalButton.setTooltip ("Vuelve al patron tal y como se grabo (se puede deshacer)");
+    originalButton.setTooltip ("ORIGINAL: volver al patron tal como lo grabaste (se puede deshacer)");
     originalButton.onClick = [this] { processor.resetToOriginal(); };
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
@@ -256,7 +258,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     zoneLabel.setFont (juce::FontOptions (12.0f, juce::Font::bold));
     zoneLabel.setJustificationType (juce::Justification::centredRight);
-    zoneLabel.setTooltip ("Zona de trabajo: arrastra en la regla o Mayus + arrastrar en un hueco. Doble clic en la regla: todo. Esc: quitar");
+    zoneLabel.setTooltip ("Zona: la parte del loop que cambia el dado. Arrastra en la regla (o Mayus + arrastrar en un hueco). Doble clic en la regla: todo el loop. Esc: quitar");
     addAndMakeVisible (zoneLabel);
 
     // --- Arrastrar al DAW / exportar ----------------------------------------
@@ -264,10 +266,10 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     exportLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (exportLabel);
 
-    dragAudio.setTooltip ("Arrastra a Ableton: el patron como clip de audio (WAV, loop exacto)");
-    dragMidi.setTooltip ("Arrastra a una pista MIDI o a un Drum Rack: un golpe por nota (C1 kick, D1 caja...)");
-    dragOrigMidi.setTooltip ("Arrastra: el MIDI de lo que se grabo, antes de editar");
-    dragStems.setTooltip ("Arrastra: un WAV por sonido (kick, caja, hats...). En Ableton, manten Ctrl al soltar para ponerlos en pistas separadas");
+    dragAudio.setTooltip ("AUDIO: arrastra al DAW el patron como WAV (dura el loop exacto)");
+    dragMidi.setTooltip ("MIDI: arrastra a una pista MIDI o a un Drum Rack. Una nota por golpe (C1 kick, D1 caja...)");
+    dragOrigMidi.setTooltip ("MIDI ORIGINAL: el MIDI de lo que grabaste, sin tus cambios");
+    dragStems.setTooltip ("STEMS: un WAV por instrumento (kick, caja, hats...). En Ableton, manten Ctrl al soltar para crear una pista por instrumento");
 
     dragAudio.createFiles    = [this] { return exportForDrag (bs::Exporter::Audio); };
     dragMidi.createFiles     = [this] { return exportForDrag (bs::Exporter::Midi); };
@@ -286,7 +288,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     exportButton.setTooltip ("Guarda audio, MIDI, MIDI original y stems en la carpeta que elijas");
     exportButton.onClick = [this] { exportAllTo(); };
-    folderButton.setTooltip ("Abre la carpeta donde se guardan los archivos arrastrados");
+    folderButton.setTooltip ("Abrir la carpeta donde se guardan los archivos que arrastras");
     folderButton.onClick = [] { auto f = bs::Exporter::defaultFolder(); f.createDirectory(); f.revealToUser(); };
     addAndMakeVisible (exportButton);
     addAndMakeVisible (folderButton);

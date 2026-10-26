@@ -116,6 +116,35 @@ namespace
         return it != chains.end() ? it->second : none;
     }
 
+    /** Lo mismo en los fills: solo el mismo instrumento o uno de su misma familia (el hat
+        abierto en el cerrado, el crash en el ride). Una nota sin su instrumento grabado no
+        se toca: un fill de toms no pasa a la caja ni un crash al hat abierto (sonaba a
+        golpes al azar en grabaciones con solo kick, caja y hat). */
+    const std::vector<DrumClass>& fillChainFor (char line)
+    {
+        using D = DrumClass;
+        static const std::map<char, std::vector<DrumClass>> chains = {
+            { 'K', { D::Kick } },
+            { 'S', { D::Snare, D::Clap, D::Rim } },
+            { 'C', { D::Clap, D::Snap, D::Snare } },
+            { 'I', { D::Rim } },
+            { 'V', { D::Wood } },
+            { 'H', { D::ClosedHat, D::Shaker } },
+            { 'Z', { D::Shaker, D::Tambourine, D::Scraper } },
+            { 'O', { D::OpenHat, D::ClosedHat } },
+            { 'R', { D::Ride, D::ClosedHat } },
+            { 'Y', { D::Crash, D::Ride } },
+            { 'T', { D::Tom, D::Timbale } },
+            { 'P', { D::Conga, D::Bongo, D::WorldDrum, D::Perc } },
+            { 'B', { D::Bongo, D::Conga, D::WorldDrum, D::Perc } },
+            { 'W', { D::Cowbell, D::Agogo } },
+            { 'A', { D::Timbale, D::Wood } },
+        };
+        static const std::vector<DrumClass> none;
+        const auto it = chains.find (line);
+        return it != chains.end() ? it->second : none;
+    }
+
     bool isPitchedLine (char c)   { return c == 'T' || c == 'P' || c == 'B'; }
 
     bool isHandDrum (DrumClass c) { return c == DrumClass::Conga || c == DrumClass::Bongo || c == DrumClass::Perc || c == DrumClass::WorldDrum; }
@@ -186,7 +215,17 @@ namespace
         const float intensity;
         std::array<std::vector<int>, numRoles> roleSlices;
         std::array<std::vector<int>, numDrumClasses> classSlices;
-        std::map<char, Voice> voices;
+        std::map<char, Voice> voices, fillVoices;
+        bool inFill = false;            // resolviendo las lineas de un fill (ver fillChainFor)
+
+        /** Mientras vive, las lineas se resuelven como las de un fill. */
+        struct FillScope
+        {
+            explicit FillScope (Context& c) : ctx (c), was (c.inFill) { ctx.inFill = true; }
+            ~FillScope() { ctx.inFill = was; }
+            Context& ctx;
+            bool was;
+        };
 
         Role roleOf (const PatternHit& h) const       { return getRole (slices[(size_t) h.sliceIndex].cls); }
         DrumClass classOf (const PatternHit& h) const { return slices[(size_t) h.sliceIndex].cls; }
@@ -199,11 +238,12 @@ namespace
         /** Resuelve una linea a los sonidos que hay (una vez por tirada). */
         const Voice& voice (char line)
         {
-            if (auto it = voices.find (line); it != voices.end())
+            auto& cache = inFill ? fillVoices : voices;
+            if (auto it = cache.find (line); it != cache.end())
                 return it->second;
 
             Voice v;
-            const auto& chain = chainFor (line);
+            const auto& chain = inFill ? fillChainFor (line) : chainFor (line);
 
             for (auto c : chain)
             {
@@ -235,9 +275,14 @@ namespace
             }
 
             if (v.valid())
-                v.main = mainSlice (v.pool);
+            {
+                // El mismo tambor que en el groove (si es la misma clase): un fill no cambia de sample.
+                const auto groove = inFill ? voices.find (line) : voices.end();
+                v.main = groove != voices.end() && groove->second.valid() && groove->second.cls == v.cls ? groove->second.main
+                                                                                                         : mainSlice (v.pool);
+            }
 
-            return voices[line] = v;
+            return cache[line] = v;
         }
 
         /** El sonido "de siempre" de una linea: el que mas suena en el patron (asi una
@@ -287,9 +332,22 @@ namespace
 
             if (h.ghost || h.accent)
             {
-                // Fantasma: el mas suave de dos; acento: el mas fuerte de dos.
+                // Fantasma: el mas suave de dos; acento: el mas fuerte de dos. Los dos del mismo
+                // sonido (mismo grupo; para un fantasma, tambien un golpe suave grabado de esa
+                // clase): otro sample cualquiera de la clase sonaba a golpe al azar.
                 const int a = v.main;
-                const int b = v.pool[(size_t) pickIndex ((int) v.pool.size())];
+                const auto& m = slices[(size_t) a];
+                std::vector<int> same;
+                for (int i : v.pool)
+                {
+                    const auto& s = slices[(size_t) i];
+                    const bool softTake = h.ghost && ! s.isLayer() && s.velocity <= 0.6f * m.velocity;
+                    if (s.cls == m.cls && (s.group == m.group || softTake))
+                        same.push_back (i);
+                }
+                if (same.size() < 2)
+                    return a;
+                const int b = same[(size_t) pickIndex ((int) same.size())];
                 const bool bSofter = slices[(size_t) b].velocity < slices[(size_t) a].velocity;
                 return h.ghost == bSofter ? b : a;
             }
@@ -313,6 +371,46 @@ namespace
                 if (best < 0 || slices[(size_t) i].velocity < slices[(size_t) best].velocity)
                     best = i;
             return best;
+        }
+
+        /** La linea como la toca el groove (fuera de un fill). */
+        const Voice& grooveVoice (char line)
+        {
+            const bool was = inFill;
+            inFill = false;
+            const auto& v = voice (line);
+            inFill = was;
+            return v;
+        }
+
+        std::set<DrumClass> grooveClassesOf (const std::set<char>& lines)
+        {
+            std::set<DrumClass> c;
+            for (char l : lines)
+                if (grooveVoice (l).valid())
+                    c.insert (grooveVoice (l).classes.begin(), grooveVoice (l).classes.end());
+            return c;
+        }
+
+        /** Golpe de un fill: si ya suena ese mismo tipo de sonido en ese sitio (dos notas
+            del fill en el mismo instrumento, como hat cerrado y abierto juntos), no se
+            duplica: queda uno, con la fuerza del mas fuerte. Devuelve false si se junto. */
+        bool addFillHit (Pattern& p, int sliceIndex, double ppq, float gain)
+        {
+            if (sliceIndex < 0)
+                return false;
+            const auto cls = slices[(size_t) sliceIndex].cls;
+            double q = std::fmod (ppq, length);
+            if (q < 0.0)
+                q += length;
+            for (auto& h : p.hits)
+                if (slices[(size_t) h.sliceIndex].cls == cls && std::abs (h.ppq - q) < 0.02)
+                {
+                    h.gain = juce::jmax (h.gain, juce::jlimit (0.0f, 2.0f, gain));
+                    return false;
+                }
+            add (p, sliceIndex, ppq, gain);
+            return true;
         }
 
         void add (Pattern& p, int sliceIndex, double ppq, float gain)
@@ -402,9 +500,22 @@ namespace
                     if (crescendo && len > 0.0)
                         gain *= 0.55f + 0.45f * (float) ((h.offset - skipBefore) / juce::jmax (stepQ, len - skipBefore));
 
-                    add (out, pick (v, h), q, gain);
+                    addFillHit (out, pick (v, h), q, gain);
                 }
             }
+        }
+
+        /** Parte de los golpes de un fill escrito que se tocan con lo grabado (0..1). */
+        double coverage (const Lines& t)
+        {
+            int n = 0, ok = 0;
+            for (const auto& [line, steps] : t.lines)
+            {
+                const int hits = (int) parseLine (steps.c_str()).size();
+                n += hits;
+                ok += voice (line).valid() ? hits : 0;
+            }
+            return n > 0 ? (double) ok / n : 0.0;
         }
 
         /** Lineas que se pueden tocar con los sonidos disponibles. */
@@ -800,12 +911,15 @@ namespace
 
                 case FillFunction::Stop:
                 {
-                    // Parada: todo calla y un golpe (o kick + caja) cierra antes de volver.
-                    std::string s = blank(), k = blank();
+                    // Parada: todo calla y un golpe (o kick + caja) cierra antes de volver. Como
+                    // mucho los dos ultimos tiempos: un compas entero callado con un golpe al
+                    // final sonaba a fill vacio (antes el groove sigue).
+                    const int n = juce::jmin (steps, 8);
+                    std::string s ((size_t) n, '.'), k ((size_t) n, '.');
                     const int opt = ctx.pickIndex (3);
                     if (opt == 0)      { s.back() = 'X'; }
-                    else if (opt == 1) { s[(size_t) steps - 2] = 'X'; k[(size_t) steps - 2] = 'X'; }
-                    else               { k[(size_t) steps - 2] = 'x'; k[(size_t) steps - 1] = 'x'; s.back() = 'X'; }
+                    else if (opt == 1) { s[(size_t) n - 2] = 'X'; k[(size_t) n - 2] = 'X'; }
+                    else               { k[(size_t) n - 2] = 'x'; k[(size_t) n - 1] = 'x'; s.back() = 'X'; }
                     l.lines.push_back ({ back, s });
                     if (k.find_first_not_of ('.') != std::string::npos) l.lines.push_back ({ 'K', k });
                     l.crescendo = false;
@@ -949,8 +1063,10 @@ namespace
             for (size_t i = 0; i < options.size(); ++i)
                 if ((r -= options[i].second) <= 0.0f) { chosen = i; break; }
 
+            // Se toca entera con lo grabado: una bajada de toms sin toms dejaba un kick y
+            // una caja sueltos (sonaba a golpes al azar).
             auto l = builder.make (options[chosen].first);
-            if (! ctx.playable (l).empty())
+            if (ctx.coverage (l) >= 0.9)
                 return l;
             options.erase (options.begin() + (std::ptrdiff_t) chosen);
         }
@@ -1003,15 +1119,22 @@ namespace
     std::vector<MotifSource> motifSources (StyleId s)
     {
         auto out = gmdSources (s);
-        static const std::set<juce::String> withLibrary = []
+        static const std::map<juce::String, const char*> withLibrary = []
         {
-            std::set<juce::String> keys;
+            std::map<juce::String, const char*> keys;
             for (int m = 0; m < getNumFillMotifs(); ++m)
                 if (juce::String (getFillMotif (m).style) == "lib")
-                    keys.insert (getFillMotif (m).family);
+                    keys.emplace (getFillMotif (m).family, getFillMotif (m).family);
             return keys;
         }();
-        if (s != StyleId::None && withLibrary.count (getStyle (s).key) != 0)
+        if (s == StyleId::None)
+        {
+            // Sin genero: tambien los de la biblioteca MIDI de todos los generos (antes solo
+            // los del GMD); los elige el contexto (tempo, densidad, instrumentos grabados).
+            for (const auto& [key, family] : withLibrary)
+                out.push_back ({ family, 0.3f, "lib" });
+        }
+        else if (withLibrary.count (getStyle (s).key) != 0)
             out.push_back ({ getStyle (s).key, out.empty() ? 1.0f : 0.5f, "lib" });
         return out;
     }
@@ -1033,6 +1156,30 @@ namespace
         const auto* allHits = getFillMotifHits();
         const bool haveToms = ctx.voice ('T').valid();
         const double recBpm = ctx.session.recording.bpm;
+
+        // Que parte de un fill real se puede tocar con lo grabado (sus notas sin instrumento
+        // no suenan). Un fill de toms en una grabacion sin toms deja huecos: se eligen fills
+        // que se tocan casi enteros con los instrumentos que hay.
+        std::map<char, bool> playableLine;
+        auto playable = [&] (char line)
+        {
+            auto it = playableLine.find (line);
+            if (it == playableLine.end())
+                it = playableLine.emplace (line, ctx.voice (line).valid()).first;
+            return it->second;
+        };
+        auto coverageOf = [&] (int m, int fromPos)
+        {
+            const auto& f = getFillMotif (m);
+            int n = 0, ok = 0;
+            for (int k = f.first; k < f.first + f.count; ++k)
+                if (allHits[k].pos + 3 >= fromPos)
+                {
+                    ++n;
+                    ok += playable (allHits[k].line) ? 1 : 0;
+                }
+            return n > 0 ? (double) ok / n : 0.0;
+        };
 
         // Densidad que pide la intensidad, relativa al estilo: con poca, un fill sencillo
         // para ese estilo (percentil 15 de sus fills reales); con mucha, uno denso (85).
@@ -1064,17 +1211,21 @@ namespace
             if (w <= 0.0)
                 continue;
 
-            int n = 0, triplets = 0, toms = 0;
+            // Solo cuenta lo que va a sonar (las notas sin su instrumento grabado no se tocan).
+            int n = 0, all = 0, triplets = 0;
             for (int k = motif.first; k < motif.first + motif.count; ++k)
             {
                 const auto& h = allHits[k];
                 if (h.pos + 3 < from)
                     continue;
+                ++all;
+                if (! playable (h.line))
+                    continue;
                 ++n;
                 triplets += (h.pos % 6 != 0 && h.pos % 4 == 0) ? 1 : 0;
-                toms += h.line == 'T' ? 1 : 0;
             }
-            if (n < 2)
+            const double coverage = all > 0 ? (double) n / all : 0.0;
+            if (n < 2 || coverage < 0.6)
                 continue;
 
             const double density = (double) n / beats;
@@ -1085,8 +1236,7 @@ namespace
             s *= std::exp (-2.0 * std::abs (std::log (juce::jmax (40.0, (double) motif.bpm) / juce::jmax (40.0, recBpm))));   // tempo parecido
             s *= std::exp (-std::abs (density - targetDensity) / 1.5);                                                     // densidad de la intensidad
             s *= swingFeel (style) ? (tripletShare > 0.15 ? 1.0 : 0.4) : (tripletShare > 0.4 ? 0.4 : 1.0);               // sensacion ternaria o binaria
-            if (! haveToms && toms > n / 2)
-                s *= 0.4;                                                                                                   // casi todo toms y no hay toms
+            s *= std::pow (coverage, 4.0);                                                                                  // se toca casi entero con lo grabado
             scored.push_back ({ m, s });
         }
         if (scored.empty())
@@ -1160,9 +1310,10 @@ namespace
                             feel4 += feelOf (allHits[k].pos);
                             ++n4;
                         }
-                    if (n4 == 0)
+                    const double cover4 = coverageOf (c.index, 72);
+                    if (n4 == 0 || cover4 < 0.6)
                         continue;
-                    double w = c.score * std::exp (-std::abs (std::log ((n4 + 1.0) / (beat3 + 1.0))));
+                    double w = c.score * std::exp (-std::abs (std::log ((n4 + 1.0) / (beat3 + 1.0)))) * std::pow (cover4, 4.0);
                     if (lastTom >= 0 && firstTom >= 0 && firstTom < lastTom)
                         w *= 0.3;   // los toms volverian a subir
                     if (feel3 * feel4 < 0)
@@ -1184,10 +1335,11 @@ namespace
                     varied = juce::String (" + final de ") + m.style;
                 }
             }
-            else
+            else if (haveToms)
             {
                 // El mismo ritmo en otros tambores: un tiempo de caja pasa a un tom (en el
-                // sitio que deja bajar los toms), o uno de toms pasa a la caja.
+                // sitio que deja bajar los toms), o uno de toms pasa a la caja. Solo con toms
+                // grabados: sin ellos seria tocar en la caja las notas de un tom.
                 const int beat = from <= 24 && ctx.chance() < 0.5 ? 1 : 2;
                 int snares = 0, toms = 0, before = -1, after = -1;
                 for (const auto& h : hits)
@@ -1235,22 +1387,6 @@ namespace
         return fill;
     }
 
-    /** Linea del plugin que toca cada linea del fill real (con lo que hay grabado). */
-    char motifLine (Context& ctx, StyleId style, char line)
-    {
-        switch (line)
-        {
-            case 'T':
-            {
-                if (ctx.voice ('T').valid()) return 'T';
-                const bool latin = juce::String (getStyle (style).category) == "Latino";
-                return latin && ctx.voice ('P').valid() ? 'P' : 'S';
-            }
-            case 'O': return ctx.voice ('O').valid() ? 'O' : 'H';
-            default:  return line;
-        }
-    }
-
     //==============================================================================
     // Fills
 
@@ -1264,23 +1400,29 @@ namespace
         const int needed = juce::jmax (1, (int) std::round (range.getLength() / stepQ));
         const float I = ctx.intensity;
 
+        // Lineas del groove que siguen sonando debajo del fill (con los sonidos del groove)
+        // y las del fill, resueltas como fill: solo con su instrumento grabado.
+        auto keepFor = [&] (auto inFill)
+        {
+            std::set<char> keep;
+            if (skeleton != nullptr)
+                for (const char* k = st.keep; *k != 0; ++k)
+                    if (skeleton->find (*k) != nullptr && ctx.grooveVoice (*k).valid() && ! inFill (*k))
+                        keep.insert (*k);
+            return keep;
+        };
+        Context::FillScope fillScope (ctx);
+
         // 1. Fill real elegido por el contexto (generos con datos de bateristas).
         if (ctx.chance() < motifShare)
             if (auto motif = motifFill (ctx, style, range.getLength()))
             {
                 std::set<char> lines;
-                for (auto& h : motif->hits)
-                {
-                    h.line = motifLine (ctx, style, h.line);
+                for (const auto& h : motif->hits)
                     if (ctx.voice (h.line).valid()) lines.insert (h.line);
-                }
 
-                std::set<char> keep;
-                if (skeleton != nullptr)
-                    for (const char* k = st.keep; *k != 0; ++k)
-                        if (skeleton->find (*k) != nullptr && ctx.voice (*k).valid() && lines.count (*k) == 0)
-                            keep.insert (*k);
-                const auto keepClasses = ctx.classesOf (keep);
+                const auto keep = keepFor ([&] (char k) { return lines.count (k) != 0; });
+                const auto keepClasses = ctx.grooveClassesOf (keep);
                 for (auto it = lines.begin(); it != lines.end();)
                 {
                     bool clash = false;
@@ -1291,22 +1433,31 @@ namespace
                 if (! lines.empty())
                 {
                     ctx.removeIf (out, range, [&] (const PatternHit& h) { return keepClasses.count (ctx.classOf (h)) == 0; });
+                    GenerationReport::Fill info { range, motif->name, {} };
                     for (const auto& h : motif->hits)
                     {
-                        if (lines.count (h.line) == 0)
-                            continue;
                         const double q = range.getStart() + h.offset;
                         if (! inZone (q, range))
                             continue;
+                        ++info.notes;
+                        if (lines.count (h.line) == 0)
+                        {
+                            ++info.dropped;   // sin su instrumento grabado (o protegido): no suena
+                            continue;
+                        }
+                        const auto& v = ctx.voice (h.line);
                         const StepHit sh { h.offset, h.gain, h.pitch, h.ghost, h.accent, 0 };
-                        ctx.add (out, ctx.pick (ctx.voice (h.line), sh), q, h.gain);
+                        if (ctx.addFillHit (out, ctx.pick (v, sh), q, h.gain))
+                            ++info.played;
+                        else
+                            ++info.merged;
+                        info.otherInstrument += v.cls != fillChainFor (h.line).front() ? 1 : 0;
                     }
 
                     if (report != nullptr)
                     {
-                        juce::String kept;
-                        for (char c : keep) kept << c;
-                        report->fills.push_back ({ range, motif->name, kept });
+                        for (char c : keep) info.keptLines << c;
+                        report->fills.push_back (info);
                     }
                     return range;
                 }
@@ -1324,9 +1475,10 @@ namespace
             for (const auto& [f, w] : lib.fills)
             {
                 auto l = toLines (*f, w);
-                if (ctx.playable (l).empty())
+                const double cover = ctx.coverage (l);
+                if (cover < 0.75)
                     continue;
-                l.weight *= l.length() == needed ? 3.0f : 1.0f;
+                l.weight *= (l.length() == needed ? 3.0f : 1.0f) * (float) std::pow (cover, 4.0);
                 candidates.push_back (l);
             }
 
@@ -1335,12 +1487,8 @@ namespace
             return {};
 
         // Lineas del groove que no paran durante el fill.
-        std::set<char> keep;
-        if (skeleton != nullptr)
-            for (const char* k = st.keep; *k != 0; ++k)
-                if (skeleton->find (*k) != nullptr && ctx.voice (*k).valid() && fill->find (*k) == nullptr)
-                    keep.insert (*k);
-        const auto keepClasses = ctx.classesOf (keep);
+        const auto keep = keepFor ([&] (char k) { return fill->find (k) != nullptr; });
+        const auto keepClasses = ctx.grooveClassesOf (keep);
 
         // Las lineas del fill que caerian en un sonido protegido no se tocan.
         auto lines = ctx.playable (*fill);

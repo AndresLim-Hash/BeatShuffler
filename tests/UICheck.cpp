@@ -513,6 +513,28 @@ private:
                     inFill += h.ppq >= L - 4.0 ? 1 : 0;
                 report (inFill >= 3, "Fill de 1 compas al final del loop: " + juce::String (inFill) + " golpes");
 
+                // Lo mismo con 200 semillas: cuantos fills casi vacios (menos de 3 golpes) y cuales.
+                {
+                    int sparse = 0;
+                    std::map<juce::String, int> names;
+                    for (juce::uint32 seed = 1; seed <= 200; ++seed)
+                    {
+                        bs::GenerationReport rep;
+                        const auto p = bs::PatternGenerator::generate (processor->getSession(), processor->getPattern(), s, 0, 0, seed, &rep);
+                        int count = 0;
+                        for (const auto& h : p.hits) count += h.ppq >= L - 4.0 ? 1 : 0;
+                        if (count < 3)
+                        {
+                            ++sparse;
+                            for (const auto& f : rep.fills) ++names[f.name];
+                        }
+                    }
+                    juce::String which;
+                    for (const auto& [name, count] : names) which << name << " x" << count << "; ";
+                    report (sparse == 0, "200 fills de 1 compas: casi vacios (menos de 3 golpes) " + juce::String (sparse)
+                                         + (which.isNotEmpty() ? " (" + which.trim() + ")" : juce::String()));
+                }
+
                 // Candado desde la leyenda (el primer sonido es el kick)
                 auto* legend = find<bs::ClassLegend>();
                 legend->mouseUp (mouseEvent (*legend, { 12.0f, legend->getHeight() * 0.5f }, {}, false));
@@ -650,7 +672,45 @@ private:
                 break;
             }
 
-            case 18: case 19:
+            case 18:
+            {
+                // Textos de ayuda: todos los controles visibles tienen uno, corto y sin jerga.
+                int controls = 0, missing = 0, longOnes = 0, jargon = 0;
+                juce::String missingNames;
+                std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+                {
+                    for (auto* child : c.getChildren())
+                    {
+                        if (! child->isVisible())
+                            continue;
+                        auto* button = dynamic_cast<juce::Button*> (child);
+                        const bool control = button != nullptr || dynamic_cast<juce::Slider*> (child) != nullptr
+                                          || dynamic_cast<juce::ComboBox*> (child) != nullptr;
+                        if (auto* t = dynamic_cast<juce::TooltipClient*> (child); control && t != nullptr)
+                        {
+                            ++controls;
+                            const auto tip = t->getTooltip();
+                            if (tip.isEmpty())
+                            {
+                                ++missing;
+                                missingNames << (button != nullptr ? button->getButtonText() : child->getName()) << " ";
+                            }
+                            longOnes += tip.length() > 260 ? 1 : 0;
+                            for (auto w : { "NMF", "Wiener", "LarsNet", "plantilla", "la IA" })
+                                jargon += tip.contains (w) ? 1 : 0;
+                        }
+                        walk (*child);
+                    }
+                };
+                walk (*editor);
+                report (controls > 20 && missing == 0 && longOnes == 0 && jargon == 0,
+                        "textos de ayuda: " + juce::String (controls) + " controles, sin texto " + juce::String (missing)
+                        + (missingNames.isNotEmpty() ? " (" + missingNames.trim() + ")" : juce::String())
+                        + ", de mas de 260 letras " + juce::String (longOnes) + ", con jerga tecnica " + juce::String (jargon));
+                break;
+            }
+
+            case 19:
                 break;
             case 20:
                 // Escala: la ventana al 75 % mantiene todo en su sitio

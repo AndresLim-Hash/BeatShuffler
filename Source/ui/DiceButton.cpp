@@ -117,7 +117,7 @@ DiceButton::Quat DiceButton::restPose (int face, int spin)
 DiceButton::DiceButton()
 {
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    setTooltip ("Tirar el dado: patron nuevo segun modo, genero e intensidad. "
+    setTooltip ("Dado: crea un patron nuevo segun el modo, el genero y la intensidad.\n"
                 "Mayus + clic (o mantener pulsado): 4 propuestas para escuchar y elegir");
     orientation = restPose (face, 0);
 }

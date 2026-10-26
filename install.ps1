@@ -3,7 +3,11 @@
 
 $ErrorActionPreference = "Stop"
 
-$source = Join-Path $PSScriptRoot "build\BeatShuffler_artefacts\Release\VST3\BeatShuffler.vst3"
+# Junto al script (paquete descomprimido) o en la carpeta de compilacion del proyecto.
+$source = Join-Path $PSScriptRoot "BeatShuffler.vst3"
+if (-not (Test-Path $source)) {
+    $source = Join-Path $PSScriptRoot "build\BeatShuffler_artefacts\Release\VST3\BeatShuffler.vst3"
+}
 $targetDir = Join-Path $env:CommonProgramFiles "VST3"
 $target = Join-Path $targetDir "BeatShuffler.vst3"
 

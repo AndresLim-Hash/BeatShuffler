@@ -28,6 +28,8 @@ juce::String getModeName (GenMode m);
 juce::String getFillLengthName (FillLength f);
 
 /** Lo que hizo una tirada (para las pruebas y para depurar). */
+#define BS_FILL_NOTES 1   // GenerationReport::Fill cuenta las notas de los fills reales
+
 struct GenerationReport
 {
     struct Bar
@@ -43,6 +45,11 @@ struct GenerationReport
         juce::Range<double> range;
         juce::String name;
         juce::String keptLines;  // lineas del groove que siguieron sonando
+        // Fills reales: notas del fill original en la zona, las que sonaron, las que no
+        // tenian su instrumento grabado (no suenan), las que caian sobre otra del mismo
+        // sonido (se juntan) y las tocadas con otro de la misma familia (hat abierto en el
+        // cerrado, crash en el ride).
+        int notes = 0, played = 0, dropped = 0, merged = 0, otherInstrument = 0;
     };
 
     std::vector<Bar> bars;

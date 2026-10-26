@@ -20,7 +20,7 @@ namespace
 
 ClassLegend::ClassLegend()
 {
-    setTooltip ("Clic en un sonido: bloquearlo para que el dado no lo toque");
+    setTooltip ("Clic en un instrumento: bloquearlo (el dado no lo cambia). Otro clic: desbloquear");
 }
 
 void ClassLegend::update (const std::vector<Slice>& slices, const Pattern& pattern, juce::uint32 lockedClasses)

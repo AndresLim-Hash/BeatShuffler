@@ -1222,8 +1222,8 @@ juce::String PatternView::getTooltip()
     if (std::abs (h->gain - 1.0f) > 0.01f)
         tip << "  |  " << (h->gain <= 0.0f ? juce::String ("-inf") : juce::String (juce::Decibels::gainToDecibels (h->gain), 1)) << " dB";
 
-    tip << "\nArrastrar: mover  |  Alt: duplicar  |  Mayus: volumen"
-        << "\nDoble clic: borrar  |  Clic derecho: cambiar tipo";
+    tip << "\nArrastrar: mover  |  Alt + arrastrar: duplicar  |  Mayus + arrastrar: volumen"
+        << "\nDoble clic: borrar  |  Clic derecho: cambiar instrumento";
     return tip;
 }
 

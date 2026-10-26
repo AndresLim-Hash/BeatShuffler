@@ -60,7 +60,7 @@ private:
     bs::BeatShufflerLookAndFeel lookAndFeel;
 
     // Cabecera
-    bs::IconButton settingsButton { "Ajustes: tema, tamano de la ventana y guia", bs::IconButton::Icon::Gear };
+    bs::IconButton settingsButton { "Ajustes: tema, tamano de la ventana y guia rapida", bs::IconButton::Icon::Gear };
     bs::IconButton helpButton { "Guia rapida y atajos", bs::IconButton::Icon::Help };
 
     // Fila superior: grabacion
@@ -102,7 +102,7 @@ private:
     bs::DragChip dragAudio   { "AUDIO", "WAV del patron", bs::DragChip::Icon::Wave, bs::Palette::accent };
     bs::DragChip dragMidi    { "MIDI", "patron editado", bs::DragChip::Icon::Midi, juce::Colour (0xff4dffb8) };
     bs::DragChip dragOrigMidi { "MIDI ORIGINAL", "lo que se grabo", bs::DragChip::Icon::Midi, juce::Colour (0xffffb02e) };
-    bs::DragChip dragStems   { "STEMS", "un WAV por sonido", bs::DragChip::Icon::Stems, bs::Palette::accent2 };
+    bs::DragChip dragStems   { "STEMS", "un WAV por instrumento", bs::DragChip::Icon::Stems, bs::Palette::accent2 };
     juce::TextButton exportButton { "EXPORTAR TODO..." }, folderButton { "CARPETA" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String flashText;
