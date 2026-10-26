@@ -216,6 +216,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # Deteccion frente a bateria tocada de verdad (Groove MIDI Dataset con audio).
+    juce_add_console_app(BeatShufflerGmdEval PRODUCT_NAME "BeatShufflerGmdEval")
+    target_sources(BeatShufflerGmdEval PRIVATE tests/GmdEval.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerGmdEval PRIVATE Source)
+    target_compile_definitions(BeatShufflerGmdEval PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerGmdEval
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Comprueba la separacion HQ con mezclas de golpes reales.
     juce_add_console_app(BeatShufflerSepCheck PRODUCT_NAME "BeatShufflerSepCheck")
     target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp)

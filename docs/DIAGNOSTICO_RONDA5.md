@@ -265,10 +265,9 @@ kick con tus sonidos; la mezcla sola solo permite ver errores de detección.
 | 6 | **Cajas fantasma**: caja en 2 y 4 + cajas en semicorcheas a velocidad 20, 40 y 60, entre hats a corcheas. Mezcla + pista de caja + pista de hat + MIDI. Si tu instrumento tiene capas de velocidad, que sean golpes suaves de verdad (no la misma muestra bajada de volumen) | B1 y B2 con golpes suaves reales (mi prueba usa la misma muestra más baja, que no es igual) |
 | 7 | (Opcional) Una grabación de batería **tocada** (acústica o electrónica) de 8 compases con su MIDI | Validar con interpretación humana (desfases y dinámicas reales) |
 
-Y una pregunta: ¿me autorizas a descargar el **Groove MIDI Dataset con audio** (unos 4,8 GB,
-Google, CC BY 4.0: 13,6 h de batería tocada en un Roland TD-11 con su MIDI exacto)? Sirve para
-validar detección con interpretaciones reales (fantasmas con velocidad, kick + hat de verdad).
-No da pistas separadas (no sirve para medir la contaminación del audio).
+El punto 7 ya está cubierto en parte: con tu permiso descargué el **Groove MIDI Dataset con
+audio** y lo usé para validar la detección (sección 11). No tiene pistas separadas, así que los
+puntos 1-6 siguen haciendo falta para medir la contaminación del audio con tus sonidos.
 
 ## 9. Plan de experimentos (con criterio de aceptación)
 
@@ -290,10 +289,16 @@ No se acepta una mejora que reduzca detecciones, quite golpes o pase el problema
 
 - **A1 sigue igual**: en el 22-46 % de los golpes de kick + hat el hat no se detecta y se queda
   entero en el kick (kicks con clic o ruido agudo propio). Ninguna variante probada lo mejoró sin
-  inventar hats en kicks solos. Necesita el detector aprendido (E2) y tus archivos (E1).
-- **B2 sigue igual**: las cajas suaves que sí se detectan y la red llama hat (5-16 % según el
-  nivel) no cambian. La causa está medida (la red mira el trozo entero, no lo que añade el golpe);
-  la solución es E3.
+  inventar hats en kicks solos. En batería tocada (sección 11) es aún más claro: hat encontrado
+  en el 53,6 % de los casos sobre un kick y en el 41,8 % sobre una caja. Necesita el detector
+  aprendido (E2) y tus archivos (E1).
+- **B1 apenas mejora en batería real**: el 92 % de las cajas fantasma (velocidad 1-31) sigue sin
+  encontrarse y el 27,5 % suena en el carril del hat (antes, 30,9 %).
+- **B2 sigue igual** en los loops sintéticos: las cajas suaves que sí se detectan y la red llama
+  hat (5-16 % según el nivel) no cambian. En batería real casi no pasa (1,8 %). La causa está
+  medida (la red mira el trozo entero, no lo que añade el golpe); la solución es E3.
+- **Platos**: en batería real casi no se reconocen (5,9 %) y acaban sobre todo en el carril del
+  hat (sección 11).
 - **Las notas fantasma recuperadas son una mejora modesta** (+4 a +6 puntos de cajas suaves como
   caja) y traen 1,4 puntos más de trozos falsos en `fantasmas`.
 - **Agudo del kick:** la capa de kick conserva la energía aguda del kick real (de −1,6 a +2,3 dB
@@ -302,6 +307,79 @@ No se acepta una mejora que reduzca detecciones, quite golpes o pase el problema
 - **Pequeños empeoramientos medidos:** SIR de la caja en el stem de kick en `mezcla`, −0,2/−0,3 dB;
   en `stem-caja` (semilla 0) la caja que acaba en el stem de kick pasa de −80,7 a −59,5 dB
   (prácticamente nada en los dos casos).
-- **Material:** loops sintéticos con samples reales; las cajas suaves son la misma muestra más
-  baja, no golpes suaves de verdad. No hay pruebas con tus grabaciones ni pruebas de escucha.
+- **Material:** la separación se midió con loops sintéticos hechos con samples reales (las
+  cajas suaves son la misma muestra más baja). La detección se validó además con batería tocada
+  de verdad (sección 11), pero sin pistas separadas. No hay pruebas con tus grabaciones ni
+  pruebas de escucha.
+
+## 11. Validación con batería tocada de verdad (Groove MIDI Dataset con audio)
+
+**Material.** Groove MIDI Dataset v1.0.0 (Magenta; Gillick, Roberts, Engel, Eck y Bamman,
+*Learning to Groove with Inverse Sequence Transformations*, ICML 2019; licencia CC BY 4.0):
+interpretaciones de 10 bateristas tocadas en un Roland TD-11, con el audio del módulo y el MIDI
+exacto de cada golpe (con su velocidad). Descargado de la web de Magenta (5.111.599.714 bytes,
+MD5 comprobado), en carpetas propias fuera del repositorio. **La red nunca ha visto este audio**
+(se entrenó con otros samples), así que todo el dataset sirve de validación.
+
+**Método** (`BeatShufflerGmdEval`, herramienta nueva en `tests/GmdEval.cpp`). Todas las
+interpretaciones en 4/4 con audio: 855 con al menos un compás entero, 1.121 trozos de 8 compases
+(como los que graba el plugin; dos por interpretación como mucho), 216 minutos de audio. Cada
+trozo se analiza igual que en el plugin y cada golpe detectado se compara con las notas del MIDI
+(±50 ms, uno a uno por instrumento). La misma herramienta se compiló con el analizador de la
+ronda 4 (commit `5f2695a`) y con el de esta ronda. Audio y MIDI están bien alineados: error
+mediano de posición de 0,1 a 2 ms. **FAST y HQ dan exactamente la misma detección** (medido en
+la partición de test, 142 trozos).
+
+| Instrumento | Golpes reales | Recall ronda 4 → 5 | Precisión ronda 4 → 5 | F1 ronda 4 → 5 |
+|---|---|---|---|---|
+| Kick | 19.409 | 87,2 → 87,2 % | 87,5 → 87,5 % | 87,3 → 87,3 |
+| Caja | 30.344 | 57,0 → **58,6 %** | 96,9 → 96,6 % | 71,8 → **73,0** |
+| Hat | 35.394 | 65,7 → 65,7 % | 83,4 → 83,4 % | 73,5 → 73,5 |
+| Tom | 7.729 | 76,1 → 76,2 % | 83,6 → 83,4 % | 79,7 → 79,6 |
+| Platos | 9.121 | 5,9 → 5,9 % | 86,3 → 86,3 % | 11,1 → 11,1 |
+
+**Problema A en batería real: confirmado, y es el más grande que queda.** El hat se encuentra
+en el 80,7 % de los casos cuando suena solo, pero solo en el **53,6 %** cuando suena con un kick
+(9.219 golpes) y en el **41,8 %** cuando suena con una caja (7.205). De los hats no encontrados,
+en el 29,5 % lo único detectado en su sitio (±30 ms) es el kick y en el 30,3 % la caja: el hat
+va dentro de ese golpe, así que **su sonido va al carril del kick o de la caja**. Es A1 (detección), igual que en los loops sintéticos, y esta
+ronda no lo cambia (mismo 53,6 %). El kick sí se encuentra cuando lleva hat (95,8 %).
+
+**Problema B en batería real: es sobre todo B1 (detección), no B2.** Cajas por velocidad del MIDI:
+
+| Velocidad | Cajas | Encontradas como caja, ronda 4 → 5 | Suenan en el carril del hat (no encontradas, dentro de un trozo de hat), ronda 4 → 5 | En el carril del kick, ronda 5 | Tomadas por un hat que no existe |
+|---|---|---|---|---|---|
+| 1-31 (fantasmas) | 6.745 | 5,1 → **8,5 %** | 30,9 → **27,5 %** | 18,3 % | 1,8 % |
+| 32-63 | 8.918 | 38,0 → **41,0 %** | 11,1 → **9,4 %** | 8,7 % | 0,6 % |
+| 64-95 | 4.685 | 87,7 → 87,8 % | 0,6 → 0,6 % | 2,6 % | 0,2 % |
+| 96-127 | 9.996 | 94,5 → 94,5 % | 0,3 → 0,3 % | 1,3 % | 0,1 % |
+
+(El resto de las cajas no encontradas queda dentro de otro trozo de caja, que sería su carril,
+o en ningún trozo, entre dos golpes recortados.)
+
+Lo que significa:
+
+- **Es exactamente tu síntoma B**: casi un tercio de las cajas fantasma suena en el carril del
+  hat, y casi una de cada cinco en el del kick, porque **el detector no ve el golpe** y su
+  sonido se queda en el trozo anterior. Que la red llame hat a una caja suave detectada (B2)
+  casi no pasa con esta batería (1,8 %).
+- **Esta ronda mejora algo B1** (+3,4 puntos de fantasmas encontradas y −3,4 puntos en el carril
+  del hat), con 89 cajas falsas más en 216 minutos (precisión 96,9 → 96,6 %). Pero es poco: el
+  92 % de las fantasmas sigue sin encontrarse.
+- **Prioridades del plan:** en batería real, lo que más pesa es **ver los golpes que suenan
+  encima o justo después de otro** (hat sobre kick o caja, fantasmas tras un hat). Es E2 (el
+  detector aprendido por instrumento, mirando la energía nueva), y pasa por delante de E3.
+
+**Hallazgo nuevo, fuera de lo que pediste: los platos.** Ride y crash se encuentran en el 5,9 %
+de los casos. Donde suena un plato no encontrado se detectó un hat (35,5 %), un kick + hat
+(11,9 %), un kick (19,0 %) o una caja (11,5 %): **los platos acaban sobre todo en el carril del
+hat**. De ahí salen, según esa cuenta, unos 3.000 de los 4.642 hats falsos.
+
+**Lo que este material no puede medir:** no trae pistas separadas (no sirve para medir cuánto
+hat queda en el kick, problema A2), es una sola marca de batería electrónica y la herramienta
+analiza trozos de 8 compases, no grabaciones enteras.
+
+Las salidas completas están en `BeatShufflerTraining\audit\r5gmd` (`fast2_r4.md`, `fast2_r5.md`,
+`fast_test_*.md`, `hq_test_*.md`). Para repetirlo:
+`BeatShufflerGmdEval <carpeta groove> salida.md --particion todas --compases 8 --trozos 2`.
 
