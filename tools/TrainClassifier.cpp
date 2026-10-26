@@ -17,11 +17,17 @@
 // Cada golpe se usa suelto y dentro de loops que pasan por el mismo detector y
 // el mismo extractor de rasgos que el plugin. Los golpes que el detector
 // encuentra donde no hay nada (ecos, colas) ensenan a la red a descartarlos.
+// Los platos tambien se tocan como en una bateria (ride a corcheas o negras sobre
+// su propia cola, crash con el kick): sueltos al azar, la red no reconocia un ride
+// tocado (lo llamaba hat) ni un plato encima del kick (ver docs/DIAGNOSTICO_PLATOS.md).
+// El resultado no depende del numero de hilos (cada trozo lleva su propia semilla).
 //
 // Uso: BeatShufflerTrain --zenodo <carpeta> --catalog <catalog.csv> --out <ClassifierModel.inc>
 //                        [--refs <references.bsref>] [--docs <carpeta docs>] [--root <coleccion>]
 //                        [--epochs 60] [--zenodo-per-folder 700] [--hidden 160,80] [--limit N]
-//                        [--no-pseudo] [--threads N] [--seed 1]
+//                        [--no-pseudo] [--threads N] [--seed 1] [--platos-tocados 1] [--desde-integrada]
+// --desde-integrada: ajuste fino de la red que lleva el plugin (sus pesos y su normalizacion)
+// en vez de empezar de cero; si no mejora la validacion, se queda como estaba.
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/OnsetDetector.h"
@@ -100,6 +106,8 @@ namespace
         int hidden1 = 160, hidden2 = 80, limit = 0;
         int epochs = 60, zenodoPerFolder = 700, threads = juce::jmax (1, (int) std::thread::hardware_concurrency()), seed = 1;
         bool pseudo = true;
+        bool playedCymbals = true;   // loops con platos tocados (--platos-tocados 0: como antes)
+        bool fineTune = false;       // --desde-integrada
     };
 
     Split splitFor (const juce::String& key, int salt)
@@ -302,9 +310,14 @@ namespace
             int variant, origin, id;
         };
 
-        /** Un loop de 2 compases con los sonidos dados, analizado como en el plugin. */
-        void loop (const std::vector<KitSound>& kit, Source src, Split split, drumsynth::Rng& r)
+        /** Un loop de 2 compases con los sonidos dados, analizado como en el plugin.
+            playedCymbals: el primer sonido del kit es un plato y se toca como en una bateria
+            (ride a corcheas o negras, crash al empezar el compas); con un ride, el hat solo
+            suena a veces en 2 y 4 (el pedal), como cuando se lleva el ritmo en el ride. */
+        void loop (const std::vector<KitSound>& kit, Source src, Split split, drumsynth::Rng& r, bool playedCymbals = false)
         {
+            const bool rideKit = playedCymbals && ! kit.empty() && (kit.front().labels & bit (DrumClass::Ride));
+            const bool rideEighths = r.coin (0.7);
             const double bpm = r.uni (75, 175);
             const double spq = rate * 60.0 / bpm;
             const int bars = 2;
@@ -320,13 +333,17 @@ namespace
                 const bool isKick = labels & bit (DrumClass::Kick);
                 const bool isBack = labels & (bit (DrumClass::Snare) | bit (DrumClass::Clap) | bit (DrumClass::Rim) | bit (DrumClass::Snap));
                 const bool isHat = labels & (bit (DrumClass::ClosedHat) | bit (DrumClass::Shaker) | bit (DrumClass::Tambourine) | bit (DrumClass::Scraper));
+                const bool isRide = labels & bit (DrumClass::Ride), isCrash = labels & bit (DrumClass::Crash);
 
                 for (int bar = 0; bar < bars; ++bar)
                     for (int st = 0; st < 16; ++st)
                     {
                         double p = 0.08;
-                        if (isKick) p = st % 4 == 0 ? 0.8 : st % 2 == 0 ? 0.2 : 0.08;
+                        if (playedCymbals && k == 0 && isRide) p = (rideEighths ? st % 2 == 0 : st % 4 == 0) ? 0.9 : 0.04;
+                        else if (playedCymbals && k == 0 && isCrash) p = st == 0 ? 0.85 : st == 8 ? 0.1 : 0.0;
+                        else if (isKick) p = st % 4 == 0 ? 0.8 : st % 2 == 0 ? 0.2 : 0.08;
                         else if (isBack) p = (st == 4 || st == 12) ? 0.9 : st % 2 == 1 ? 0.08 : 0.05;
+                        else if (isHat && rideKit) p = (st == 4 || st == 12) ? 0.5 : 0.0;
                         else if (isHat) p = st % 2 == 0 ? 0.8 : 0.35;
                         if (r.coin (p))
                             steps.push_back (bar * 4.0 + st * 0.25);
@@ -854,6 +871,8 @@ int main (int argc, char** argv)
         else if (k == "--seed") { args.seed = v.getIntValue(); ++i; }
         else if (k == "--limit") { args.limit = v.getIntValue(); ++i; }
         else if (k == "--no-pseudo") args.pseudo = false;
+        else if (k == "--platos-tocados") { args.playedCymbals = v != "0"; ++i; }
+        else if (k == "--desde-integrada") args.fineTune = true;
         else if (k == "--hidden") { args.hidden1 = v.upToFirstOccurrenceOf (",", false, false).getIntValue(); args.hidden2 = v.fromFirstOccurrenceOf (",", false, false).getIntValue(); ++i; }
     }
 
@@ -965,21 +984,23 @@ int main (int argc, char** argv)
     std::cout << "Samples: " << refs.size() << " (" << trainableRefs << " con etiqueta, " << unlabeledRefs << " sin nombre util)" << std::endl;
 
     // --- 2. Ejemplos (sueltos y en loops), en paralelo --------------------------------
+    // Cada trozo de samples (y cada tanda de sinteticos) lleva su semilla y guarda sus
+    // ejemplos aparte; se juntan en orden al final: el resultado no depende de los hilos.
     std::vector<Example> data;
-    std::mutex dataLock;
-    std::atomic<int> nextChunk { 0 }, done { 0 }, openHats { 0 }, closedHats { 0 };
-    constexpr int chunkSize = 48;
+    std::atomic<int> nextChunk { 0 }, nextSynth { 0 }, done { 0 }, openHats { 0 }, closedHats { 0 };
+    constexpr int chunkSize = 48, synthJobs = 16;
     const int numChunks = ((int) refs.size() + chunkSize - 1) / chunkSize;
+    std::vector<std::vector<Example>> chunkData ((size_t) numChunks), synthData ((size_t) synthJobs);
 
-    auto worker = [&] (int id)
+    auto worker = [&]
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
-        drumsynth::Rng rng (args.seed * 1000 + id);
         Builder builder (rate);
 
         for (int chunk = nextChunk++; chunk < numChunks; chunk = nextChunk++)
         {
+            drumsynth::Rng rng (args.seed * 1000 + chunk);
             struct Sound { Mono audio; int ref; };
             std::vector<Sound> sounds;
 
@@ -1051,10 +1072,36 @@ int main (int argc, char** argv)
                     builder.loop (kit, first.source, first.split, rng);
                 }
 
-            {
-                std::lock_guard<std::mutex> g (dataLock);
-                data.insert (data.end(), builder.out.begin(), builder.out.end());
-            }
+            // Platos tocados: la mitad de los platos del trozo, con un kick, una caja y (casi
+            // siempre) un hat del mismo origen y conjunto.
+            if (args.playedCymbals && sounds.size() >= 3)
+                for (const auto& c : sounds)
+                {
+                    const auto& cr = refs[(size_t) c.ref];
+                    if ((cr.labels != bit (DrumClass::Ride) && cr.labels != bit (DrumClass::Crash)) || ! rng.coin (0.5))
+                        continue;
+                    std::vector<Mono> augmented;
+                    std::vector<Builder::KitSound> kit;
+                    augmented.reserve (4);
+                    augmented.push_back (rng.coin (0.5) ? augment (c.audio, rng, rate) : c.audio);
+                    kit.push_back ({ &augmented.back(), cr.labels, cr.variant, cr.origin, c.ref });
+                    for (auto role : { DrumClass::Kick, DrumClass::Snare, DrumClass::ClosedHat })
+                    {
+                        std::vector<const Sound*> pool;
+                        for (const auto& o : sounds)
+                            if (refs[(size_t) o.ref].labels == bit (role) && refs[(size_t) o.ref].source == cr.source && refs[(size_t) o.ref].split == cr.split)
+                                pool.push_back (&o);
+                        if (pool.empty() || (role == DrumClass::ClosedHat && rng.coin (0.2)))
+                            continue;
+                        const auto& o = *pool[(size_t) rng.r.nextInt ((int) pool.size())];
+                        const auto& r = refs[(size_t) o.ref];
+                        augmented.push_back (rng.coin (0.5) ? augment (o.audio, rng, rate) : o.audio);
+                        kit.push_back ({ &augmented.back(), r.labels, r.variant, r.origin, o.ref });
+                    }
+                    builder.loop (kit, cr.source, cr.split, rng, true);
+                }
+
+            chunkData[(size_t) chunk] = std::move (builder.out);
             builder.out.clear();
 
             const int d = ++done;
@@ -1066,39 +1113,44 @@ int main (int argc, char** argv)
         const DrumClass synthClasses[] = { DrumClass::Kick, DrumClass::Snare, DrumClass::Clap, DrumClass::Rim, DrumClass::Tom,
                                            DrumClass::ClosedHat, DrumClass::OpenHat, DrumClass::Ride, DrumClass::Crash,
                                            DrumClass::Cowbell, DrumClass::Conga, DrumClass::Bongo, DrumClass::Shaker };
-        drumsynth::Rng synthRng (777 + id);
-        for (int n = 0; n < 60; ++n)
+        for (int id = nextSynth++; id < synthJobs; id = nextSynth++)
         {
-            const Split split = n % 10 == 8 ? Val : n % 10 == 9 ? Test : Train;
-            std::vector<Mono> kitSounds;
-            std::vector<Builder::KitSound> kit;
-            kitSounds.reserve (std::size (synthClasses));
-            for (auto c : synthClasses)
+            drumsynth::Rng synthRng (777 + id);
+            for (int n = 0; n < 60; ++n)
             {
-                auto s = drumsynth::synth (c, synthRng);
-                const int sid = 10000000 + id * 100000 + n * 20 + (int) c;
-                const int variant = familyHasVariants ((int) c) ? 0 : 0;
-                builder.isolated (s, bit (c), variant, 1, Synthetic, split, synthRng, sid, true);
-                if (synthRng.coin (0.6))
+                const Split split = n % 10 == 8 ? Val : n % 10 == 9 ? Test : Train;
+                std::vector<Mono> kitSounds;
+                std::vector<Builder::KitSound> kit;
+                kitSounds.reserve (std::size (synthClasses));
+                for (auto c : synthClasses)
                 {
-                    kitSounds.push_back (std::move (s));
-                    kit.push_back ({ &kitSounds.back(), bit (c), variant, 1, sid });
+                    auto s = drumsynth::synth (c, synthRng);
+                    const int sid = 10000000 + id * 100000 + n * 20 + (int) c;
+                    const int variant = familyHasVariants ((int) c) ? 0 : 0;
+                    builder.isolated (s, bit (c), variant, 1, Synthetic, split, synthRng, sid, true);
+                    if (synthRng.coin (0.6))
+                    {
+                        kitSounds.push_back (std::move (s));
+                        kit.push_back ({ &kitSounds.back(), bit (c), variant, 1, sid });
+                    }
                 }
+                builder.loop (kit, Synthetic, split, synthRng);
             }
-            builder.loop (kit, Synthetic, split, synthRng);
+            synthData[(size_t) id] = std::move (builder.out);
+            builder.out.clear();
         }
-
-        std::lock_guard<std::mutex> g (dataLock);
-        data.insert (data.end(), builder.out.begin(), builder.out.end());
     };
 
     {
         std::vector<std::thread> pool;
         for (int t = 0; t < args.threads; ++t)
-            pool.emplace_back (worker, t);
+            pool.emplace_back (worker);
         for (auto& t : pool)
             t.join();
     }
+    for (auto* part : { &chunkData, &synthData })
+        for (auto& v : *part)
+            data.insert (data.end(), v.begin(), v.end());
 
     // Indices de los ejemplos originales de cada sample
     for (size_t i = 0; i < data.size(); ++i)
@@ -1128,6 +1180,19 @@ int main (int argc, char** argv)
             mean[(size_t) i] = (float) m;
             scale[(size_t) i] = (float) (1.0 / std::sqrt (juce::jmax (1.0e-6, var)));
         }
+    }
+
+    // Ajuste fino: la entrada se normaliza como la red integrada (sus pesos dependen de ello).
+    const auto& builtIn = NeuralClassifier::builtIn();
+    if (args.fineTune)
+    {
+        if (! builtIn.isValid() || builtIn.sizes != std::vector<int> { numIn, args.hidden1, args.hidden2, numOut })
+        {
+            std::cout << "--desde-integrada: la red integrada no tiene el tamano pedido (--hidden)" << std::endl;
+            return 1;
+        }
+        mean = builtIn.mean;
+        scale = builtIn.scale;
     }
 
     std::vector<std::array<float, numIn>> xn (data.size());
@@ -1167,6 +1232,11 @@ int main (int argc, char** argv)
         juce::Random rng (args.seed);
         Net net;
         net.init ({ numIn, args.hidden1, args.hidden2, numOut }, rng);
+        if (args.fineTune)
+        {
+            net.W = builtIn.weights;
+            net.B = builtIn.biases;
+        }
 
         std::vector<std::vector<float>> mW, vW, mB, vB;
         for (int l = 0; l < net.layers(); ++l)
@@ -1178,9 +1248,16 @@ int main (int argc, char** argv)
         const int batch = 256;
         const float beta1 = 0.9f, beta2 = 0.999f, eps = 1.0e-8f, l2 = 1.0e-5f;
         int step = 0;
-        float bestVal = -1.0f, lr = 1.5e-3f;
+        float bestVal = -1.0f, lr = args.fineTune ? 3.0e-4f : 1.5e-3f;
         Net best = net;
         int sinceBest = 0;
+        if (args.fineTune)
+        {
+            // Se parte de la integrada: solo se cambia si mejora la validacion
+            Predictor p0 { toModel (net, mean, scale, 0.0f) };
+            bestVal = evaluate (data, Val, Method::Net, p0).balanced();
+            std::cout << "Red integrada, validacion (media por familia) " << juce::String (bestVal * 100.0f, 2) << "%" << std::endl;
+        }
         std::vector<Grad> grads;
         for (int t = 0; t < threads; ++t) grads.emplace_back (net);
 

@@ -298,7 +298,7 @@ No se acepta una mejora que reduzca detecciones, quite golpes o pase el problema
   hat (5-16 % según el nivel) no cambian. En batería real casi no pasa (1,8 %). La causa está
   medida (la red mira el trozo entero, no lo que añade el golpe); la solución es E3.
 - **Platos**: en batería real casi no se reconocen (5,9 %) y acaban sobre todo en el carril del
-  hat (sección 11).
+  hat (sección 11). Causa y correcciones probadas: `docs/DIAGNOSTICO_PLATOS.md`.
 - **Las notas fantasma recuperadas son una mejora modesta** (+4 a +6 puntos de cajas suaves como
   caja) y traen 1,4 puntos más de trozos falsos en `fantasmas`.
 - **Agudo del kick:** la capa de kick conserva la energía aguda del kick real (de −1,6 a +2,3 dB

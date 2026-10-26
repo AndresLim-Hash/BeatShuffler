@@ -18,6 +18,10 @@
 //              a banda (cuanto kick queda, cuanto del otro se cuela), en los golpes de
 //              kick + hat y kick + caja; con --modos fast,hq compara los dos modos con
 //              los mismos loops.
+//   platos     Ride y crash tocados: ride suelto (control, como en el entrenamiento), a negras
+//              (siempre con kick o caja), a corcheas (sobre su propia cola) y crash con el kick.
+//              Encontrados, que dice la red sola, hats inventados donde suena el plato.
+//              Con --semilla, otros loops.
 //   fillskit   Fills con grabaciones de seis kits (kick, caja y hat; con toms; con
 //              crash; kick y caja; palmas; percusion) frente a fills reales tocados con
 //              esos mismos instrumentos: duplicados, percusion, huecos, realismo.
@@ -27,6 +31,8 @@
 //                        [--escenarios kick+hat,mezcla] [--semilla 0] [--tiradas 10]
 //   --semilla cambia los loops de cajakick y separacion (para validar con loops que no
 //   se usaron al ajustar); --tiradas, las tiradas por genero e intensidad de fillskit.
+//   BS_AUDIT_DUMP=1: deteccion golpe a golpe ("DUMP ..."; cada golpe sale dos veces, en su
+//   escenario y en el total) para comparar dos versiones con los mismos loops.
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
@@ -459,6 +465,34 @@ namespace
                     else if (fam == DrumClass::Tom && (s16 == 0 || s16 == 3 || s16 == 6 || s16 == 12 || s16 == 14)) pl.push_back ({ (double) st, s, -2.0f, false });
                 }
             }
+            else if (name.startsWith ("ride") || name == "crash")
+            {
+                // Platos como se tocan (seccion "platos"): ride a negras o a corcheas, sonando
+                // sobre su propia cola; "ride-suelto" (control): dos golpes de ride por loop, como
+                // en los loops del entrenamiento; "crash": crash con el kick al empezar cada compas
+                // y hats a corcheas.
+                auto ride = L.pick (DrumClass::Ride, r), crash = L.pick (DrumClass::Crash, r);
+                if (ride == nullptr || crash == nullptr) continue;
+                std::set<int> loose;
+                while (name == "ride-suelto" && loose.size() < 2)
+                    loose.insert (2 * r.nextInt (bars * 8));
+                for (int st = 0; st < bars * 16; ++st)
+                {
+                    const int s16 = st % 16;
+                    if (s16 == 0 || s16 == 8 || (s16 == 10 && r.nextDouble() < 0.5)) pl.push_back ({ (double) st, kick, 0.0f, false });
+                    if (s16 == 4 || s16 == 12) pl.push_back ({ (double) st, snare, -1.0f, false });
+                    if (name == "ride-corcheas" && s16 % 2 == 0)
+                        pl.push_back ({ (double) st, ride, (float) (s16 % 4 == 0 ? -2.0 * r.nextDouble() : -6.0 + 4.0 * r.nextDouble()), false });
+                    else if (name == "ride-negras" && s16 % 4 == 0)
+                        pl.push_back ({ (double) st, ride, (float) (-4.0 * r.nextDouble()), false });
+                    else if (name == "ride-suelto" && loose.count (st) != 0)
+                        pl.push_back ({ (double) st, ride, (float) (-4.0 * r.nextDouble()), false });
+                    else if (name == "crash" && s16 == 0)
+                        pl.push_back ({ (double) st, crash, (float) (-2.0 * r.nextDouble()), false });
+                    else if ((name == "crash" || name == "ride-suelto") && s16 % 2 == 0)
+                        pl.push_back ({ (double) st, hat, (float) (-10.0 + 6.0 * r.nextDouble()), false });
+                }
+            }
             else   // "mezcla" y "reverb": bateria completa con 3-6 sonidos al azar
             {
                 std::vector<const Sound*> kit { kick, snare, hat };
@@ -572,6 +606,18 @@ namespace
                     }
                 }
 
+                if (juce::SystemStats::getEnvironmentVariable ("BS_AUDIT_DUMP", {}).isNotEmpty())
+                {
+                    // Golpe a golpe (para comparar dos versiones con los mismos loops)
+                    juce::String fams, got;
+                    for (int q = 0; q < numDrumClasses; ++q)
+                    {
+                        if ((e.families >> q) & 1u) fams << getClassName ((DrumClass) q) << "+";
+                        if ((pred >> q) & 1u) got << getClassName ((DrumClass) q) << "+";
+                    }
+                    std::cout << "DUMP " << loop.scenario << " " << e.attack << " real " << fams << " sale " << got << "\n";
+                }
+
                 if (e.ghost)
                 {
                     ++ghosts;
@@ -608,6 +654,8 @@ namespace
                 for (const auto& s : sl)
                     if (s.start + attackOf (s, 0) == st)
                     {
+                        if (juce::SystemStats::getEnvironmentVariable ("BS_AUDIT_DUMP", {}).isNotEmpty())
+                            std::cout << "DUMP " << loop.scenario << " " << st << " trozo falso " << getClassName (s.cls) << "\n";
                         ++fp[(size_t) s.cls];
                         invented[(size_t) s.cls] += ! ((loop.present >> (int) s.cls) & 1u);
                     }
@@ -870,6 +918,104 @@ namespace
             out.push_back (best >= 0 ? byPos[best] : 0);
         }
         return out;
+    }
+
+    // --- Platos: en que etapa se pierden (seccion "platos") --------------------------
+    struct CymbalStats
+    {
+        DetStats det;
+        int cymbals = 0, found = 0, asRide = 0, asCrash = 0, slice = 0, netCymbal = 0, netHatTop = 0;
+        int withoutHat = 0, fakeHat = 0;        // golpes de plato sin hat real: con un hat inventado
+        int otherEvents = 0, cymbalInvented = 0; // golpes sin plato que salen con un plato
+        int loops = 0;
+        // [0]: el plato suena solo; [1]: con kick o caja
+        std::array<int, 2> n {}, nFound {}, nSlice {}, nNet {};
+        std::array<std::map<juce::String, int>, 2> netTop, finalAs;
+    };
+
+    void addCymbals (CymbalStats& st, const Loop& loop, const AnalysisResult& res, const AnalysisTrace& trace)
+    {
+        ++st.loops;
+        st.det.add (loop, res.slices);
+        const auto preds = predictions (loop, res.slices);
+        const auto win = (juce::int64) (0.015 * rate);
+        const Labels cymbal = bit (DrumClass::Ride) | bit (DrumClass::Crash), hats = bit (DrumClass::ClosedHat) | bit (DrumClass::OpenHat);
+        for (size_t i = 0; i < loop.truth.size(); ++i)
+        {
+            const auto& e = loop.truth[i];
+            const auto p = preds[i];
+            if ((e.families & cymbal) == 0)
+            {
+                ++st.otherEvents;
+                st.cymbalInvented += (p & cymbal) != 0 ? 1 : 0;
+                continue;
+            }
+            ++st.cymbals;
+            st.found += (p & cymbal) != 0 ? 1 : 0;
+            const size_t ctx = (e.families & ~(cymbal | hats)) != 0 ? 1 : 0;
+            ++st.n[ctx];
+            st.nFound[ctx] += (p & cymbal) != 0 ? 1 : 0;
+            juce::String as;
+            for (int c = 0; c < numDrumClasses; ++c) if ((p >> c) & 1u) as << (as.isEmpty() ? "" : "+") << getClassName ((DrumClass) c);
+            ++st.finalAs[ctx][as.isEmpty() ? juce::String ("nada") : as];
+            st.asRide += (p & bit (DrumClass::Ride)) != 0 ? 1 : 0;
+            st.asCrash += (p & bit (DrumClass::Crash)) != 0 ? 1 : 0;
+            if ((e.families & hats) == 0)
+            {
+                ++st.withoutHat;
+                st.fakeHat += (p & hats) != 0 ? 1 : 0;
+            }
+            const SliceTrace* t = nullptr;
+            juce::int64 bestD = win;
+            for (const auto& s : trace.slices)
+                if (const auto d = distanceTo (s.start + s.attack, e); d < bestD) { bestD = d; t = &s; }
+            if (t == nullptr)
+                continue;
+            ++st.slice;
+            const bool netCym = juce::jmax (t->net[(size_t) DrumClass::Ride], t->net[(size_t) DrumClass::Crash]) >= 0.5f;
+            st.netCymbal += netCym ? 1 : 0;
+            const auto top = (DrumClass) std::distance (t->net.begin(), std::max_element (t->net.begin(), t->net.end()));
+            st.netHatTop += top == DrumClass::ClosedHat || top == DrumClass::OpenHat ? 1 : 0;
+            ++st.nSlice[ctx];
+            st.nNet[ctx] += netCym ? 1 : 0;
+            ++st.netTop[ctx][getClassName (top)];
+        }
+    }
+
+    juce::String cymbalLine (const CymbalStats& st)
+    {
+        auto pr = [&st] (DrumClass c)
+        {
+            const int tp = st.det.tp[(size_t) c], fp = st.det.fp[(size_t) c], fn = st.det.fn[(size_t) c];
+            return num (DetStats::pct (tp, tp + fp)) + "/" + num (DetStats::pct (tp, tp + fn));
+        };
+        return "platos " + juce::String (st.cymbals) + "  encontrados " + num (DetStats::pct (st.found, st.cymbals)) + " % (ride "
+             + num (DetStats::pct (st.asRide, st.cymbals)) + ", crash " + num (DetStats::pct (st.asCrash, st.cymbals)) + ")  red sola plato "
+             + num (DetStats::pct (st.netCymbal, st.slice)) + " %, hat lo mas probable " + num (DetStats::pct (st.netHatTop, st.slice))
+             + " %  hat inventado en el plato " + num (DetStats::pct (st.fakeHat, st.withoutHat)) + " % (" + juce::String (st.withoutHat)
+             + ")  plato inventado " + num (DetStats::pct (st.cymbalInvented, st.otherEvents)) + " %  P/R kick " + pr (DrumClass::Kick)
+             + " caja " + pr (DrumClass::Snare) + " hat " + pr (DrumClass::ClosedHat) + "  trozos falsos "
+             + num (DetStats::pct (st.det.falseSlices, st.det.slices)) + " %";
+    }
+
+    juce::String cymbalDetail (const CymbalStats& st)
+    {
+        auto top = [] (const std::map<juce::String, int>& m, int total)
+        {
+            std::vector<std::pair<int, juce::String>> v;
+            for (const auto& [k, n] : m) v.push_back ({ n, k });
+            std::sort (v.rbegin(), v.rend());
+            juce::String t;
+            for (size_t i = 0; i < v.size() && i < 4; ++i) t << " " << v[i].second << " " << num (DetStats::pct (v[i].first, total)) << ";";
+            return t;
+        };
+        juce::String s;
+        for (size_t c = 0; c < 2; ++c)
+            if (st.n[c] > 0)
+                s << "      " << (c == 0 ? "solo         " : "con kick/caja") << " " << st.n[c] << ": encontrados " << num (DetStats::pct (st.nFound[c], st.n[c]))
+                  << " %  red sola plato " << num (DetStats::pct (st.nNet[c], st.nSlice[c])) << " %  red, lo mas probable:" << top (st.netTop[c], st.nSlice[c])
+                  << "  sale como:" << top (st.finalAs[c], st.n[c]) << "\n";
+        return s;
     }
 
     // --- Hats: en que etapa se pierden los suaves ---------------------------------
@@ -2996,7 +3142,7 @@ int main (int argc, char** argv)
 
     // --- Sonidos de prueba ---------------------------------------------------------
     Library lib, acoustic;
-    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("diagnostico") || sections.contains ("oraculo") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves"))
+    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("diagnostico") || sections.contains ("oraculo") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves") || sections.contains ("platos"))
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -3367,6 +3513,30 @@ int main (int argc, char** argv)
                 md << report;
             }
         }
+    }
+
+    // --- Platos tocados (ride sobre su propia cola, crash con el kick) -----------------------
+    if (sections.contains ("platos"))
+    {
+        md << "### Platos\n\n```\n";
+        for (auto sc : { "ride-suelto", "ride-negras", "ride-corcheas", "crash" })
+        {
+            if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
+                continue;
+            CymbalStats st;
+            juce::Random rs (41 + seedOffset);
+            for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
+            {
+                AnalysisTrace trace;
+                auto o = opts;
+                o.trace = &trace;
+                addCymbals (st, loop, DrumAnalyzer::analyze (loop.rec, o), trace);
+            }
+            const auto s = juce::String (sc).paddedRight (' ', 13) + " " + cymbalLine (st) + "\n" + cymbalDetail (st);
+            std::cout << "  " << s << std::flush;
+            md << s;
+        }
+        md << "```\n\n";
     }
 
     // --- Perilla de sensibilidad (deteccion) ------------------------------------------------
