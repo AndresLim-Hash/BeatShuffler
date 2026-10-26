@@ -37,6 +37,8 @@
 #include "export/Exporter.h"
 #include "model/Pattern.h"
 #include "dsp/OnsetDetector.h"
+#include "dsp/LayerSeparator.h"
+#include "dsp/StemSeparator.h"
 #include "GmdFills.h"
 #include <complex>
 #include <iostream>
@@ -129,6 +131,10 @@ namespace
         Labels families = 0;
         bool ghost = false;
         float hatDb = 1000.0f;   // nivel del hat de este golpe (dB respecto al kick), si lo hay
+        std::array<float, numDrumClasses> gainDb = filledLevels();   // nivel de cada familia en el golpe (1000 = no suena)
+        std::array<juce::int64, numDrumClasses> at = filledTimes();  // ataque de cada familia (para medir desfases)
+        static std::array<float, numDrumClasses> filledLevels() { std::array<float, numDrumClasses> a; a.fill (1000.0f); return a; }
+        static std::array<juce::int64, numDrumClasses> filledTimes() { std::array<juce::int64, numDrumClasses> a; a.fill (-1); return a; }
     };
 
     /** Distancia de una posicion a un golpe real: 0 si cae entre el roce inicial y el golpe principal. */
@@ -186,11 +192,18 @@ namespace
                     e.families |= bit (p.sound->family);
                     e.ghost = e.ghost && p.ghost;
                     if (isHat) e.hatDb = juce::jmin (e.hatDb, p.gainDb);
+                    e.gainDb[(size_t) p.sound->family] = juce::jmin (e.gainDb[(size_t) p.sound->family], p.gainDb);
+                    e.at[(size_t) p.sound->family] = attack;
                     merged = true;
                     break;
                 }
             if (! merged)
-                events[attack] = { attack, pos + p.sound->mainAttack, bit (p.sound->family), p.ghost, isHat ? p.gainDb : 1000.0f };
+            {
+                Event e { attack, pos + p.sound->mainAttack, bit (p.sound->family), p.ghost, isHat ? p.gainDb : 1000.0f };
+                e.gainDb[(size_t) p.sound->family] = p.gainDb;
+                e.at[(size_t) p.sound->family] = attack;
+                events[attack] = e;
+            }
         }
 
         if (reverbWet > 0.0f)
@@ -340,6 +353,37 @@ namespace
                     if (s16 == 4 || s16 == 12) pl.push_back ({ (double) st, snare, -1.0f, false });
                     if ((s16 == 7 || s16 == 15) && r.nextDouble() < 0.5) pl.push_back ({ (double) st, snare, (float) (-22.0 + 8.0 * r.nextDouble()), true });
                     if (s16 % 2 == 0) pl.push_back ({ (double) st, hat, -12.0f, false });
+                }
+            }
+            else if (name == "caja-suave")
+            {
+                // Kick, caja en 2 y 4, hats a corcheas y cajas suaves (de -30 a -10 dB) en
+                // semicorcheas entre los hats: el caso de las notas fantasma que acaban como hat.
+                for (int st = 0; st < bars * 16; ++st)
+                {
+                    const int s16 = st % 16;
+                    if (s16 == 0 || s16 == 8 || s16 == 10) pl.push_back ({ (double) st, kick, 0.0f, false });
+                    if (s16 == 4 || s16 == 12) pl.push_back ({ (double) st, snare, -1.0f, false });
+                    if (s16 % 2 == 0) pl.push_back ({ (double) st, hat, (float) (-10.0 + 6.0 * r.nextDouble()), false });
+                    if ((s16 == 3 || s16 == 6 || s16 == 7 || s16 == 9 || s16 == 11 || s16 == 14 || s16 == 15) && r.nextDouble() < 0.5)
+                        pl.push_back ({ (double) st, snare, (float) (-30.0 + 20.0 * r.nextDouble()), true });
+                }
+            }
+            else if (name == "kick+hat-desfase")
+            {
+                // Kick en cada negra con un hat que llega de 15 ms antes a 15 ms despues
+                // (golpes tocados, no cuantizados); hats sueltos en los contratiempos.
+                for (int st = 0; st < bars * 16; ++st)
+                {
+                    if (st % 4 == 0)
+                    {
+                        pl.push_back ({ (double) st, kick, 0.0f, false });
+                        const double shiftMs = -15.0 + 30.0 * r.nextDouble();
+                        pl.push_back ({ st + shiftMs / 1000.0 * bpm / 15.0, hat, (float) (-12.0 + 10.0 * r.nextDouble()), false });
+                    }
+                    else if (st % 2 == 0)
+                        pl.push_back ({ (double) st, hat, (float) (-12.0 + 10.0 * r.nextDouble()), false });
+                    if (st % 16 == 4 || st % 16 == 12) pl.push_back ({ (double) st, snare, -1.0f, false });
                 }
             }
             else if (name == "kick+hat")
@@ -879,7 +923,7 @@ namespace
 
     const Labels snareBits = bit (DrumClass::Snare) | bit (DrumClass::Clap) | bit (DrumClass::Rim);
 
-    void addKickSnare (KickSnareStats& k, const Loop& loop, const AnalysisResult& res)
+    void addKickSnare (KickSnareStats& k, const Loop& loop, const AnalysisResult& res, const AnalysisTrace* trace = nullptr)
     {
         const auto preds = predictions (loop, res.slices);
         const Labels kickBit = bit (DrumClass::Kick);
@@ -929,9 +973,34 @@ namespace
                     juce::String fams;
                     for (int c = 0; c < numDrumClasses; ++c) if ((e.families >> c) & 1u) fams << getClassName ((DrumClass) c) << "+";
                     std::cout << "    KICK EN CAJA " << loop.scenario << " a " << num ((double) e.attack / rate, 3) << " s: real " << fams << " -> " << what << "\n";
+                    if (trace != nullptr)
+                        for (const auto& t : trace->slices)
+                            if (std::abs (t.start + t.attack - e.attack) < (juce::int64) (0.015 * rate))
+                            {
+                                std::cout << "      etapas: red kick " << num (t.net[(size_t) DrumClass::Kick], 2) << " caja " << num (t.net[(size_t) DrumClass::Snare], 2)
+                                          << " hat " << num (t.net[(size_t) DrumClass::ClosedHat], 2) << " | propio " << getClassName (t.own)
+                                          << " | grupo " << t.cluster << " de " << t.clusterSize << " (" << getClassName (t.clusterDecision) << ")"
+                                          << " | final " << getClassName (t.cls) << ": " << t.why << " | separacion: " << t.separation
+                                          << " | parecido del resto con el kick " << num (t.residualMatch, 2) << "\n";
+                                for (const auto& l : t.layers)
+                                    std::cout << "        capa " << (l.cls == DrumClass::Count ? juce::String ("-") : getClassName (l.cls)) << ": " << l.why
+                                              << " valor " << num (l.value, 2) << " parecido " << num (l.match, 2) << (l.added ? " ANADIDA" : "") << "\n";
+                            }
                 }
                 // Energia de la caja dentro del stem de kick: proyeccion del error sobre la caja real.
                 const double snareIn = es > 1.0e-12 ? cross * cross / es : 0.0;
+                if (es > 1.0e-9 && snareIn > 0.01 * es && juce::SystemStats::getEnvironmentVariable ("BS_KS_DEBUG", {}).isNotEmpty())
+                {
+                    // Que trozos de kick cubren esta caja y desde cuando (ms antes de la caja)
+                    juce::String what;
+                    for (const auto& sl : res.slices)
+                        if (sl.cls == DrumClass::Kick && sl.start <= e.attack && e.attack < sl.start + sl.length)
+                            what << (sl.isLayer() ? "capa" : "principal") << " desde " << num ((double) (e.attack - sl.start - sl.attack) * 1000.0 / rate, 0)
+                                 << " ms, conf " << num (sl.confidence, 2) << "; ";
+                    std::cout << "    CAJA EN KICK " << loop.scenario << " a " << num ((double) e.attack / rate, 3) << " s: "
+                              << num (KickSnareStats::db (snareIn, es), 1) << " dB, energia " << num (KickSnareStats::db (es, 1.0), 1)
+                              << " dB, kick: " << (what.isEmpty() ? juce::String ("(ninguno)") : what) << "\n";
+                }
                 k.leak += snareIn;
                 k.snareE += es;
                 k.contaminated += (es > 1.0e-9 && snareIn > 0.01 * es) ? 1 : 0;
@@ -1170,6 +1239,643 @@ namespace
         s << "\n      SDR hat dB        ";
         for (int b = 0; b < SepStats::numBands; ++b) s << num (db (st.hh[(size_t) b], st.hErr[(size_t) b])).paddedLeft (' ', 8);
         return s;
+    }
+
+
+    //==============================================================================
+    // Diagnostico por etapas (ronda 5): para cada golpe real, que vio el detector, que
+    // trozo salio, que dijo la red, que decidio el grupo, que capas se buscaron, como se
+    // separo y cuanto del otro instrumento queda en el audio. Sirve para saber en que
+    // etapa empieza cada error, no solo si el resultado final esta mal.
+
+    enum Fam { FamKick, FamSnare, FamHat, FamOther, NumFams };
+    int famOf (DrumClass c)
+    {
+        switch (c)
+        {
+            case DrumClass::Kick: return FamKick;
+            case DrumClass::Snare: case DrumClass::Clap: case DrumClass::Rim: return FamSnare;
+            case DrumClass::ClosedHat: case DrumClass::OpenHat: case DrumClass::Shaker: return FamHat;
+            default: return FamOther;
+        }
+    }
+    const char* famName (int f) { return f == FamKick ? "kick" : f == FamSnare ? "caja" : f == FamHat ? "hat" : "otro"; }
+    int famBits (Labels l)
+    {
+        int b = 0;
+        for (int c = 0; c < numDrumClasses; ++c)
+            if ((l >> c) & 1u) b |= 1 << famOf ((DrumClass) c);
+        return b;
+    }
+    juce::String famSet (int b)
+    {
+        if (b == 0) return "nada";
+        juce::String s;
+        for (int f = 0; f < NumFams; ++f)
+            if ((b >> f) & 1) s << (s.isEmpty() ? "" : "+") << famName (f);
+        return s;
+    }
+
+    /** Energia de la capa de kick en un tramo, separada (minimos cuadrados por bandas) en
+        kick real, hat real y resto; graves (< 2 kHz) y agudos (>= 2 kHz) por separado. */
+    struct KickHatBands { double kkLo = 0, keepLo = 0, leakLo = 0, kkHi = 0, keepHi = 0, leakHi = 0, hhHi = 0, eeHi = 0; };
+    KickHatBands kickHatBands (const juce::AudioBuffer<float>& stem, const std::vector<float>& K, const std::vector<float>& H,
+                               juce::int64 from, juce::int64 to)
+    {
+        KickHatBands r;
+        constexpr int order = 13, size = 1 << order;
+        static juce::dsp::FFT fft (order);
+        std::array<std::vector<float>, 3> spec;
+        for (auto& v : spec) v.assign ((size_t) size * 2, 0.0f);
+        const int len = (int) juce::jmin ((juce::int64) size, to - from);
+        for (int j = 0; j < len; ++j)
+        {
+            const auto t = from + j;
+            spec[0][(size_t) j] = t < stem.getNumSamples() ? stem.getSample (0, (int) t) : 0.0f;
+            spec[1][(size_t) j] = t < (juce::int64) K.size() ? K[(size_t) t] : 0.0f;
+            spec[2][(size_t) j] = t < (juce::int64) H.size() ? H[(size_t) t] : 0.0f;
+        }
+        for (auto& v : spec) fft.performRealOnlyForwardTransform (v.data(), true);
+        const double edges[] = { 20.0, 60.0, 150.0, 500.0, 2000.0, 6000.0, 20000.0 };
+        for (int b = 0; b < 6; ++b)
+        {
+            const int b0 = juce::jmax (1, (int) std::ceil (edges[b] * size / rate));
+            const int b1 = juce::jmin (size / 2, (int) (edges[b + 1] * size / rate));
+            double KK = 0, HH = 0, KH = 0, EK = 0, EH = 0, EE = 0;
+            for (int q = b0; q <= b1; ++q)
+            {
+                const std::complex<double> E (spec[0][(size_t) (2 * q)], spec[0][(size_t) (2 * q + 1)]);
+                const std::complex<double> Kq (spec[1][(size_t) (2 * q)], spec[1][(size_t) (2 * q + 1)]);
+                const std::complex<double> Hq (spec[2][(size_t) (2 * q)], spec[2][(size_t) (2 * q + 1)]);
+                KK += std::norm (Kq); HH += std::norm (Hq); KH += (Kq * std::conj (Hq)).real();
+                EK += (E * std::conj (Kq)).real(); EH += (E * std::conj (Hq)).real(); EE += std::norm (E);
+            }
+            if (b >= 4) r.eeHi += EE;
+            const double det = KK * HH - KH * KH;
+            if (det <= 1.0e-18 * (KK * HH + 1.0e-30))
+                continue;
+            const double a = (EK * HH - EH * KH) / det, c = (EH * KK - EK * KH) / det;
+            const bool hi = b >= 4;
+            (hi ? r.kkHi : r.kkLo) += KK;
+            (hi ? r.keepHi : r.keepLo) += a * KK;
+            (hi ? r.leakHi : r.leakLo) += c * c * HH;
+            if (hi) r.hhHi += HH;
+        }
+        return r;
+    }
+
+    struct DiagStats
+    {
+        // Matriz de confusion por golpe real: fila = lo que sonaba, columna = familias detectadas
+        std::map<juce::String, std::map<juce::String, int>> confusion;
+
+        // Kick + hat a la vez: por resultado
+        struct Group { int n = 0; double hatDb = 0, netHat = 0, hp = 0, hpMatch = 0; int hpN = 0; KickHatBands b; int offsetN = 0; double offsetMs = 0;
+                       double kickHfVsHat = 0, kickHfVsHatLate = 0; int kickHfN = 0; };
+        std::map<juce::String, Group> kickHat;
+        int kickTemplates = 0, kickTemplatesWithHat = 0, loops = 0;
+        int hatTemplates = 0, hatTemplatesWithOther = 0;
+        std::vector<float> resMatchKick, resMatchNoKick;   // kick = lo que no es el hat: parecido del resto con el kick
+        std::map<juce::String, int> missedWhy;   // kick + hat sin hat: por que no se probo o no se acepto
+
+        // Cajas suaves: en que etapa se pierden
+        struct SoftRow { int n = 0, detector = 0, slice = 0, asSnare = 0, asHat = 0, asOther = 0;
+                         int netSnare = 0, ownSnare = 0, groupHat = 0, inHatGroup = 0; double netSnareSum = 0, netHatSum = 0; };
+        std::map<juce::String, SoftRow> soft;   // por nivel
+        std::map<juce::String, int> softHatWhy;   // por que acabaron como hat
+        std::map<juce::String, std::map<juce::String, int>> softMissedGhost;   // no vistas por el detector: que dijo la busqueda de fantasmas
+        std::map<juce::String, std::map<juce::String, int>> softWhere;         // no vistas: dentro de que trozo quedo su audio
+    };
+
+    juce::String levelBin (float db)
+    {
+        return db > -6.0f ? "0/-6 dB" : db > -12.0f ? "-6/-12 dB" : db > -18.0f ? "-12/-18 dB" : db > -24.0f ? "-18/-24 dB" : "-24/-30 dB";
+    }
+
+    void addDiagnosis (DiagStats& st, const Loop& loop, const AnalysisResult& res, const AnalysisTrace& trace, float detectorSensitivity)
+    {
+        ++st.loops;
+        const auto preds = predictions (loop, res.slices);
+        const auto win = (juce::int64) (0.015 * rate);
+
+        // Stem de kick renderizado como en el plugin
+        Session s;
+        s.recording = loop.rec;
+        s.recording.layers = res.layers;
+        s.slices = res.slices;
+        s.pattern = PatternOps::makeOriginal (s.recording, s.slices);
+        const auto kickStem = Exporter::render (s, Groove {}, (int) DrumClass::Kick);
+        const auto itK = loop.tracks.find ((int) DrumClass::Kick);
+        const auto itH = loop.tracks.find ((int) DrumClass::ClosedHat);
+
+        std::vector<float> mono ((size_t) loop.rec.audio->getNumSamples());
+        for (int i = 0; i < (int) mono.size(); ++i) mono[(size_t) i] = loop.rec.audio->getSample (0, i);
+        const auto cand = OnsetDetector::detect (mono, rate, detectorSensitivity);
+
+        auto traceAt = [&] (const Event& e) -> const SliceTrace*
+        {
+            const SliceTrace* best = nullptr;
+            juce::int64 bestD = win;
+            for (const auto& t : trace.slices)
+            {
+                const auto d = distanceTo (t.start + t.attack, e);
+                if (d < bestD) { bestD = d; best = &t; }
+            }
+            return best;
+        };
+
+        // Plantillas de hat con otro instrumento real dentro
+        for (const auto& t : trace.slices)
+            if (t.separation.startsWith ("plantilla de Closed Hat"))
+            {
+                ++st.hatTemplates;
+                for (const auto& e : loop.truth)
+                    if (distanceTo (t.start + t.attack, e) < win && (e.families & ~(bit (DrumClass::ClosedHat))) != 0)
+                        { ++st.hatTemplatesWithOther; break; }
+            }
+
+        // Plantillas de kick con un hat real dentro
+        for (const auto& t : trace.slices)
+            if (t.separation.startsWith ("plantilla de Kick"))
+            {
+                ++st.kickTemplates;
+                for (const auto& e : loop.truth)
+                    if (distanceTo (t.start + t.attack, e) < win && (e.families & (bit (DrumClass::ClosedHat) | bit (DrumClass::OpenHat))) != 0)
+                        { ++st.kickTemplatesWithHat; break; }
+            }
+
+        // Kick = lo que no es el hat: parecido del resto con el kick, con y sin kick real
+        for (const auto& t : trace.slices)
+            if (t.residualMatch >= 0.0f)
+            {
+                bool kick = false;
+                for (const auto& e : loop.truth)
+                    kick = kick || (distanceTo (t.start + t.attack, e) < win && (e.families & bit (DrumClass::Kick)) != 0);
+                (kick ? st.resMatchKick : st.resMatchNoKick).push_back (t.residualMatch);
+            }
+
+        for (size_t i = 0; i < loop.truth.size(); ++i)
+        {
+            const auto& e = loop.truth[i];
+            const int trueF = famBits (e.families), predF = famBits (preds[i]);
+
+            // Fila de la matriz: lo que sonaba (con el nivel de la caja si va sola)
+            juce::String row = famSet (trueF);
+            if (trueF == (1 << FamSnare))
+                row << " (" << levelBin (e.gainDb[(size_t) DrumClass::Snare]) << ")";
+            ++st.confusion[row][famSet (predF)];
+
+            const auto* t = traceAt (e);
+
+            // Caja sola (fantasmas incluidas): etapa a etapa
+            if (trueF == (1 << FamSnare))
+            {
+                auto& r = st.soft[levelBin (e.gainDb[(size_t) DrumClass::Snare])];
+                ++r.n;
+                bool det = false;
+                for (auto c : cand) det = det || distanceTo (c + (juce::int64) (0.001 * rate), e) < win;
+                r.detector += det ? 1 : 0;
+                r.slice += predF != 0 ? 1 : 0;
+                if (! det)
+                {
+                    juce::String verdict = "ninguna busqueda la encontro";
+                    for (const auto& gh : trace.ghosts)
+                        if (distanceTo (gh.at + (juce::int64) (0.001 * rate), e) < win)
+                            { verdict = gh.verdict; break; }
+                    ++st.softMissedGhost[levelBin (e.gainDb[(size_t) DrumClass::Snare])][verdict];
+                    // Su audio queda dentro del trozo que empezo antes
+                    juce::String where = "ninguno";
+                    for (const auto& sl : res.slices)
+                        if (! sl.isLayer() && sl.start <= e.attack && e.attack < sl.start + sl.length)
+                            where = famName (famOf (sl.cls));
+                    ++st.softWhere[levelBin (e.gainDb[(size_t) DrumClass::Snare])][where];
+                }
+                const bool asSnare = (predF & (1 << FamSnare)) != 0, asHat = (predF & (1 << FamHat)) != 0;
+                r.asSnare += asSnare ? 1 : 0;
+                r.asHat += asHat && ! asSnare ? 1 : 0;
+                r.asOther += predF != 0 && ! asSnare && ! asHat ? 1 : 0;
+                if (t != nullptr)
+                {
+                    float netSnare = 0.0f, netHat = 0.0f;
+                    for (auto c : { DrumClass::Snare, DrumClass::Clap, DrumClass::Rim }) netSnare = juce::jmax (netSnare, t->net[(size_t) c]);
+                    for (auto c : { DrumClass::ClosedHat, DrumClass::OpenHat, DrumClass::Shaker }) netHat = juce::jmax (netHat, t->net[(size_t) c]);
+                    r.netSnareSum += netSnare;
+                    r.netHatSum += netHat;
+                    r.netSnare += netSnare >= 0.5f ? 1 : 0;
+                    r.ownSnare += famOf (t->own) == FamSnare ? 1 : 0;
+                    r.inHatGroup += t->clusterSize >= 2 && famOf (t->clusterDecision) == FamHat ? 1 : 0;
+                    if (asHat && ! asSnare)
+                    {
+                        juce::String why = t->why;
+                        why << " | red sola: " << (famOf (t->own) == FamSnare ? "caja" : famName (famOf (t->own)))
+                            << " | grupo de " << t->clusterSize << " (" << getClassName (t->clusterDecision) << ")";
+                        ++st.softHatWhy[why];
+                    }
+                }
+            }
+
+            // Kick y hat a la vez (o casi): que paso y cuanto hat queda en el kick
+            const auto kh = bit (DrumClass::Kick) | bit (DrumClass::ClosedHat);
+            if ((e.families & kh) == kh && (e.families & ~kh) == 0 && itK != loop.tracks.end() && itH != loop.tracks.end())
+            {
+                juce::String outcome;
+                const bool k = (predF & (1 << FamKick)) != 0, h = (predF & (1 << FamHat)) != 0;
+                if (k && h)
+                {
+                    juce::String how = t != nullptr ? t->separation : juce::String();
+                    outcome = how.contains ("LarsNet") ? "kick + hat separados (LarsNet)"
+                            : how.contains ("con plantillas") ? "kick + hat separados (plantillas)" : "kick + hat (dos trozos)";
+                }
+                else if (k)
+                {
+                    outcome = "solo kick: el hat queda dentro del kick";
+                    juce::String why = t == nullptr ? "sin trozo" : "trozo de " + getClassName (t->cls);
+                    bool tested = false;
+                    if (t != nullptr)
+                        for (const auto& l : t->layers)
+                            if (l.cls == DrumClass::ClosedHat || l.cls == DrumClass::Count)
+                            {
+                                tested = true;
+                                why << " | " << l.why;
+                                if (! l.why.startsWith ("no "))
+                                    why << ": " << (l.match >= 0.8f ? "parecido >= 0,8, nivel bajo" : "parecido < 0,8");
+                                break;
+                            }
+                    if (! tested) why << " | no se probo el hat (ninguna capa candidata)";
+                    if (t != nullptr)
+                    {
+                        juce::String layers;
+                        for (const auto& l : t->layers) if (l.added) layers << getClassName (l.cls) << " ";
+                        if (layers.isNotEmpty()) why << " | capas: " << layers.trim();
+                    }
+                    ++st.missedWhy[why];
+                }
+                else if (h) outcome = "solo hat: el kick queda dentro del hat";
+                else outcome = predF == 0 ? "nada" : "otro: " + famSet (predF);
+                auto& g = st.kickHat[outcome];
+                ++g.n;
+                g.hatDb += e.hatDb;
+                if (t != nullptr)
+                {
+                    g.netHat += t->net[(size_t) DrumClass::ClosedHat];
+                    for (const auto& l : t->layers)
+                        if (l.cls == DrumClass::ClosedHat && l.why.startsWith ("agudo"))
+                        {
+                            g.hp += l.value;
+                            g.hpMatch += l.match;
+                            ++g.hpN;
+                        }
+                }
+                if (e.at[(size_t) DrumClass::Kick] >= 0 && e.at[(size_t) DrumClass::ClosedHat] >= 0)
+                {
+                    g.offsetMs += std::abs ((double) (e.at[(size_t) DrumClass::ClosedHat] - e.at[(size_t) DrumClass::Kick])) / rate * 1000.0;
+                    ++g.offsetN;
+                }
+                const auto next = i + 1 < loop.truth.size() ? loop.truth[i + 1].attack : (juce::int64) kickStem.getNumSamples();
+                const auto from = juce::jmax ((juce::int64) 0, e.attack - (juce::int64) (0.002 * rate));
+                const auto to = juce::jmin ((juce::int64) kickStem.getNumSamples(), juce::jmin (e.attack + (juce::int64) (0.08 * rate), next - (juce::int64) (0.002 * rate)));
+                if (to - from > (juce::int64) (0.01 * rate))
+                {
+                    // Agudos propios del kick (5-16 kHz) frente a los del hat, en los 25 ms del ataque
+                    {
+                        juce::IIRFilter hpK, hpH;
+                        hpK.setCoefficients (juce::IIRCoefficients::makeHighPass (rate, 5000.0, 0.7071));
+                        hpH.setCoefficients (juce::IIRCoefficients::makeHighPass (rate, 5000.0, 0.7071));
+                        double eK = 0, eH = 0, lK = 0, lH = 0;
+                        const auto end = juce::jmin (to, e.attack + (juce::int64) (0.045 * rate));
+                        const auto early = e.attack + (juce::int64) (0.025 * rate), late = e.attack + (juce::int64) (0.015 * rate);
+                        for (auto j = from; j < end; ++j)
+                        {
+                            const float k = hpK.processSingleSampleRaw (j < (juce::int64) itK->second.size() ? itK->second[(size_t) j] : 0.0f);
+                            const float hh = hpH.processSingleSampleRaw (j < (juce::int64) itH->second.size() ? itH->second[(size_t) j] : 0.0f);
+                            if (j < early) { eK += (double) k * k; eH += (double) hh * hh; }
+                            if (j >= late) { lK += (double) k * k; lH += (double) hh * hh; }
+                        }
+                        g.kickHfVsHat += KickSnareStats::db (eK, eH);
+                        g.kickHfVsHatLate += KickSnareStats::db (lK, lH);
+                        ++g.kickHfN;
+                    }
+                    const auto b = kickHatBands (kickStem, itK->second, itH->second, from, to);
+                    g.b.kkLo += b.kkLo; g.b.keepLo += b.keepLo; g.b.leakLo += b.leakLo;
+                    g.b.kkHi += b.kkHi; g.b.keepHi += b.keepHi; g.b.leakHi += b.leakHi; g.b.hhHi += b.hhHi; g.b.eeHi += b.eeHi;
+                }
+            }
+        }
+    }
+
+    juce::String diagnosisReport (const DiagStats& st, const juce::String& title)
+    {
+        auto db = [] (double a, double b) { return KickSnareStats::db (a, b); };
+        juce::String s;
+        s << "#### " << title << "\n\n";
+
+        // Matriz de confusion
+        std::set<juce::String> cols;
+        for (const auto& [row, m] : st.confusion)
+            for (const auto& [c, n] : m) cols.insert (c);
+        s << "Matriz de confusion (golpes reales; filas: lo que sonaba; columnas: lo que detecto el plugin en ese sitio, % de la fila):\n\n| Sonaba | Golpes |";
+        for (const auto& c : cols) s << " " << c << " |";
+        s << "\n|---|---|";
+        for (size_t k = 0; k < cols.size(); ++k) s << "---|";
+        s << "\n";
+        for (const auto& [row, m] : st.confusion)
+        {
+            int n = 0;
+            for (const auto& [c, k] : m) n += k;
+            s << "| " << row << " | " << n << " |";
+            for (const auto& c : cols)
+            {
+                const auto it = m.find (c);
+                const int k = it != m.end() ? it->second : 0;
+                s << " " << (k > 0 ? num (100.0 * k / n) + " %" : juce::String ("")) << " |";
+            }
+            s << "\n";
+        }
+
+        if (! st.soft.empty())
+        {
+            s << "\nCajas solas por nivel (frente al kick), etapa a etapa:\n\n| Nivel | Golpes | Las ve el detector | Hay trozo | Salen como caja | Salen como hat | Otra cosa | La red les da caja >= 0,5 | Red: caja / hat (media) | Su golpe solo diria caja | En un grupo que decide hat |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+            for (const auto& [lvl, r] : st.soft)
+            {
+                const double n = juce::jmax (1, r.n);
+                s << "| " << lvl << " | " << r.n << " | " << num (100.0 * r.detector / n) << " % | " << num (100.0 * r.slice / n) << " % | "
+                  << num (100.0 * r.asSnare / n) << " % | " << num (100.0 * r.asHat / n) << " % | " << num (100.0 * r.asOther / n) << " % | "
+                  << num (100.0 * r.netSnare / n) << " % | " << num (r.netSnareSum / n, 2) << " / " << num (r.netHatSum / n, 2) << " | "
+                  << num (100.0 * r.ownSnare / n) << " % | " << num (100.0 * r.inHatGroup / n) << " % |\n";
+            }
+            if (! st.softMissedGhost.empty())
+            {
+                s << "\nCajas solas que el detector no vio: que dijo la busqueda de notas fantasma, y en que carril quedo su audio:\n\n";
+                for (const auto& [lvl, m] : st.softMissedGhost)
+                {
+                    s << "- " << lvl << ":";
+                    for (const auto& [v, n] : m) s << " " << v << " " << n << ";";
+                    s << "  audio dentro de un trozo de:";
+                    if (auto it = st.softWhere.find (lvl); it != st.softWhere.end())
+                        for (const auto& [w, n] : it->second) s << " " << w << " " << n << ";";
+                    s << "\n";
+                }
+            }
+            if (! st.softHatWhy.empty())
+            {
+                s << "\nCajas solas que acabaron como hat, por que:\n\n";
+                for (const auto& [why, n] : st.softHatWhy) s << "- " << n << " x " << why << "\n";
+            }
+        }
+
+        if (! st.kickHat.empty())
+        {
+            s << "\nKick y hat a la vez, por resultado (capa de kick frente al kick real, en dB). «Hat que queda en el kick»: parte del hat real que acaba en el carril del kick (0 dB = todo):\n\n| Resultado | Golpes | Hat (dB frente al kick) | Agudos del kick frente a los del hat (5-16 kHz): 0-25 ms / 15-45 ms | Desfase kick-hat (ms) | Red: hat en el trozo | Agudo sobre grave: nivel / parecido | Hat que queda en el kick (agudos) | Hat en el kick frente al kick (agudos) | Kick conservado, agudos | Kick conservado, graves | Energia aguda de la capa / del kick real |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+            for (const auto& [o, g] : st.kickHat)
+            {
+                const double n = juce::jmax (1, g.n);
+                s << "| " << o << " | " << g.n << " | " << num (g.hatDb / n) << " | " << (g.kickHfN > 0 ? num (g.kickHfVsHat / g.kickHfN) + " / " + num (g.kickHfVsHatLate / g.kickHfN) : juce::String ("-")) << " | "
+                  << (g.offsetN > 0 ? num (g.offsetMs / g.offsetN) : juce::String ("-")) << " | "
+                  << num (g.netHat / n, 2) << " | " << (g.hpN > 0 ? num (g.hp / g.hpN, 2) + " / " + num (g.hpMatch / g.hpN, 2) : juce::String ("-")) << " | "
+                  << num (-db (g.b.hhHi, g.b.leakHi)) << " | " << num (-db (g.b.kkHi, g.b.leakHi)) << " | "
+                  << num (20.0 * std::log10 (juce::jmax (1.0e-6, g.b.keepHi / juce::jmax (1.0e-30, g.b.kkHi)))) << " | "
+                  << num (20.0 * std::log10 (juce::jmax (1.0e-6, g.b.keepLo / juce::jmax (1.0e-30, g.b.kkLo)))) << " | "
+                  << num (db (g.b.eeHi, g.b.kkHi)) << " |\n";
+            }
+            s << "\nPlantillas de kick (golpes «limpios» que se usan para separar): " << st.kickTemplates << ", de ellas con un hat real dentro: "
+              << st.kickTemplatesWithHat << " (" << num (DetStats::pct (st.kickTemplatesWithHat, st.kickTemplates)) << " %)\n";
+            s << "Plantillas de hat: " << st.hatTemplates << ", de ellas con otro instrumento real dentro: " << st.hatTemplatesWithOther
+              << " (" << num (DetStats::pct (st.hatTemplatesWithOther, st.hatTemplates)) << " %)\n";
+            auto spread = [] (std::vector<float> v)
+            {
+                if (v.empty()) return juce::String ("-");
+                std::sort (v.begin(), v.end());
+                auto q = [&] (double p) { return num (v[(size_t) std::lround (p * (double) (v.size() - 1))], 2); };
+                return juce::String ((int) v.size()) + " golpes: min " + q (0.0) + ", p5 " + q (0.05) + ", mediana " + q (0.5) + ", max " + q (1.0);
+            };
+            s << "Kick = todo lo que no es el hat, parecido del resto con el kick (por debajo de 5 kHz): con kick real "
+              << spread (st.resMatchKick) << "  |  sin kick real " << spread (st.resMatchNoKick) << "\n";
+            if (! st.missedWhy.empty())
+            {
+                s << "\nKick + hat sin hat detectado, por que:\n\n";
+                for (const auto& [why, n] : st.missedWhy) s << "- " << n << " x " << why << "\n";
+            }
+        }
+        return s + "\n";
+    }
+
+
+    //==============================================================================
+    // Separacion con la respuesta correcta ("oraculo"): a cada golpe de kick + hat se le
+    // dice que lleva kick y hat, y se separa con distintas plantillas del kick (o con
+    // LarsNet). Asi se mide la etapa de separacion sola, sin los errores de deteccion.
+
+    struct OracleStats
+    {
+        std::map<juce::String, KickHatBands> bands;
+        std::map<juce::String, int> events;
+        // Deteccion: valor de cada criterio en golpes de kick con hat (true) y sin hat (false)
+        std::map<juce::String, std::vector<std::pair<float, bool>>> detect;
+    };
+
+    /** Area bajo la curva ROC: probabilidad de que un golpe con hat puntue mas que uno sin hat. */
+    double auc (std::vector<std::pair<float, bool>> v)
+    {
+        std::sort (v.begin(), v.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+        double pos = 0, neg = 0, rankSum = 0;
+        for (size_t i = 0; i < v.size();)
+        {
+            size_t j = i;
+            while (j < v.size() && v[j].first == v[i].first) ++j;
+            const double rank = (i + j + 1) / 2.0;   // rango medio (empates)
+            for (size_t k = i; k < j; ++k)
+                if (v[k].second) { rankSum += rank; ++pos; } else ++neg;
+            i = j;
+        }
+        if (pos == 0 || neg == 0) return 0.5;
+        return (rankSum - pos * (pos + 1) / 2.0) / (pos * neg);
+    }
+
+    /** Aciertos con el mejor umbral (para dar una idea en %): con hat detectados y sin hat sin falsos. */
+    std::pair<double, double> bestOperating (std::vector<std::pair<float, bool>> v)
+    {
+        double bestScore = -1, tpr = 0, fpr = 0;
+        std::set<float> thresholds;
+        for (const auto& p : v) thresholds.insert (p.first);
+        for (float t : thresholds)
+        {
+            double tp = 0, fp = 0, pos = 0, neg = 0;
+            for (const auto& [x, y] : v)
+            {
+                if (y) { ++pos; tp += x >= t ? 1 : 0; } else { ++neg; fp += x >= t ? 1 : 0; }
+            }
+            const double a = pos > 0 ? tp / pos : 0, b = neg > 0 ? fp / neg : 0;
+            if (b <= 0.05 && a > bestScore) { bestScore = a; tpr = a; fpr = b; }
+        }
+        return { tpr, fpr };
+    }
+
+    void addOracle (OracleStats& st, const Loop& loop, bool withLarsNet)
+    {
+        const auto itK = loop.tracks.find ((int) DrumClass::Kick);
+        const auto itH = loop.tracks.find ((int) DrumClass::ClosedHat);
+        if (itK == loop.tracks.end() || itH == loop.tracks.end())
+            return;
+        const auto& mix = *loop.rec.audio;
+        const auto pre = (juce::int64) (0.001 * rate);
+        const Labels k = bit (DrumClass::Kick), h = bit (DrumClass::ClosedHat);
+        const int len0 = mix.getNumSamples();
+
+        // La mezcla y, detras, la pista del kick sola: las plantillas salen de la mezcla y cada
+        // criterio de deteccion se mide en el golpe (con hat) y en el mismo kick sin el hat.
+        juce::AudioBuffer<float> audio (1, 2 * len0);
+        audio.clear();
+        audio.copyFrom (0, 0, mix, 0, 0, len0);
+        for (int j = 0; j < len0 && j < (int) itK->second.size(); ++j)
+            audio.setSample (0, len0 + j, itK->second[(size_t) j]);
+
+        // Plantillas: hat de los hats solos; kick de los kicks solos (limpio), de todos los
+        // kicks (como si no se supiera cuales llevan hat) o robusta (percentil, todos).
+        LayerSeparator clean (audio, rate), contaminated (audio, rate), robust (audio, rate);
+        int cleanKicks = 0;
+        for (size_t i = 0; i < loop.truth.size(); ++i)
+        {
+            const auto& e = loop.truth[i];
+            const auto next = i + 1 < loop.truth.size() ? loop.truth[i + 1].attack : (juce::int64) len0;
+            const auto start = e.attack - pre, length = next - start;
+            if (length < (juce::int64) (0.05 * rate))
+                continue;
+            if (e.families == h)
+                for (auto* s : { &clean, &contaminated, &robust })
+                    s->addTemplate (DrumClass::ClosedHat, start, length);
+            if (e.families == k)
+            {
+                clean.addTemplate (DrumClass::Kick, start, length);
+                ++cleanKicks;
+            }
+            if ((e.families & k) != 0 && (e.families & ~(k | h)) == 0)
+            {
+                contaminated.addTemplate (DrumClass::Kick, start, length);
+                robust.addBodyHit (DrumClass::Kick, start, length);
+            }
+        }
+        robust.buildBodyTemplate (DrumClass::Kick);
+
+        StemSeparator::Stems stems;
+        const bool haveStems = withLarsNet && StemSeparator::separate (mix, rate, stems);
+
+        const int n = len0;
+        for (size_t i = 0; i < loop.truth.size(); ++i)
+        {
+            const auto& e = loop.truth[i];
+            // Deteccion: cada kick + hat (con hat) y el mismo kick en la pista sola (sin hat)
+            if (e.families == (k | h) && e.attack - pre >= 0)
+                for (const bool withHat : { true, false })
+            {
+                const auto st0 = e.attack - pre + (withHat ? 0 : (juce::int64) len0);
+                if (contaminated.hasTemplate (DrumClass::ClosedHat))
+                {
+                    const auto a = contaminated.highPresence (st0, DrumClass::ClosedHat);
+                    st.detect["actual: agudo frente a la plantilla del hat (nivel)"].push_back ({ a.level, withHat });
+                    st.detect["actual: agudo frente a la plantilla del hat (parecido)"].push_back ({ a.match, withHat });
+                    st.detect["actual: nivel si parecido >= 0,8"].push_back ({ a.match >= 0.8f ? a.level : 0.0f, withHat });
+                }
+                if (robust.hasBodyTemplate (DrumClass::Kick) && robust.hasTemplate (DrumClass::ClosedHat))
+                {
+                    const auto p = robust.presence (st0, (juce::int64) (0.05 * rate), { DrumClass::Kick, DrumClass::ClosedHat });
+                    st.detect["ajuste conjunto kick robusto + hat (presencia)"].push_back ({ p.size() == 2 ? p[1] : 0.0f, withHat });
+                }
+                if (cleanKicks > 0 && clean.hasTemplate (DrumClass::ClosedHat))
+                {
+                    const auto p = clean.presence (st0, (juce::int64) (0.05 * rate), { DrumClass::Kick, DrumClass::ClosedHat });
+                    st.detect["ajuste conjunto kick limpio + hat (solo loops con kicks solos)"].push_back ({ p.size() == 2 ? p[1] : 0.0f, withHat });
+                }
+            }
+
+            if (e.families != (k | h))
+                continue;
+            const auto next = i + 1 < loop.truth.size() ? loop.truth[i + 1].attack : (juce::int64) n;
+            const auto start = e.attack - pre;
+            const auto span = (int) juce::jmin ((juce::int64) n - start, next - start);
+            const auto from = juce::jmax ((juce::int64) 0, e.attack - (juce::int64) (0.002 * rate));
+            const auto to = juce::jmin ((juce::int64) n, juce::jmin (e.attack + (juce::int64) (0.08 * rate), next - (juce::int64) (0.002 * rate)));
+            if (start < 0 || span < (int) (0.02 * rate) || to - from < (juce::int64) (0.01 * rate))
+                continue;
+
+            auto measure = [&] (const juce::String& name, const juce::AudioBuffer<float>& layer, juce::int64 layerStart)
+            {
+                juce::AudioBuffer<float> full (1, n);
+                full.clear();
+                const int len = juce::jmin (layer.getNumSamples(), n - (int) layerStart);
+                if (len > 0)
+                    full.copyFrom (0, (int) layerStart, layer, 0, 0, len);
+                const auto b = kickHatBands (full, itK->second, itH->second, from, to);
+                auto& acc = st.bands[name];
+                acc.kkLo += b.kkLo; acc.keepLo += b.keepLo; acc.leakLo += b.leakLo;
+                acc.kkHi += b.kkHi; acc.keepHi += b.keepHi; acc.leakHi += b.leakHi; acc.hhHi += b.hhHi;
+                ++st.events[name];
+            };
+
+            // Sin separar (el golpe entero en el kick): referencia del peor caso
+            {
+                juce::AudioBuffer<float> whole (1, span);
+                whole.copyFrom (0, 0, mix, 0, (int) start, span);
+                measure ("sin separar", whole, start);
+            }
+            const std::vector<DrumClass> classes { DrumClass::Kick, DrumClass::ClosedHat };
+            if (cleanKicks > 0 && clean.hasTemplate (DrumClass::ClosedHat))
+                if (auto parts = clean.separate (start, span, classes); parts.size() == 2)
+                    measure ("plantilla de kicks solos (limpia)", parts[0].audio, start);
+            if (contaminated.hasTemplate (DrumClass::Kick) && contaminated.hasTemplate (DrumClass::ClosedHat))
+                if (auto parts = contaminated.separate (start, span, classes); parts.size() == 2)
+                    measure ("plantilla de todos los kicks (con hat)", parts[0].audio, start);
+            if (robust.hasBodyTemplate (DrumClass::Kick) && robust.hasTemplate (DrumClass::ClosedHat))
+                if (auto parts = robust.separate (start, span, classes); parts.size() == 2)
+                    measure ("plantilla robusta (percentil)", parts[0].audio, start);
+            {
+                // Kick sin plantilla: hat ajustado en 5-16 kHz y el kick es lo que sobra
+                LayerSeparator residual (audio, rate);
+                for (size_t j = 0; j < loop.truth.size(); ++j)
+                    if (loop.truth[j].families == h)
+                    {
+                        const auto nx = j + 1 < loop.truth.size() ? loop.truth[j + 1].attack : (juce::int64) n;
+                        residual.addTemplate (DrumClass::ClosedHat, loop.truth[j].attack - pre, nx - loop.truth[j].attack + pre);
+                    }
+                if (residual.hasTemplate (DrumClass::ClosedHat))
+                    if (auto parts = residual.separate (start, span, classes); parts.size() == 2)
+                        measure ("kick sin plantilla (lo que no es hat)", parts[0].audio, start);
+            }
+            if (haveStems)
+            {
+                juce::AudioBuffer<float> kickStem (1, span);
+                kickStem.copyFrom (0, 0, *stems[StemSeparator::Kick], 0, (int) start, span);
+                measure ("LarsNet: pista de kick", kickStem, start);
+                juce::AudioBuffer<float> minusHat (1, span);
+                for (int j = 0; j < span; ++j)
+                    minusHat.setSample (0, j, mix.getSample (0, (int) start + j) - stems[StemSeparator::HiHat]->getSample (0, (int) start + j));
+                measure ("LarsNet: golpe menos pista de hat", minusHat, start);
+            }
+        }
+    }
+
+    juce::String oracleReport (const OracleStats& st, const juce::String& title)
+    {
+        auto db = [] (double a, double b) { return KickSnareStats::db (a, b); };
+        juce::String s;
+        s << "#### " << title << "\n\n| Separacion (sabiendo que hay kick y hat) | Golpes | Hat que queda en el kick (agudos) | Kick conservado, agudos | Kick conservado, graves | Hat en el kick, graves |\n|---|---|---|---|---|---|\n";
+        for (const auto& [name, b] : st.bands)
+            s << "| " << name << " | " << st.events.at (name) << " | " << num (-db (b.hhHi, b.leakHi)) << " | "
+              << num (20.0 * std::log10 (juce::jmax (1.0e-6, b.keepHi / juce::jmax (1.0e-30, b.kkHi)))) << " | "
+              << num (20.0 * std::log10 (juce::jmax (1.0e-6, b.keepLo / juce::jmax (1.0e-30, b.kkLo)))) << " | "
+              << num (-db (b.kkLo, b.leakLo)) << " |\n";
+        if (! st.detect.empty())
+        {
+            s << "\n| Criterio para ver un hat debajo de un kick | Kicks con hat / sin hat | AUC (1 = perfecto, 0,5 = azar) | Hats vistos con <= 5 % de falsos |\n|---|---|---|---|\n";
+            for (const auto& [name, v] : st.detect)
+            {
+                int pos = 0;
+                for (const auto& p : v) pos += p.second ? 1 : 0;
+                const auto [tpr, fpr] = bestOperating (v);
+                s << "| " << name << " | " << pos << " / " << (int) v.size() - pos << " | " << num (auc (v), 3) << " | "
+                  << num (100.0 * tpr) << " % (falsos " << num (100.0 * fpr) << " %) |\n";
+            }
+        }
+        return s + "\n";
     }
 
     //==============================================================================
@@ -2290,7 +2996,7 @@ int main (int argc, char** argv)
 
     // --- Sonidos de prueba ---------------------------------------------------------
     Library lib, acoustic;
-    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves"))
+    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("diagnostico") || sections.contains ("oraculo") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves"))
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -2574,7 +3280,14 @@ int main (int argc, char** argv)
                 KickSnareStats k;
                 juce::Random rs (11 + seedOffset);
                 for (const auto& loop : makeScenario (sc, lib, acoustic, juce::String (sc).startsWith ("stem") ? loopsPerScenario / 2 : loopsPerScenario, rs))
-                    addKickSnare (k, loop, DrumAnalyzer::analyze (loop.rec, o));
+                {
+                    AnalysisTrace trace;
+                    auto ot = o;
+                    if (juce::SystemStats::getEnvironmentVariable ("BS_KS_DEBUG", {}).isNotEmpty())
+                        ot.trace = &trace;
+                    const auto res = DrumAnalyzer::analyze (loop.rec, ot);
+                    addKickSnare (k, loop, res, ot.trace);
+                }
                 const auto s = juce::String (sc).paddedRight (' ', 11) + " " + getSeparationName (sep).paddedRight (' ', 5) + kickSnareLine (k);
                 std::cout << "  " << s << "\n";
                 md << s << "\n";
@@ -2608,6 +3321,52 @@ int main (int argc, char** argv)
                 md << s << "\n";
             }
         md << "```\n\n";
+    }
+
+    // --- Separacion con la respuesta correcta (oraculo) -------------------------------------
+    if (sections.contains ("oraculo"))
+    {
+        md << "### Separacion de kick + hat sabiendo que suenan los dos" << "\n\n";
+        for (auto sc : { "kick+hat", "kick+hat-desfase", "caja-suave", "fantasmas", "mezcla" })
+        {
+            if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
+                continue;
+            OracleStats st;
+            juce::Random rs (31 + seedOffset);
+            for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
+                addOracle (st, loop, juce::SystemStats::getEnvironmentVariable ("BS_ORACLE_LARSNET", "1").getIntValue() != 0);
+            const auto report = oracleReport (st, sc);
+            std::cout << report << std::endl;
+            md << report;
+        }
+    }
+
+    // --- Diagnostico por etapas (FAST y HQ con los mismos loops) ----------------------------
+    if (sections.contains ("diagnostico"))
+    {
+        md << "### Diagnostico por etapas\n\n";
+        for (auto sc : { "kick+hat", "kick+hat-desfase", "caja-suave", "fantasmas", "mezcla", "hats-suaves", "stem-kick" })
+        {
+            if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
+                continue;
+            for (auto sep : kickSnareModes)
+            {
+                auto o = opts;
+                o.separation = sep;
+                DiagStats st;
+                juce::Random rs (31 + seedOffset);
+                for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
+                {
+                    AnalysisTrace trace;
+                    o.trace = &trace;
+                    const auto res = DrumAnalyzer::analyze (loop.rec, o);
+                    addDiagnosis (st, loop, res, trace, detectorSensOf (o));
+                }
+                const auto report = diagnosisReport (st, juce::String (sc) + " - " + getSeparationName (sep));
+                std::cout << report << std::endl;
+                md << report;
+            }
+        }
     }
 
     // --- Perilla de sensibilidad (deteccion) ------------------------------------------------

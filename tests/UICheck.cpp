@@ -7,6 +7,7 @@
 #include <set>
 #include <tuple>
 #include "dsp/HitClassifier.h"
+#include "dsp/DrumAnalyzer.h"
 #include "ui/UserSettings.h"
 #include "export/Exporter.h"
 #include <iostream>
@@ -355,6 +356,23 @@ private:
                             << " bodyDb " << juce::String (juce::jmax (f.profile[4], f.profile[5], f.profile[6]), 0)
                             << " hiTon " << juce::String (f.hiTonality, 0) << " dec " << juce::String (f.decaySec * 1000, 0)
                             << " att " << juce::String (f.attackSec * 1000, 0) << " ton " << juce::String (f.tonality, 0);
+                    }
+                }
+                if (juce::SystemStats::getEnvironmentVariable ("BS_TRACE", {}).isNotEmpty())
+                {
+                    // Lo que pasa en cada etapa con este loop (mismo analisis, con registro)
+                    bs::AnalysisTrace trace;
+                    bs::AnalysisOptions o;
+                    o.separation = bs::SeparationMode::Fast;
+                    o.trace = &trace;
+                    bs::DrumAnalyzer::analyze (s.recording, o);
+                    for (const auto& t : trace.slices)
+                    {
+                        log << "\n" << juce::String ((double) (t.start + t.attack) / spq, 2) << " " << bs::getClassName (t.cls) << ": " << t.why
+                            << " | separacion: " << t.separation;
+                        for (const auto& l : t.layers)
+                            log << "\n      capa " << (l.cls == bs::DrumClass::Count ? juce::String ("-") : bs::getClassName (l.cls)) << ": " << l.why
+                                << " valor " << juce::String (l.value, 2) << (l.added ? " ANADIDA" : "");
                     }
                 }
 

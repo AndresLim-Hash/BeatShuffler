@@ -83,6 +83,177 @@ void LayerSeparator::addTemplate (DrumClass cls, juce::int64 start, juce::int64 
     ++t.count;
 }
 
+void LayerSeparator::addBodyHit (DrumClass cls, juce::int64 start, juce::int64 length)
+{
+    auto& hits = bodyHits[(int) cls];
+    if (hits.size() >= 32 || length < hop)
+        return;
+
+    const int valid = juce::jlimit (1, templateFrames, (int) ((length - n / 2) / hop) + 1);
+    const auto mag = magnitudes (audio, start, valid);
+    const int b2k = juce::jmin (bins, (int) (2000.0 * n / sampleRate));
+    double body = 0.0;
+    for (int f = 0; f < valid; ++f)
+        for (int b = 1; b < b2k; ++b)
+            body += (double) mag[(size_t) f * bins + (size_t) b] * mag[(size_t) f * bins + (size_t) b];
+    if (body <= 1.0e-12)
+        return;
+
+    BodyHit h;
+    h.bodyRms = (float) std::sqrt (body / valid);
+    h.mag.assign ((size_t) templateFrames * (size_t) bins, 0.0f);
+    for (int f = 0; f < templateFrames; ++f)
+    {
+        const int srcFrame = juce::jmin (f, valid - 1);
+        const float decay = f < valid ? 1.0f : std::pow (0.8f, (float) (f - valid + 1));
+        for (int k = 0; k < bins; ++k)
+            h.mag[(size_t) f * bins + (size_t) k] = mag[(size_t) srcFrame * bins + (size_t) k] / h.bodyRms * decay;
+    }
+    hits.push_back (std::move (h));
+}
+
+bool LayerSeparator::buildBodyTemplate (DrumClass cls)
+{
+    const auto it = bodyHits.find ((int) cls);
+    if (it == bodyHits.end() || it->second.size() < 3)
+        return false;
+    const auto& hits = it->second;
+    const int count = (int) hits.size();
+
+    std::vector<float> p ((size_t) templateFrames * (size_t) bins);
+    std::vector<float> values ((size_t) count);
+    const auto rank = (size_t) (0.3 * (count - 1));
+    for (size_t i = 0; i < p.size(); ++i)
+    {
+        for (int h = 0; h < count; ++h)
+            values[(size_t) h] = hits[(size_t) h].mag[i];
+        std::nth_element (values.begin(), values.begin() + (std::ptrdiff_t) rank, values.end());
+        p[i] = values[rank];
+    }
+
+    // Misma convencion que addTemplate: cada golpe normalizado a energia media 1 por trama;
+    // el nivel tipico es el de sus golpes sin lo de encima (su cuerpo y la forma de la plantilla).
+    const int b2k = juce::jmin (bins, (int) (2000.0 * n / sampleRate));
+    double full = 0.0, body = 0.0;
+    for (int f = 0; f < templateFrames; ++f)
+        for (int b = 0; b < bins; ++b)
+        {
+            const double v = (double) p[(size_t) f * bins + (size_t) b] * p[(size_t) f * bins + (size_t) b];
+            full += v;
+            if (b >= 1 && b < b2k) body += v;
+        }
+    if (full <= 1.0e-12 || body <= 1.0e-12)
+        return false;
+    const float norm = (float) (1.0 / std::sqrt (full / templateFrames));
+
+    std::vector<float> rms;
+    for (const auto& h : hits) rms.push_back (h.bodyRms);
+    std::nth_element (rms.begin(), rms.begin() + (std::ptrdiff_t) (rms.size() / 2), rms.end());
+    const double typical = rms[rms.size() / 2] * std::sqrt (full / body);
+
+    auto& t = templates[(int) cls];
+    t.frames = templateFrames;
+    t.mag.resize (p.size());
+    for (size_t i = 0; i < p.size(); ++i)
+        t.mag[i] = p[i] * norm * (float) count;
+    t.count = count;
+    t.level = typical * count;
+    t.robust = true;
+    return true;
+}
+
+bool LayerSeparator::hasBodyTemplate (DrumClass cls) const
+{
+    const auto it = templates.find ((int) cls);
+    return it != templates.end() && it->second.robust;
+}
+
+std::vector<LayerSeparator::Hidden> LayerSeparator::hiddenHits (juce::int64 start, juce::int64 length, DrumClass own,
+                                                                const std::vector<DrumClass>& candidates) const
+{
+    std::vector<Hidden> out;
+    if (! hasTemplate (own) || length < 12 * hop)
+        return out;
+    const auto& t = templates.at ((int) own);
+    const int frames = juce::jmin ((int) (length / hop), (int) std::ceil (0.6 * sampleRate / hop));
+    const auto V = magnitudes (audio, start, frames + 4);
+
+    // Volumen del propio sonido: tramas 1 a 3 (todas las bandas), como presence()
+    double num = 0.0, den = 1.0e-12;
+    for (int f = 1; f <= 3; ++f)
+        for (int b = 0; b < bins; ++b)
+        {
+            const double w = t.mag[(size_t) juce::jmin (f, t.frames - 1) * bins + (size_t) b] / t.count;
+            num += w * V[(size_t) f * bins + (size_t) b];
+            den += w * w;
+        }
+    const double g = num / den;
+
+    // Lo que sobra en cada trama (en energia) y cuanto crece de una trama a otra
+    const int b0 = juce::jmax (1, (int) (150.0 * n / sampleRate)), b1 = juce::jmin (bins - 1, (int) (12000.0 * n / sampleRate));
+    auto rest = [&] (int f, int b)
+    {
+        const int tf = juce::jmin (f, t.frames - 1);
+        const float decay = f < t.frames ? 1.0f : std::pow (0.8f, (float) (f - t.frames + 1));
+        const double v = V[(size_t) f * bins + (size_t) b];
+        const double m = g * t.mag[(size_t) tf * bins + (size_t) b] / t.count * decay;
+        return std::sqrt (juce::jmax (0.0, v * v - m * m));
+    };
+    std::vector<double> e ((size_t) frames + 4, 0.0), total ((size_t) frames + 4, 0.0);
+    for (int f = 0; f < frames + 4; ++f)
+        for (int b = b0; b <= b1; ++b)
+        {
+            const double r = rest (f, b);
+            e[(size_t) f] += r * r;
+            total[(size_t) f] += (double) V[(size_t) f * bins + (size_t) b] * V[(size_t) f * bins + (size_t) b];
+        }
+    double peak = 0.0;
+    for (int f = 1; f <= 3; ++f) peak = juce::jmax (peak, total[(size_t) f]);
+
+    // Inicio escondido: la energia que sobra se multiplica por 4 (6 dB) de una trama a dos
+    // despues y es al menos 1/1000 (-30 dB) del pico del golpe; a partir de 30 ms.
+    const int firstFrame = (int) std::ceil (0.03 * sampleRate / hop);
+    for (int f = juce::jmax (2, firstFrame); f < frames; ++f)
+    {
+        if (e[(size_t) f + 1] < 4.0 * e[(size_t) f - 1] + 1.0e-12 || e[(size_t) f + 1] < 1.0e-3 * peak)
+            continue;
+        if (! out.empty() && (f - (int) ((out.back().at - start) / hop)) < firstFrame)
+            continue;
+
+        Hidden h;
+        h.at = start + (juce::int64) f * hop - n / 4;
+        for (auto c : candidates)
+        {
+            float match = 0.0f, level = 0.0f;
+            if (hasTemplate (c))
+            {
+                const auto& tc = templates.at ((int) c);
+                double dot = 0.0, rr = 0.0, ww = 0.0, gain = 0.0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const int fr = f + k;
+                    double fn = 0.0, fd = 1.0e-12;
+                    for (int b = b0; b <= b1; ++b)
+                    {
+                        const double r = rest (fr, b);
+                        const double w = tc.mag[(size_t) juce::jmin (k + 1, tc.frames - 1) * bins + (size_t) b] / tc.count;
+                        dot += r * w; rr += r * r; ww += w * w;
+                        fn += r * w; fd += w * w;
+                    }
+                    gain += fn / fd;
+                }
+                match = (float) (dot / juce::jmax (1.0e-12, std::sqrt (rr * ww)));
+                level = (float) (gain / 3.0 / juce::jmax (1.0e-12, tc.level / juce::jmax (1, tc.count)));
+            }
+            h.match.push_back (match);
+            h.level.push_back (level);
+        }
+        out.push_back (h);
+        f += firstFrame - 1;
+    }
+    return out;
+}
+
 int LayerSeparator::templateCount (DrumClass cls) const
 {
     const auto it = templates.find ((int) cls);
@@ -210,10 +381,13 @@ bool LayerSeparator::hasTemplate (DrumClass cls) const
 }
 
 std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, juce::int64 length, const std::vector<DrumClass>& classes,
-                                                             const juce::AudioBuffer<float>* source, int alignOffset) const
+                                                             const juce::AudioBuffer<float>* source, int alignOffset, bool lowAsResidual,
+                                                             float* residualMatch) const
 {
     const auto& src = source != nullptr ? *source : audio;
     std::vector<Layer> layers;
+    if (residualMatch != nullptr)
+        *residualMatch = -1.0f;
     const int K = (int) classes.size();
     if (K < 2 || length <= 0)
         return layers;
@@ -230,7 +404,9 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
     for (int k = 0; k < K; ++k)
     {
         const auto c = classes[(size_t) k];
-        if (hasTemplate (c))
+        // lowAsResidual: el grave principal es "todo lo que no son los agudos" aunque tenga
+        // plantilla (su plantilla puede llevar el hat dentro: medido, asi el hat se quedaba).
+        if (hasTemplate (c) && ! (lowAsResidual && k == 0 && isLow (c)))
         {
             allHigh = allHigh && isHigh (c);
             continue;
@@ -257,13 +433,16 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
         auto& w = W[(size_t) k];
         w.resize ((size_t) frames * (size_t) bins);
         const int shift = (int) std::lround ((double) alignOffset / hop);
+        // Con el grave como resto, el agudo no se queda nada por debajo de 250 Hz: lo poco que su
+        // plantilla tiene ahi se restaba del kick (medido: grave del kick conservado -1,1 dB).
+        const int lowCut = residualMain && isHigh (classes[(size_t) k]) ? (int) (250.0 * n / sampleRate) : 0;
         for (int f = 0; f < frames; ++f)
         {
             const int rel = f - shift;
             const int tf = juce::jlimit (0, t.frames - 1, rel);
             const float decay = rel < t.frames ? 1.0f : std::pow (0.8f, (float) (rel - t.frames + 1));
             for (int b = 0; b < bins; ++b)
-                w[(size_t) f * bins + (size_t) b] = t.mag[(size_t) tf * bins + (size_t) b] / (float) t.count * decay + 1.0e-9f;
+                w[(size_t) f * bins + (size_t) b] = (b < lowCut ? 0.0f : t.mag[(size_t) tf * bins + (size_t) b] / (float) t.count * decay) + 1.0e-9f;
         }
     }
 
@@ -280,7 +459,15 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
             const float* w = W[(size_t) k].data() + (size_t) f * bins;
             double num = 0.0, den = 1.0e-12;
             for (int b = hf0; b <= hf1; ++b) { num += (double) w[b] * v[b]; den += (double) w[b] * w[b]; }
-            gain[(size_t) k * frames + (size_t) f] = (float) (num / den / (K - 1));
+            double g = num / den / (K - 1);
+            // Tope: un agudo no suena mas de 1,5 veces mas fuerte que sus golpes limpios. Sin tope, en
+            // un kick con mucho agudo propio la proyeccion le daba al hat parte del agudo del kick
+            // (oraculo: agudo del kick conservado de -2/-4 dB a -1/-3 dB, casi el mismo hat quitado).
+            {
+                const auto& t = templates.at ((int) classes[(size_t) k]);
+                g = juce::jmin (g, 1.5 * t.level / juce::jmax (1, t.count));
+            }
+            gain[(size_t) k * frames + (size_t) f] = (float) g;
         }
         auto* wr = W[(size_t) residual].data() + (size_t) f * bins;
         for (int b = 0; b < bins; ++b)
@@ -292,6 +479,29 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
             wr[b] = (float) juce::jmax (1.0e-9, (double) v[b] - known);
         }
         gain[(size_t) residual * frames + (size_t) f] = 1.0f;
+    }
+
+    // Si lo que sobra suena como ese grave: por debajo de 5 kHz y en las 4 primeras tramas de
+    // la plantilla (el ataque), frente a su plantilla.
+    if (residualMatch != nullptr && residualMain && hasTemplate (classes[(size_t) residual]))
+    {
+        const auto& t = templates.at ((int) classes[(size_t) residual]);
+        const int shift = (int) std::lround ((double) alignOffset / hop);
+        const int b0 = juce::jmax (1, (int) (30.0 * n / sampleRate)), b1 = juce::jmin (bins - 1, (int) (5000.0 * n / sampleRate));
+        double dot = 0.0, rr = 0.0, tt = 0.0;
+        for (int rel = 0; rel < juce::jmin (4, t.frames); ++rel)
+        {
+            const int f = shift + rel;
+            if (f < 0 || f >= frames)
+                continue;
+            const float* wr = W[(size_t) residual].data() + (size_t) f * bins;
+            for (int b = b0; b <= b1; ++b)
+            {
+                const double w = t.mag[(size_t) rel * bins + (size_t) b];
+                dot += w * wr[b]; rr += (double) wr[b] * wr[b]; tt += w * w;
+            }
+        }
+        *residualMatch = (float) (dot / juce::jmax (1.0e-12, std::sqrt (rr * tt)));
     }
 
     for (int f = 0; ! residualMain && f < frames; ++f)

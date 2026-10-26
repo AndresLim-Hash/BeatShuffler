@@ -326,6 +326,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     std::vector<NeuralClassifier::Output> outputs;
     std::vector<juce::int64> since;
     const auto& references = ReferenceLibrary::get();
+    std::vector<SliceTrace> trace;   // lo que pasa con cada golpe (diagnostico, ver AnalysisOptions::trace)
 
     // Rasgos, salida de la red y puntuaciones de un trozo.
     auto score = [&] (const Slice& s, juce::int64 sincePrevious, HitFeatures& f, NeuralClassifier::Output& out, NeuralClassifier::Scores& sc)
@@ -378,9 +379,16 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             auto& prev = slices.back();
             prev.length = s.start + s.length - prev.start;
             score (prev, since.back(), features.back(), outputs.back(), scores.back());
+            trace.back().net = outputs.back().classes;
+            trace.back().why = "red (se le unio un golpe falso)";
             ++result.falseHitsRemoved;
             continue;
         }
+
+        SliceTrace t;
+        t.net = out.classes;
+        t.peak = f.peak;
+        trace.push_back (t);
 
         features.push_back (f);
         outputs.push_back (out);
@@ -522,6 +530,12 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             // de un grupo de kick + caja) se decide por su cuenta.
             auto decision = decisions[(size_t) g];
             int group = g;
+            auto& tr = trace[(size_t) i];
+            tr.cluster = g;
+            tr.clusterSize = (int) cluster.members.size();
+            tr.clusterDecision = decision.cls;
+            tr.own = (neural ? decideNeural (scores[(size_t) i]) : HitClassifier::decide (scores[(size_t) i], features[(size_t) i])).cls;
+            tr.why = cluster.members.size() >= 2 ? "grupo" : "solo";
             if (neural && cluster.members.size() >= 2)
             {
                 const auto& own = scores[(size_t) i];
@@ -534,6 +548,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 {
                     decision = mine;
                     group = (int) clusters.size() + (int) mine.cls;   // los golpes sueltos del mismo tipo, juntos
+                    tr.why = "propio (no es como su grupo)";
                 }
             }
 
@@ -610,6 +625,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     continue;
                 s.cls = best;
                 s.confidence = juce::jlimit (0.0f, 1.0f, mean[(size_t) best]);
+                trace[i].why = "stem: familia de la mayoria";
                 s.midiNote = HitClassifier::midiNoteFor (best, features[(size_t) i]);
                 if (neural)
                 {
@@ -688,7 +704,81 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             {
                 becomeGhost (slices[i], *r, features[i]);
                 scores[i] = ghostScores (r->cls);
+                trace[i].why = "fantasma (suena como la caja)";
                 ++result.ghostsRelabelled;
+            }
+        }
+
+        // a2. Cajas suaves escondidas dentro de otro golpe (casi siempre un hat): el
+        // detector no las ve y su sonido se quedaba en el carril de ese golpe. Con las
+        // plantillas de la propia grabacion se quita el golpe (su caida) y se mira lo que
+        // empieza a sonar despues: si se parece a la caja mas que a cualquier otro sonido,
+        // es una nota fantasma y el golpe se corta ahi.
+        if (! refs.empty())
+        {
+            LayerSeparator probe (audio, recording.sampleRate);
+            std::set<DrumClass> present;
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                const auto& s = slices[i];
+                present.insert (s.cls);
+                if (scores[i][(size_t) s.cls] >= 0.6f && s.length >= (juce::int64) (0.05 * recording.sampleRate))
+                    probe.addTemplate (s.cls, s.start, s.length);
+                if ((s.cls == DrumClass::Snare || s.cls == DrumClass::Clap || s.cls == DrumClass::Rim) && s.length >= (juce::int64) (0.05 * recording.sampleRate))
+                    probe.addBodyHit (s.cls, s.start, s.length);
+            }
+            for (const auto& r : refs)
+                probe.buildBodyTemplate (r.cls);
+            const std::vector<DrumClass> candidates (present.begin(), present.end());
+            const float minGhost = juce::Decibels::decibelsToGain (-(30.0f + 40.0f * juce::jlimit (0.0f, 1.0f, options.sensitivity)));
+
+            for (size_t j = 0; j < slices.size(); ++j)
+            {
+                const auto own = slices[j].cls;
+                if (own == DrumClass::Snare || own == DrumClass::Clap || own == DrumClass::Rim || ! probe.hasTemplate (own))
+                    continue;
+                const auto hidden = probe.hiddenHits (slices[j].start, slices[j].length, own, candidates);
+                for (auto it = hidden.rbegin(); it != hidden.rend(); ++it)
+                {
+                    // El candidato que mejor explica lo que sobra
+                    size_t best = 0;
+                    for (size_t k = 1; k < candidates.size(); ++k)
+                        if (it->match[k] > it->match[best]) best = k;
+                    const auto cls = candidates[best];
+                    const Reference* r = nullptr;
+                    for (const auto& ref : refs) if (ref.cls == cls) r = &ref;
+                    const bool accept = r != nullptr && it->match[best] >= 0.75f && it->level[best] >= minGhost && it->level[best] <= 0.5f;
+                    if (options.trace != nullptr)
+                        options.trace->ghosts.push_back ({ it->at, 0.0f, it->level[best], 0.0f, it->match[best],
+                                                           accept ? "escondida aceptada (" + getClassName (cls) + ")"
+                                                                  : "escondida, rechazada: mejor " + getClassName (cls) + " " + juce::String (it->match[best], 2) });
+                    if (! accept || it->at <= slices[j].start + (juce::int64) (0.03 * recording.sampleRate))
+                        continue;
+
+                    const auto o = it->at;
+                    Slice g;
+                    g.start = o;
+                    g.length = slices[j].start + slices[j].length - o;
+                    HitFeatures f;
+                    NeuralClassifier::Output out;
+                    NeuralClassifier::Scores sc;
+                    score (g, o - slices[j].start, f, out, sc);
+                    becomeGhost (g, *r, f);
+                    g.pitchHz = f.lowPeakHz;
+                    g.electronic = slices[j].electronic;
+                    slices[j].length = o - slices[j].start;
+                    slices.insert (slices.begin() + (std::ptrdiff_t) j + 1, g);
+                    features.insert (features.begin() + (std::ptrdiff_t) j + 1, f);
+                    outputs.insert (outputs.begin() + (std::ptrdiff_t) j + 1, out);
+                    scores.insert (scores.begin() + (std::ptrdiff_t) j + 1, ghostScores (r->cls));
+                    since.insert (since.begin() + (std::ptrdiff_t) j + 1, o - slices[j].start);
+                    SliceTrace t;
+                    t.net = out.classes;
+                    t.peak = f.peak;
+                    t.why = "fantasma escondida en otro golpe";
+                    trace.insert (trace.begin() + (std::ptrdiff_t) j + 1, t);
+                    ++result.ghostsAdded;
+                }
             }
         }
 
@@ -709,7 +799,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     if (slices[k].start <= o) j = k;
                 }
                 if (close || slices.empty() || slices[j].start > o || o >= slices[j].start + slices[j].length)
+                {
+                    if (options.trace != nullptr && ! close)
+                        options.trace->ghosts.push_back ({ o, 0.0f, 0.0f, 0.0f, 0.0f, "fuera de un trozo" });
                     continue;
+                }
 
                 Slice g;
                 g.start = o;
@@ -721,6 +815,17 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
                 float d = 0.0f;
                 const auto* r = nearest (f, d);
+                if (options.trace != nullptr)
+                {
+                    float netSnare = 0.0f;
+                    for (auto c : { DrumClass::Snare, DrumClass::Clap, DrumClass::Rim }) netSnare = juce::jmax (netSnare, out.classes[(size_t) c]);
+                    const juce::String verdict = r == nullptr ? "sin caja de referencia"
+                                               : d >= options.ghostDistance ? "timbre lejos de la caja"
+                                               : f.peak > 0.5f * r->peak ? "demasiado fuerte"
+                                               : f.peak < minGhost * r->peak ? "demasiado suave"
+                                               : neural && out.notHit > 0.5f ? "la red dice que no es golpe" : "aceptada";
+                    options.trace->ghosts.push_back ({ o, d, r != nullptr ? f.peak / r->peak : 0.0f, out.notHit, netSnare, verdict });
+                }
                 if (r == nullptr || d >= options.ghostDistance || f.peak > 0.5f * r->peak || f.peak < minGhost * r->peak)
                     continue;
                 if (neural && out.notHit > 0.5f)
@@ -735,6 +840,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 outputs.insert (outputs.begin() + (std::ptrdiff_t) j + 1, out);
                 scores.insert (scores.begin() + (std::ptrdiff_t) j + 1, ghostScores (r->cls));
                 since.insert (since.begin() + (std::ptrdiff_t) j + 1, o - slices[j].start);
+                SliceTrace t;
+                t.net = out.classes;
+                t.peak = f.peak;
+                t.why = "fantasma nueva (el detector no la vio)";
+                trace.insert (trace.begin() + (std::ptrdiff_t) j + 1, t);
                 ++result.ghostsAdded;
             }
         }
@@ -846,6 +956,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 s.group = (int) clusters.size() + (int) best;
                 s.variant = NeuralClassifier::bestVariant (outputs[i], best);
                 s.reference = references.isLoaded() ? references.nearest (outputs[i].embedding, best) : -1;
+                trace[i].why = "sin grave de kick nuevo";
                 ++result.kicksRelabelled;
             }
         }
@@ -934,6 +1045,14 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         }
     }
 
+    for (size_t i = 0; i < slices.size() && i < trace.size(); ++i)
+    {
+        trace[i].start = slices[i].start;
+        trace[i].attack = slices[i].attack;
+        trace[i].cls = slices[i].cls;
+        trace[i].scores = scores[i];
+    }
+
     // --- 4. Separar los golpes con capas -------------------------------------------
     if (separation != SeparationMode::Off && neural)
     {
@@ -974,6 +1093,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 for (auto e : extras[i]) clash = clash || sameFamily (e, cand[k].second);
                 if (! clash)
                     extras[i].push_back (cand[k].second);
+                trace[i].layers.push_back ({ cand[k].second, snareMain && cand[k].second == DrumClass::Kick && scores[i][(size_t) DrumClass::Kick] < 0.5f
+                                                                 ? "kick bajo caja (grave nuevo)" : "red", cand[k].first, 0.0f, ! clash });
             }
         }
 
@@ -1013,9 +1134,16 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 const auto offset = s.analysisOffset (recording.sampleRate);   // desde el ataque, como el analisis
                 if (extras[(size_t) i].empty() && scores[(size_t) i][(size_t) s.cls] >= 0.6f
                     && s.length - offset >= (juce::int64) (0.05 * recording.sampleRate))
+                {
                     separator.addTemplate (s.cls, s.start + offset, s.length - offset);
+                    trace[(size_t) i].separation = "plantilla de " + getClassName (s.cls);
+                }
             }
         }
+
+        if (options.trace != nullptr)
+            for (int c = 0; c < numDrumClasses; ++c)
+                options.trace->templates[(size_t) c] = separator.templateCount ((DrumClass) c);
 
         // Capas que la red no ve: un hat debajo de un kick suele quedar por debajo de 0,5.
         // Con los golpes limpios de la propia grabacion se mide cuanto suena cada sonido
@@ -1057,7 +1185,10 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 const auto& s = slices[i];
                 const bool lowMain = s.cls == DrumClass::Kick || s.cls == DrumClass::Tom;   // sin plantilla: solo agudos encima
                 if (extras[i].size() >= 2 || (separator.templateCount (s.cls) < 1 && ! lowMain))
+                {
+                    trace[i].layers.push_back ({ DrumClass::Count, extras[i].size() >= 2 ? "no se buscaron mas capas: ya tiene 2" : "no se buscaron capas: su tipo no tiene plantilla", 0.0f, 0.0f, false });
                     continue;
+                }
 
                 std::vector<DrumClass> classes { s.cls };
                 for (auto e : extras[i]) classes.push_back (e);
@@ -1068,6 +1199,9 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     for (auto e : classes) clash = clash || sameFamily (e, c);
                     if (! clash)
                         classes.push_back (c);
+                    else if (c != s.cls && (c == DrumClass::ClosedHat || c == DrumClass::OpenHat))
+                        trace[i].layers.push_back ({ c, separator.templateCount (c) < 2 ? "no probado: menos de 2 plantillas de " + getClassName (c)
+                                                                                         : "no probado: ya hay una capa de su familia", 0.0f, 0.0f, false });
                 }
                 if (classes.size() == fixedCount)
                     continue;
@@ -1081,6 +1215,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     const bool high = c == DrumClass::ClosedHat || c == DrumClass::OpenHat || c == DrumClass::Shaker
                                    || c == DrumClass::Ride || c == DrumClass::Crash;
                     float value = p[k];
+                    float match = 0.0f;
                     if (lowMain && high)
                     {
                         // Agudo sobre grave: solo los agudos, y con el espectro de ese sonido
@@ -1088,9 +1223,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                         const auto hp = separator.highPresence (s.start + offset, c);
                         const bool expected = steadyHats.count (c) != 0 && onGrid (s.start + s.attack, 0.0);
                         value = hp.match >= options.layerMatch - (expected ? 0.1f : 0.0f) ? hp.level : 0.0f;
+                        match = hp.match;
                     }
                     if (value >= options.layerPresence)
                         found.push_back ({ value, c });
+                    trace[i].layers.push_back ({ c, lowMain && high ? "agudo sobre grave (plantilla)" : "presencia (plantillas)", value, match, false });
                 }
                 std::sort (found.rbegin(), found.rend());
                 for (const auto& [v, c] : found)
@@ -1098,7 +1235,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     bool clash = extras[i].size() >= 2;
                     for (auto e : extras[i]) clash = clash || sameFamily (e, c);
                     if (! clash)
+                    {
                         extras[i].push_back (c);
+                        for (auto& l : trace[i].layers)
+                            if (l.cls == c && ! l.why.startsWith ("red") && ! l.why.startsWith ("kick bajo")) l.added = true;
+                    }
                 }
             }
         }
@@ -1184,13 +1325,35 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 if (separable.size() >= 2 && separable.front() == classes.front())
                 {
                     classes = separable;
-                    parts = separator.separate (s.start, span, classes, nullptr, (int) s.analysisOffset (recording.sampleRate));
+                    // Kick (o tom) con solo agudos encima: el kick es todo lo que no es el agudo (el
+                    // agudo se ajusta con sus golpes limpios en 5-16 kHz). Con la plantilla del kick
+                    // el hat se quedaba en el kick: sus golpes "limpios" llevaban casi siempre un hat
+                    // dentro (medido: hat que queda en el kick de -2 a -7 dB; asi, de -11 a -16 dB).
+                    auto highClass = [] (DrumClass c) { return c == DrumClass::ClosedHat || c == DrumClass::OpenHat || c == DrumClass::Shaker
+                                                             || c == DrumClass::Ride || c == DrumClass::Crash; };
+                    bool onlyHighs = classes.front() == DrumClass::Kick || classes.front() == DrumClass::Tom;
+                    for (size_t k = 1; k < classes.size(); ++k) onlyHighs = onlyHighs && highClass (classes[k]) && separator.hasTemplate (classes[k]);
+                    const int align = (int) s.analysisOffset (recording.sampleRate);
+                    float match = -1.0f;
+                    parts = separator.separate (s.start, span, classes, nullptr, align, onlyHighs, &match);
+                    trace[i].residualMatch = match;
+                    // Solo si lo que sobra al quitar el agudo suena como el kick de la grabacion. Si
+                    // no, el "kick" era otra cosa (una caja con hat tomada por kick + hat) y se iba
+                    // entera al carril del kick. Medido (parecido por debajo de 5 kHz): kicks reales,
+                    // mediana 0,91-0,99; esas cajas, 0,15-0,17. Con 0,4 la caja en el stem de kick
+                    // vuelve de -14,8 a -43,7 dB en "fantasmas" y el kick + hat no cambia.
+                    if (onlyHighs && match >= 0.0f && match < 0.4f)
+                    {
+                        parts = separator.separate (s.start, span, classes, nullptr, align, false);
+                        trace[i].separation += (trace[i].separation.isEmpty() ? "" : "; ") + juce::String ("el resto no suena como su kick");
+                    }
                 }
             };
 
             // Primero con plantillas (los golpes limpios de la propia grabacion conocen el clic
             // y el caracter de ese kick); las pistas de LarsNet se comian el clic del kick.
             const auto all = classes;
+            bool viaStems = false;
             fromTemplates();
             if (useStems && parts.size() != classes.size())
             {
@@ -1256,11 +1419,23 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 }
                 parts.clear();
                 if (classes.size() >= 2)
+                {
                     fromStems();
+                    viaStems = true;
+                }
             }
 
             if (parts.size() != classes.size())
+            {
+                trace[i].separation += trace[i].separation.isEmpty() ? "no se pudo separar (sin plantillas)" : "; no se pudo separar";
                 continue;   // sin plantilla de alguno: el golpe se queda como esta
+            }
+            {
+                juce::String how = parts.size() == all.size() ? "" : " (solo parte)";
+                juce::String which;
+                for (const auto& p : parts) which << (which.isEmpty() ? "" : " + ") << getClassName (p.cls);
+                trace[i].separation += (trace[i].separation.isEmpty() ? "" : "; ") + which + (viaStems ? " con LarsNet" : " con plantillas") + how;
+            }
 
             ++result.separatedHits;
             for (size_t p = 0; p < parts.size(); ++p)
@@ -1315,6 +1490,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     }
 
     report (1.0f, "Listo");
+    if (options.trace != nullptr)
+        options.trace->slices = std::move (trace);
     result.slices = std::move (slices);
     return result;
 }

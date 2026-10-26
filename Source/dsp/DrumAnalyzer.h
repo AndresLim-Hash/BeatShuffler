@@ -22,8 +22,39 @@ enum class SeparationMode : int
 
 juce::String getSeparationName (SeparationMode m);
 
+/** Lo que paso con cada golpe en cada etapa del analisis (para diagnosticar errores de
+    reconocimiento y separacion; el plugin no lo usa). */
+struct SliceTrace
+{
+    juce::int64 start = 0;                 // inicio del recorte (antes de partirlo en capas)
+    int attack = 0;
+    float peak = 0.0f;
+    NeuralClassifier::Scores net {};       // la red sola
+    NeuralClassifier::Scores scores {};    // red + reglas + biblioteca, como quedan al final
+    DrumClass own = DrumClass::Count;      // lo que diria el golpe por si solo
+    int cluster = -1, clusterSize = 0;     // grupo de golpes parecidos
+    DrumClass clusterDecision = DrumClass::Count;
+    DrumClass cls = DrumClass::Count;      // tipo final (del golpe principal)
+    juce::String why;                      // por que tiene ese tipo
+    struct Layer { DrumClass cls; juce::String why; float value = 0.0f, match = 0.0f; bool added = false; };
+    std::vector<Layer> layers;             // capas que se miraron (anadidas o no) y por que
+    juce::String separation;               // como se separo (vacio: no se separo)
+    float residualMatch = -1.0f;           // kick = lo que no es el hat: parecido de ese resto con el kick (-1: no se miro)
+};
+
+struct AnalysisTrace
+{
+    std::vector<SliceTrace> slices;
+    /** Golpes suaves que el detector no vio y que la busqueda de notas fantasma miro. */
+    struct Ghost { juce::int64 at = 0; float distance = 0.0f, peakRatio = 0.0f, notHit = 0.0f, netSnare = 0.0f; juce::String verdict; };
+    std::vector<Ghost> ghosts;
+    std::array<int, numDrumClasses> templates {};   // golpes limpios de cada tipo (plantillas)
+};
+
 struct AnalysisOptions
 {
+    /** Si no es nullptr, se rellena con lo que paso en cada etapa (diagnostico). */
+    AnalysisTrace* trace = nullptr;
     /** La perilla SENSIBILIDAD: cuan suave puede ser un golpe para contarlo (0..1).
         Mueve a la vez las tres etapas que deciden si un golpe suave existe:
           - el detector de inicios (umbrales general y de la banda aguda),
