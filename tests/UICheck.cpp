@@ -369,7 +369,7 @@ private:
                     for (const auto& t : trace.slices)
                     {
                         log << "\n" << juce::String ((double) (t.start + t.attack) / spq, 2) << " " << bs::getClassName (t.cls) << ": " << t.why
-                            << " | separacion: " << t.separation;
+                            << " (grupo " << t.cluster << " de " << t.clusterSize << ") | separacion: " << t.separation;
                         for (const auto& l : t.layers)
                             log << "\n      capa " << (l.cls == bs::DrumClass::Count ? juce::String ("-") : bs::getClassName (l.cls)) << ": " << l.why
                                 << " valor " << juce::String (l.value, 2) << (l.added ? " ANADIDA" : "");

@@ -550,6 +550,15 @@ namespace
                     lateStarts += s->start + fadeInOf (*s) > refAttack (e) ? 1 : 0;
                 }
 
+                if (((e.families >> (int) DrumClass::Clap) & 1u) && ! ((pred >> (int) DrumClass::Clap) & 1u)
+                    && juce::SystemStats::getEnvironmentVariable ("BS_CLAP_DEBUG", {}).isNotEmpty())
+                {
+                    juce::String near;
+                    for (const auto& s : sl)
+                        if (std::abs (s.start + attackOf (s, 0) - e.attack) < far * 2)
+                            near << getClassName (s.cls) << (s.isLayer() ? "(capa)" : "") << " a " << num ((double) (s.start + attackOf (s, 0) - e.attack) / rate * 1000.0, 1) << " ms; ";
+                    std::cout << "    PALMA PERDIDA " << loop.scenario << " a " << num ((double) e.attack / rate, 3) << " s: " << (near.isEmpty() ? juce::String ("(nada)") : near) << "\n";
+                }
                 for (int c = 0; c < numDrumClasses; ++c)
                 {
                     const bool t = (e.families >> c) & 1u, p = (pred >> c) & 1u;
@@ -2984,6 +2993,8 @@ int main (int argc, char** argv)
         else if (k == "--descartar") opts.notHitThreshold = (float) v.getDoubleValue();
 #ifndef BS_AUDIT_LEGACY   // opciones que la version anterior no tenia
         else if (k == "--presencia") opts.layerPresence = (float) v.getDoubleValue();
+        else if (k == "--golpes-red") opts.learnedOnsets = v.getIntValue() != 0;
+        else if (k == "--capas-red") opts.learnedLayers = v.getIntValue() != 0;
         else if (k == "--parecido") opts.layerMatch = (float) v.getDoubleValue();
         else if (k == "--fantasma") { opts.ghostDistance = (float) v.getDoubleValue(); opts.ghostNotes = opts.ghostDistance > 0.0f; }
 #endif

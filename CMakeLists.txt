@@ -38,6 +38,7 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/OnsetDetector.cpp
     Source/dsp/HitClassifier.cpp
     Source/dsp/NeuralClassifier.cpp
+    Source/dsp/OnsetNet.cpp
     Source/dsp/UserLearning.cpp
     Source/dsp/ReferenceLibrary.cpp
     Source/dsp/StemSeparator.cpp
@@ -178,6 +179,24 @@ if(BEATSHUFFLER_BUILD_TESTS)
             juce::juce_dsp
             juce::juce_graphics
             juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Entrenador del detector de golpes por instrumento (genera Source/dsp/OnsetNetModel.inc).
+    juce_add_console_app(BeatShufflerTrainDetector PRODUCT_NAME "BeatShufflerTrainDetector")
+    target_sources(BeatShufflerTrainDetector PRIVATE tools/TrainDetector.cpp Source/dsp/OnsetNet.cpp)
+    target_include_directories(BeatShufflerTrainDetector PRIVATE Source)
+    target_compile_definitions(BeatShufflerTrainDetector PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    if(MSVC)
+        # Solo el entrenador (corre en esta maquina): vectorizado. El plugin no cambia.
+        target_compile_options(BeatShufflerTrainDetector PRIVATE /fp:fast /arch:AVX2)
+    endif()
+    target_link_libraries(BeatShufflerTrainDetector
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
         PUBLIC
             juce::juce_recommended_config_flags)
 

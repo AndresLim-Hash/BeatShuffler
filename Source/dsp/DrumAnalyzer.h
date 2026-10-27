@@ -91,6 +91,16 @@ struct AnalysisOptions
     /** Y una caja lleva un kick debajo si ese grave nuevo llega a esta fraccion (y la red
         le da al kick al menos 0,15: una caja grave puede tener grave por debajo de 90 Hz). */
     float kickLayer = 0.4f;
+    /** Detector de golpes por instrumento (OnsetNet, si esta entrenado). learnedOnsets: los
+        golpes que el detector de inicios no ve (cajas fantasma, hats suaves) pasan a ser
+        golpes. learnedLayers: un hat que empieza a la vez que un kick o una caja es una capa
+        de ese golpe. Los dos siguen la perilla de sensibilidad. */
+    bool learnedOnsets = true;
+    bool learnedLayers = true;
+    /** Familias del detector que pueden anadir golpes (bit = OnsetNet::Family): caja y hat.
+        Medido en el GMD: los kicks, toms y platos nuevos no mejoraban nada y en la auditoria
+        anadian trozos falsos (pistas de tom, reverb). */
+    unsigned learnedOnsetFamilies = (1u << 1) | (1u << 2);
     /** Avance 0..1 y que se esta haciendo; devolver false cancela. */
     std::function<bool (float, const juce::String&)> progress;
 };

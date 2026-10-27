@@ -277,7 +277,7 @@ semillas fijas; tus archivos cuando lleguen). Cada experimento cambia una sola c
 | # | Hipótesis | Experimento | Se acepta si |
 |---|---|---|---|
 | E1 | Con tus sonidos, el fallo es A1/A2 como en las pruebas | Tus archivos 1-5 por `diagnostico` (con pistas: `oraculo`) | El registro explica ≥ 90 % de los golpes que fallan |
-| E2 | Un detector aprendido por instrumento ve el hat bajo el kick | Entrenar y medir en `oraculo` (negativos controlados) | Hats vistos ≥ 90 % con ≤ 5 % de falsos en los cinco escenarios y en tus archivos |
+| E2 | Un detector aprendido por instrumento ve el hat bajo el kick | Entrenar y medir en `oraculo` (negativos controlados) | Hats vistos ≥ 90 % con ≤ 5 % de falsos en los cinco escenarios y en tus archivos. **Hecho (`docs/DETECTOR_E2.md`): no se cumple** (82 % en el GMD, 66 % en la auditoría, 0 % de falsos); sí mejora mucho las cajas suaves |
 | E3 | La energía nueva distingue la caja suave del hat (y la cola de un golpe anterior de un golpe nuevo: es lo que hizo fallar la plantilla robusta de la caja) | Clasificar el sobrante (plantillas) o con el detector aprendido | Cajas de −18 a −30 dB como caja ≥ 70 %; hats convertidos en caja ≤ 2 %; cajas solas con un hat inventado ≤ 2 % |
 | E4 | No hay regresiones | `deteccion`, `cajakick`, `separacion`, `hats`, `sensibilidad`, pruebas del motor e interfaz | Ninguna medida peor que ahora fuera de su margen de ruido |
 | E5 | FAST y HQ coherentes | Todo lo anterior en los dos modos | Mismas detecciones; HQ solo cambia kick + caja |

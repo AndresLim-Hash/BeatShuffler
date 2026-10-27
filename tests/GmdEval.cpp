@@ -17,6 +17,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/OnsetNet.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -278,6 +279,8 @@ int main (int argc, char* argv[])
     juce::String split = "todas", type = "todos", sep = "fast";
     int bars = 8, segmentsPerFile = 2, maxFiles = 100000;
     float sensitivity = 0.5f;
+    bool detectorOnly = false, learnedOnsets = true, learnedLayers = true;
+    unsigned families = AnalysisOptions().learnedOnsetFamilies;
     for (int i = 3; i + 1 < argc; i += 2)
     {
         const juce::String k (argv[i]), v (argv[i + 1]);
@@ -288,6 +291,15 @@ int main (int argc, char* argv[])
         else if (k == "--separacion") sep = v;
         else if (k == "--sensibilidad") sensitivity = (float) v.getDoubleValue();
         else if (k == "--tipo") type = v;
+        else if (k == "--detector") detectorOnly = v == "solo";
+        else if (k == "--golpes-red") learnedOnsets = v.getIntValue() != 0;
+        else if (k == "--capas-red") learnedLayers = v.getIntValue() != 0;
+        else if (k == "--familias-red")
+        {
+            families = 0;
+            const juce::String letters = "KSHTC";   // kick, caja, hat, tom, platos
+            for (auto ch : v) if (letters.indexOfChar (ch) >= 0) families |= 1u << letters.indexOfChar (ch);
+        }
     }
 
     juce::StringArray lines;
@@ -308,6 +320,9 @@ int main (int argc, char* argv[])
     AnalysisOptions options;
     options.sensitivity = sensitivity;
     options.separation = sep == "hq" ? SeparationMode::HQ : sep == "off" ? SeparationMode::Off : SeparationMode::Fast;
+    options.learnedOnsets = learnedOnsets;
+    options.learnedLayers = learnedLayers;
+    options.learnedOnsetFamilies = families;
 
     std::map<juce::String, Stats> byType;   // "beat", "fill"
     Stats all;
@@ -358,13 +373,25 @@ int main (int argc, char* argv[])
             rec.bars = segBars;
 
             const auto began = juce::Time::getMillisecondCounterHiRes();
-            const auto result = DrumAnalyzer::analyze (rec, options);
-            const double took = (juce::Time::getMillisecondCounterHiRes() - began) / 1000.0;
-
             std::vector<Hit> hits;
-            for (const auto& s : result.slices)
-                hits.push_back ({ (double) (s.start + s.attack) / sr, familyOfClass (s.cls), s.cls,
-                                  (double) s.start / sr, (double) (s.start + s.length) / sr, s.isLayer() });
+            if (detectorOnly)
+            {
+                // La red por instrumento sola, sin el analizador (sus familias son las mismas)
+                std::vector<float> mono ((size_t) length, 0.0f);
+                for (int ch = 0; ch < buffer->getNumChannels(); ++ch)
+                    for (int i = 0; i < (int) length; ++i)
+                        mono[(size_t) i] += buffer->getSample (ch, i) / (float) buffer->getNumChannels();
+                for (const auto& o : OnsetNet::detect (mono.data(), (int) length, sr))
+                    hits.push_back ({ (double) o.sample / sr, o.family, DrumClass::Perc, 0.0, 0.0, false });
+            }
+            else
+            {
+                const auto result = DrumAnalyzer::analyze (rec, options);
+                for (const auto& s : result.slices)
+                    hits.push_back ({ (double) (s.start + s.attack) / sr, familyOfClass (s.cls), s.cls,
+                                      (double) s.start / sr, (double) (s.start + s.length) / sr, s.isLayer() });
+            }
+            const double took = (juce::Time::getMillisecondCounterHiRes() - began) / 1000.0;
             std::vector<Note> segNotes;
             for (const auto& n : notes)
                 if (n.t >= t0 && n.t < t1) segNotes.push_back ({ n.t - t0, n.family, n.velocity });
@@ -382,8 +409,10 @@ int main (int argc, char* argv[])
     }
 
     juce::String md;
-    md << "## Groove MIDI Dataset: deteccion frente al MIDI tocado (separacion " << sep << ", sensibilidad "
-       << juce::String (sensitivity, 2) << ", particion " << split << ", trozos de " << bars << " compases)\n\n";
+    md << "## Groove MIDI Dataset: deteccion frente al MIDI tocado ("
+       << (detectorOnly ? juce::String ("solo el detector por instrumento") : "separacion " + sep + ", golpes de la red " + (learnedOnsets ? "si" : "no")
+                                                                              + ", capas de la red " + (learnedLayers ? "si" : "no"))
+       << ", sensibilidad " << juce::String (sensitivity, 2) << ", particion " << split << ", trozos de " << bars << " compases)\n\n";
     md << report (all, "Todo");
     for (const auto& [t, st] : byType)
         md << report (st, t == "beat" ? "Grooves (beat)" : "Fills (fill)");

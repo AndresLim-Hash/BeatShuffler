@@ -5,6 +5,8 @@
 #include "dsp/StemSeparator.h"
 #include "dsp/LayerSeparator.h"
 #include "dsp/ReferenceLibrary.h"
+#include "dsp/OnsetNet.h"
+#include <map>
 #include <numeric>
 #include <set>
 
@@ -26,6 +28,34 @@ juce::String getSeparationName (SeparationMode m)
 
 namespace
 {
+    /** Inicio de un golpe que vio el detector por instrumento (resolucion de 10 ms): donde mas
+        sube la envolvente (bloques de 1 ms) en +-15 ms, un poco antes. */
+    juce::int64 refineOnset (const std::vector<float>& mono, juce::int64 center, double sampleRate)
+    {
+        const int block = juce::jmax (1, (int) (0.001 * sampleRate));
+        const auto from = center - (juce::int64) (0.025 * sampleRate), to = center + (juce::int64) (0.015 * sampleRate);
+        std::vector<float> env;
+        for (auto b = from; b < to; b += block)
+        {
+            float m = 0.0f;
+            for (auto k = b; k < b + block; ++k)
+                if (k >= 0 && k < (juce::int64) mono.size()) m = juce::jmax (m, std::abs (mono[(size_t) k]));
+            env.push_back (m);
+        }
+        float top = 0.0f;
+        for (auto v : env) top = juce::jmax (top, v);
+        int best = -1;
+        float bestRise = 0.0f;
+        for (int k = 10; k < (int) env.size(); ++k)   // desde -15 ms
+        {
+            if (env[(size_t) k] < 0.2f * top) continue;
+            const float rise = env[(size_t) k] / (env[(size_t) k - 2] + 1.0e-6f);
+            if (rise > bestRise) { bestRise = rise; best = k; }
+        }
+        const auto at = best >= 0 ? from + (juce::int64) best * block : center;
+        return juce::jmax ((juce::int64) 0, at - block);
+    }
+
     /** Distancia entre dos golpes: diferencia media de su perfil espectral (dB)
         y de su caida. Dos golpes del mismo sample quedan muy cerca. */
     float timbreDistance (const HitFeatures& a, const HitFeatures& b)
@@ -279,8 +309,46 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
     const auto& model = options.model != nullptr ? *options.model : NeuralClassifier::builtIn();
     const bool neural = options.neural && model.isValid();
-    const auto onsets = OnsetDetector::detect (mono, recording.sampleRate, neural ? detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
+    auto onsets = OnsetDetector::detect (mono, recording.sampleRate, neural ? detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
     const float falseHit = falseHitThreshold (options);
+
+    // Detector por instrumento (red aprendida): ve golpes que suenan encima o justo despues
+    // de otro (un hat bajo un kick, una caja fantasma tras un hat). La perilla de
+    // sensibilidad mueve sus umbrales (0,5 = los elegidos al entrenar). En una pista de un
+    // solo instrumento (STEM) no: no hay otros instrumentos que buscar (medido: en pistas de
+    // tom o de caja solo anadia trozos falsos).
+    std::vector<OnsetNet::Onset> learned;
+    if (neural && OnsetNet::isAvailable() && options.separation != SeparationMode::Stem && (options.learnedOnsets || options.learnedLayers))
+    {
+        auto thresholds = OnsetNet::builtIn().thresholds;
+        for (auto& t : thresholds)
+            t = juce::jlimit (0.05f, 0.95f, t * (1.5f - juce::jlimit (0.0f, 1.0f, options.sensitivity)));
+        const auto features = OnsetNet::analyse (mono.data(), numSamples, recording.sampleRate);
+        learned = OnsetNet::pick (OnsetNet::activations (OnsetNet::builtIn(), features), features, thresholds);
+    }
+    std::map<juce::int64, OnsetNet::Onset> learnedAdded;   // golpes que solo vio el detector (por su inicio)
+    if (options.learnedOnsets && ! learned.empty())
+    {
+        // Golpes que el detector de inicios no vio (a mas de 30 ms de todos los suyos)
+        const auto near = (juce::int64) (0.03 * recording.sampleRate);
+        std::vector<juce::int64> added;
+        for (const auto& o : learned)
+        {
+            if (((options.learnedOnsetFamilies >> o.family) & 1u) == 0)
+                continue;
+            const auto at = refineOnset (mono, o.sample, recording.sampleRate);
+            bool close = false;
+            for (auto v : onsets) close = close || std::abs (v - at) < near;
+            for (auto v : added) close = close || std::abs (v - at) < near;
+            if (! close && at < (juce::int64) numSamples)
+            {
+                added.push_back (at);
+                learnedAdded[at] = o;
+            }
+        }
+        onsets.insert (onsets.end(), added.begin(), added.end());
+        std::sort (onsets.begin(), onsets.end());
+    }
 
     // --- 0. Pistas de LarsNet (modo HQ) -------------------------------------------
     StemSeparator::Stems stems;
@@ -848,6 +916,51 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 ++result.ghostsAdded;
             }
         }
+
+        // c. Los golpes que solo vio el detector por instrumento conservan su familia: la red
+        // por trozos los llamaba a veces de otra forma (medido en el GMD: las cajas nuevas
+        // salian como kick o tom, y los hats nuevos como caja). Una caja es la de la
+        // grabacion (como nota fantasma); un hat, el hat de la grabacion.
+        if (! learnedAdded.empty())
+        {
+            int closed = 0, open = 0, shaker = 0;
+            for (const auto& s : slices)
+            {
+                closed += s.cls == DrumClass::ClosedHat ? 1 : 0;
+                open += s.cls == DrumClass::OpenHat ? 1 : 0;
+                shaker += s.cls == DrumClass::Shaker ? 1 : 0;
+            }
+            const auto hatClass = shaker > closed && shaker > open ? DrumClass::Shaker : open > closed ? DrumClass::OpenHat : DrumClass::ClosedHat;
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                const auto it = learnedAdded.find (slices[i].start);
+                if (it == learnedAdded.end())
+                    continue;
+                auto& s = slices[i];
+                const bool snareFamily = s.cls == DrumClass::Snare || s.cls == DrumClass::Clap || s.cls == DrumClass::Rim;
+                if (it->second.family == OnsetNet::Snare && ! snareFamily)
+                {
+                    float d = 0.0f;
+                    if (const auto* r = nearest (features[i], d))
+                    {
+                        becomeGhost (s, *r, features[i]);
+                        scores[i] = ghostScores (r->cls);
+                        trace[i].why = "golpe del detector por instrumento (caja)";
+                    }
+                }
+                else if (it->second.family == OnsetNet::Hat && ! sameFamily (s.cls, DrumClass::ClosedHat))
+                {
+                    s.cls = hatClass;
+                    s.confidence = 0.5f;
+                    s.midiNote = HitClassifier::midiNoteFor (hatClass, features[i]);
+                    s.group = (int) clusters.size() + (int) hatClass;
+                    s.variant = DrumVariant::None;
+                    s.reference = -1;
+                    scores[i] = ghostScores (hatClass);   // ni capas ni plantilla
+                    trace[i].why = "golpe del detector por instrumento (hat)";
+                }
+            }
+        }
     }
 
     // --- 2c. Hay kick de verdad? -----------------------------------------------------
@@ -1098,6 +1211,102 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
 
+        // Un hat que empieza a la vez que un kick, un tom o una caja (detector por instrumento) es
+        // una capa de ese golpe. La prueba con plantillas de mas abajo no lo veia cuando el kick
+        // tiene agudo propio (A1 en docs/DIAGNOSTICO_RONDA5.md). Ademas, ese golpe ya no cuenta
+        // como golpe "limpio" para la plantilla del kick (A2).
+        std::vector<bool> learnedHatOnly (slices.size(), false);   // su unica capa es el hat del detector
+        if (options.learnedLayers && ! learned.empty())
+        {
+            // El hat de la grabacion: el tipo de su familia que mas suena (cerrado si no hay)
+            int closed = 0, open = 0, shaker = 0;
+            for (const auto& s : slices)
+            {
+                closed += s.cls == DrumClass::ClosedHat ? 1 : 0;
+                open += s.cls == DrumClass::OpenHat ? 1 : 0;
+                shaker += s.cls == DrumClass::Shaker ? 1 : 0;
+            }
+            const auto hatClass = shaker > closed && shaker > open ? DrumClass::Shaker : open > closed ? DrumClass::OpenHat : DrumClass::ClosedHat;
+            const auto window = (juce::int64) (0.025 * recording.sampleRate);
+            auto snareLike = [] (DrumClass c) { return c == DrumClass::Snare || c == DrumClass::Clap || c == DrumClass::Rim; };
+            std::vector<float> hatP (slices.size(), -1.0f);   // >= 0: el detector ve un hat al empezar; -1: no; -2: no se mira
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                const auto& s = slices[i];
+                const bool body = s.cls == DrumClass::Kick || s.cls == DrumClass::Tom || snareLike (s.cls);
+                bool hasHat = false;
+                for (auto e : extras[i]) hasHat = hasHat || sameFamily (e, DrumClass::ClosedHat);
+                if (! body || hasHat)
+                {
+                    hatP[i] = -2.0f;
+                    continue;
+                }
+                const auto at = s.start + s.attack;
+                for (const auto& o : learned)
+                    if (o.family == OnsetNet::Hat && std::abs (o.sample - at) <= window)
+                        hatP[i] = juce::jmax (hatP[i], o.probability);
+            }
+
+            // Cajas (palmas, aros): el ruido de una caja electronica se parece a un hat. Si las cajas de
+            // su mismo sonido en las que el detector no ve hat tienen el mismo agudo (5-16 kHz frente
+            // a su cuerpo, primeros 30 ms), no lleva hat (medido: hat inventado en el 8 % de las cajas
+            // solas de maquinas no vistas, y en 2 de las 4 cajas del loop de la prueba de interfaz).
+            std::vector<float> highShare (slices.size(), 0.0f);
+            {
+                std::vector<float> hi = mono, lo = mono;
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    juce::IIRFilter hp, lp;
+                    hp.setCoefficients (juce::IIRCoefficients::makeHighPass (recording.sampleRate, 5000.0, 0.7071));
+                    lp.setCoefficients (juce::IIRCoefficients::makeLowPass (recording.sampleRate, 2000.0, 0.7071));
+                    hp.processSamples (hi.data(), (int) hi.size());
+                    lp.processSamples (lo.data(), (int) lo.size());
+                }
+                const auto span = (juce::int64) (0.03 * recording.sampleRate);
+                for (size_t i = 0; i < slices.size(); ++i)
+                {
+                    if (hatP[i] < -1.5f || ! snareLike (slices[i].cls)) continue;
+                    double eh = 0.0, el = 0.0;
+                    const auto from = slices[i].start + slices[i].attack;
+                    for (auto j = from; j < juce::jmin ((juce::int64) numSamples, from + span); ++j)
+                    {
+                        eh += (double) hi[(size_t) j] * hi[(size_t) j];
+                        el += (double) lo[(size_t) j] * lo[(size_t) j];
+                    }
+                    highShare[i] = (float) (eh / (el + 1.0e-12));
+                }
+            }
+
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                if (hatP[i] < 0.0f || extras[i].size() >= 2)
+                    continue;
+                bool accept = true;
+                if (snareLike (slices[i].cls))
+                {
+                    // Las de su grupo (su mismo sonido); si no hay ninguna, las de su tipo (al menos 2)
+                    std::vector<float> plain, sameType;
+                    for (size_t k = 0; k < slices.size(); ++k)
+                        if (hatP[k] > -1.5f && hatP[k] < 0.0f && slices[k].cls == slices[i].cls)
+                            (slices[k].group == slices[i].group ? plain : sameType).push_back (highShare[k]);
+                    if (plain.empty() && sameType.size() >= 2)
+                        plain = sameType;
+                    if (! plain.empty())
+                    {
+                        std::nth_element (plain.begin(), plain.begin() + (std::ptrdiff_t) (plain.size() / 2), plain.end());
+                        accept = highShare[i] >= 2.0f * plain[plain.size() / 2];   // 3 dB mas de agudo
+                    }
+                }
+                trace[i].layers.push_back ({ hatClass, accept ? "detector por instrumento" : "detector por instrumento: el mismo agudo que sus cajas sin hat",
+                                             hatP[i], 0.0f, accept });
+                if (accept)
+                {
+                    learnedHatOnly[i] = extras[i].empty();
+                    extras[i].push_back (hatClass);
+                }
+            }
+        }
+
         // Plantillas: golpes limpios (un solo tipo, seguros) de la propia grabacion.
         LayerSeparator separator (audio, recording.sampleRate);
         {
@@ -1128,17 +1337,23 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     return ia < ib;
                 return features[(size_t) a].peak > features[(size_t) b].peak;
             });
-            for (int i : order)
-            {
-                const auto& s = slices[(size_t) i];
-                const auto offset = s.analysisOffset (recording.sampleRate);   // desde el ataque, como el analisis
-                if (extras[(size_t) i].empty() && scores[(size_t) i][(size_t) s.cls] >= 0.6f
-                    && s.length - offset >= (juce::int64) (0.05 * recording.sampleRate))
+            // Si un tipo se queda con menos de 2 golpes limpios, tambien valen los que solo llevan el
+            // hat que vio el detector: sin plantilla no se podia separar ni buscar ese sonido debajo
+            // de otro (medido: palmas perdidas en kick + palmas cuando todas llevaban hat).
+            for (int pass = 0; pass < 2; ++pass)
+                for (int i : order)
                 {
-                    separator.addTemplate (s.cls, s.start + offset, s.length - offset);
-                    trace[(size_t) i].separation = "plantilla de " + getClassName (s.cls);
+                    const auto& s = slices[(size_t) i];
+                    const bool eligible = pass == 0 ? extras[(size_t) i].empty()
+                                                    : learnedHatOnly[(size_t) i] && separator.templateCount (s.cls) < 2;
+                    const auto offset = s.analysisOffset (recording.sampleRate);   // desde el ataque, como el analisis
+                    if (eligible && scores[(size_t) i][(size_t) s.cls] >= 0.6f
+                        && s.length - offset >= (juce::int64) (0.05 * recording.sampleRate))
+                    {
+                        separator.addTemplate (s.cls, s.start + offset, s.length - offset);
+                        trace[(size_t) i].separation = "plantilla de " + getClassName (s.cls) + (pass == 1 ? " (con el hat del detector)" : "");
+                    }
                 }
-            }
         }
 
         if (options.trace != nullptr)
