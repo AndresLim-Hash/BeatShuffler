@@ -1028,6 +1028,13 @@ namespace
                     for (int c = 0; c < numDrumClasses; ++c) if ((e.families >> c) & 1u) fams << getClassName ((DrumClass) c) << "+";
                     std::cout << "    KICK PERDIDO " << loop.scenario << ": real " << fams << " -> " << (what.isEmpty() ? juce::String ("(nada)") : what) << "\n";
                 }
+                // Lo que midio la prueba del kick bajo la caja en los kick + caja de verdad
+                if (trace != nullptr && juce::SystemStats::getEnvironmentVariable ("BS_KS_DEBUG", {}).isNotEmpty())
+                    for (const auto& t : trace->slices)
+                        if (std::abs (t.start + t.attack - e.attack) < (juce::int64) (0.015 * rate))
+                            for (const auto& l : t.layers)
+                                if (l.why.startsWith ("kick bajo caja: grave"))
+                                    std::cout << "    KICK+CAJA REAL " << loop.scenario << " (" << ((preds[i] & kickBit) != 0 ? "con kick" : "sin kick") << "): " << l.why << "\n";
             }
         }
 

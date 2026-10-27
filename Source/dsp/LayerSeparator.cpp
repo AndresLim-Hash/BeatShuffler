@@ -395,10 +395,14 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
     // Un grave sin plantilla (todos los kicks de la grabacion llevan un hat encima, o la
     // caja los tapa) con sonidos que si la tienen: esos se ajustan solo en su banda (los
     // agudos en 5-16 kHz; una caja o unas palmas por encima de 250 Hz) y el grave es lo
-    // que sobra.
+    // que sobra. Y al reves: una caja (palmas, aro) sin plantilla con un kick, un tom o un hat que
+    // si la tienen (con el kick a negras la caja nunca suena sola): el kick se ajusta en el grave
+    // profundo (30-150 Hz, donde la caja casi no suena), el hat en 5-16 kHz, y la caja es lo que
+    // sobra. Sin esto ese golpe no se separaba y la caja con su kick iba entera a un carril.
     auto isLow = [] (DrumClass c) { return c == DrumClass::Kick || c == DrumClass::Tom; };
     auto isHigh = [] (DrumClass c) { return c == DrumClass::ClosedHat || c == DrumClass::OpenHat || c == DrumClass::Shaker
                                          || c == DrumClass::Ride || c == DrumClass::Crash; };
+    auto isSnare = [] (DrumClass c) { return c == DrumClass::Snare || c == DrumClass::Clap || c == DrumClass::Rim; };
     int residual = -1;
     bool allHigh = true;
     for (int k = 0; k < K; ++k)
@@ -411,11 +415,16 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
             allHigh = allHigh && isHigh (c);
             continue;
         }
-        if (residual >= 0 || ! isLow (c))
-            return layers;   // mas de un sonido sin plantilla, o uno que no es grave
+        if (residual >= 0 || ! (isLow (c) || isSnare (c)))
+            return layers;   // mas de un sonido sin plantilla, o uno que no es grave ni caja
         residual = k;
     }
     const bool residualMain = residual >= 0;
+    const bool residualSnare = residualMain && isSnare (classes[(size_t) residual]);
+    if (residualSnare)
+        for (int k = 0; k < K; ++k)
+            if (k != residual && ! isLow (classes[(size_t) k]) && ! isHigh (classes[(size_t) k]))
+                return layers;   // la caja como resto, solo con graves y agudos con plantilla
 
     const int frames = (int) ((length + n / 2) / hop) + 2;
     const auto V = magnitudes (src, start, frames);
@@ -448,7 +457,14 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
 
     // Volumen de cada capa en cada trama (NMF con plantillas fijas, regla multiplicativa)
     std::vector<float> gain ((size_t) K * (size_t) frames, 1.0f);
-    const int hf0 = (int) std::ceil ((allHigh ? 5000.0 : 250.0) * n / sampleRate), hf1 = juce::jmin (bins - 1, (int) (16000.0 * n / sampleRate));
+    // Banda en la que se ajusta cada sonido conocido: con la caja como resto, el grave entre 30 y
+    // 150 Hz y el agudo entre 5 y 16 kHz; si no, todos en sus agudos (o por encima de 250 Hz).
+    auto bandOf = [&] (DrumClass c)
+    {
+        const double lo = residualSnare ? (isLow (c) ? 30.0 : 5000.0) : (allHigh ? 5000.0 : 250.0);
+        const double hi = residualSnare && isLow (c) ? 150.0 : 16000.0;
+        return std::make_pair (juce::jmax (1, (int) std::ceil (lo * n / sampleRate)), juce::jmin (bins - 1, (int) (hi * n / sampleRate)));
+    };
     for (int f = 0; residualMain && f < frames; ++f)
     {
         const float* v = V.data() + (size_t) f * bins;
@@ -457,9 +473,10 @@ std::vector<LayerSeparator::Layer> LayerSeparator::separate (juce::int64 start, 
             if (k == residual)
                 continue;
             const float* w = W[(size_t) k].data() + (size_t) f * bins;
+            const auto [hf0, hf1] = bandOf (classes[(size_t) k]);
             double num = 0.0, den = 1.0e-12;
             for (int b = hf0; b <= hf1; ++b) { num += (double) w[b] * v[b]; den += (double) w[b] * w[b]; }
-            double g = num / den / (K - 1);
+            double g = num / den / (residualSnare ? 1 : K - 1);   // con la caja de resto, cada uno en su banda
             // Tope: un agudo no suena mas de 1,5 veces mas fuerte que sus golpes limpios. Sin tope, en
             // un kick con mucho agudo propio la proyeccion le daba al hat parte del agudo del kick
             // (oraculo: agudo del kick conservado de -2/-4 dB a -1/-3 dB, casi el mismo hat quitado).

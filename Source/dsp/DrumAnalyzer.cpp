@@ -318,14 +318,30 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     // solo instrumento (STEM) no: no hay otros instrumentos que buscar (medido: en pistas de
     // tom o de caja solo anadia trozos falsos).
     std::vector<OnsetNet::Onset> learned;
+    OnsetNet::Features learnedFeatures;
+    std::vector<float> learnedAct;   // probabilidad por trama y familia
+    auto learnedThresholds = OnsetNet::builtIn().thresholds;
+    for (auto& t : learnedThresholds)
+        t = juce::jlimit (0.05f, 0.95f, t * (1.5f - juce::jlimit (0.0f, 1.0f, options.sensitivity)));
     if (neural && OnsetNet::isAvailable() && options.separation != SeparationMode::Stem && (options.learnedOnsets || options.learnedLayers))
     {
-        auto thresholds = OnsetNet::builtIn().thresholds;
-        for (auto& t : thresholds)
-            t = juce::jlimit (0.05f, 0.95f, t * (1.5f - juce::jlimit (0.0f, 1.0f, options.sensitivity)));
-        const auto features = OnsetNet::analyse (mono.data(), numSamples, recording.sampleRate);
-        learned = OnsetNet::pick (OnsetNet::activations (OnsetNet::builtIn(), features), features, thresholds);
+        learnedFeatures = OnsetNet::analyse (mono.data(), numSamples, recording.sampleRate);
+        learnedAct = OnsetNet::activations (OnsetNet::builtIn(), learnedFeatures);
+        learned = OnsetNet::pick (learnedAct, learnedFeatures, learnedThresholds);
     }
+    // La probabilidad mas alta de una familia en +-30 ms (0 sin detector)
+    auto learnedNear = [&] (juce::int64 at, int family)
+    {
+        if (learnedAct.empty())
+            return 0.0f;
+        const auto reach = (juce::int64) (0.03 * recording.sampleRate);
+        const int f0 = (int) juce::jmax ((juce::int64) 0, (at - reach) / learnedFeatures.hop);
+        const int f1 = (int) juce::jmin ((juce::int64) learnedFeatures.frames - 1, (at + reach) / learnedFeatures.hop);
+        float p = 0.0f;
+        for (int f = f0; f <= f1; ++f)
+            p = juce::jmax (p, learnedAct[(size_t) f * OnsetNet::numFamilies + (size_t) family]);
+        return p;
+    };
     std::map<juce::int64, OnsetNet::Onset> learnedAdded;   // golpes que solo vio el detector (por su inicio)
     if (options.learnedOnsets && ! learned.empty())
     {
@@ -1176,6 +1192,103 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         for (const auto& s : slices)
             soundsAlone.insert (s.cls);
 
+        // Pico del grave (< 90 Hz, tramos de 10 ms) entre 10 y 80 ms tras el ataque, y cuanto sube
+        // sobre el minimo entre -10 y +30 ms (la cola de lo anterior solo baja). Un kick bajo una
+        // caja puede llegar tarde y mas suave que los kicks solos; el grave nuevo de los primeros
+        // 40 ms no lo veia (medido en un loop real de disco: kicks bajo la caja de -3,6 a -5,1 dB
+        // frente a sus kicks, subiendo 11-18 dB; cajas solas de tres loops, de -15 a -39 dB).
+        std::vector<float> lowPeak (slices.size(), 0.0f), lowRise (slices.size(), 0.0f);
+        {
+            const auto block = (juce::int64) (0.01 * recording.sampleRate);
+            auto blockEnergy = [&] (juce::int64 from)
+            {
+                double e = 0.0;
+                for (auto j = juce::jmax ((juce::int64) 0, from); j < juce::jmin ((juce::int64) numSamples, from + block); ++j)
+                    e += (double) low[(size_t) j] * low[(size_t) j];
+                return e + 1.0e-12;
+            };
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                const auto at = slices[i].start + slices[i].attack;
+                double peak = 0.0, trough = 1.0e30;
+                for (int k = 1; k < 8; ++k) peak = juce::jmax (peak, blockEnergy (at + k * block));
+                for (int k = -1; k < 3; ++k) trough = juce::jmin (trough, blockEnergy (at + k * block));
+                lowPeak[i] = (float) peak;
+                lowRise[i] = (float) (10.0 * std::log10 (peak / trough));
+            }
+        }
+        // Medios y agudos (300 Hz - 5 kHz) frente al grave (< 150 Hz) en los primeros 40 ms de cada
+        // kick: una caja encima de un kick los sube mucho.
+        std::vector<float> midShare (slices.size(), 0.0f);
+        if (! learnedAct.empty())
+        {
+            std::vector<float> mid = mono, bass = mono;
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                juce::IIRFilter hp, lp, lb;
+                hp.setCoefficients (juce::IIRCoefficients::makeHighPass (recording.sampleRate, 300.0, 0.7071));
+                lp.setCoefficients (juce::IIRCoefficients::makeLowPass (recording.sampleRate, 5000.0, 0.7071));
+                lb.setCoefficients (juce::IIRCoefficients::makeLowPass (recording.sampleRate, 150.0, 0.7071));
+                hp.processSamples (mid.data(), (int) mid.size());
+                lp.processSamples (mid.data(), (int) mid.size());
+                lb.processSamples (bass.data(), (int) bass.size());
+            }
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                if (slices[i].cls != DrumClass::Kick) continue;
+                double em = 0.0, eb = 0.0;
+                const auto at = slices[i].start + slices[i].attack;
+                for (auto j = at; j < juce::jmin ((juce::int64) numSamples, at + lowWindow); ++j)
+                {
+                    em += (double) mid[(size_t) j] * mid[(size_t) j];
+                    eb += (double) bass[(size_t) j] * bass[(size_t) j];
+                }
+                midShare[i] = (float) (em / (eb + 1.0e-12));
+            }
+        }
+        // Si un golpe tiene 4 veces (6 dB) esa proporcion frente a los de su grupo (o, si son menos
+        // de 2, todos los de su tipo): el valor frente a la mediana, o 0 si no hay con que comparar.
+        auto contrast = [&] (size_t i, const std::vector<float>& ratio)
+        {
+            std::vector<float> same, all;
+            for (size_t k = 0; k < slices.size(); ++k)
+                if (k != i && slices[k].cls == slices[i].cls)
+                {
+                    all.push_back (ratio[k]);
+                    if (slices[k].group == slices[i].group) same.push_back (ratio[k]);
+                }
+            auto& ref = same.size() >= 2 ? same : all;
+            if (ref.size() < 2)
+                return 0.0f;
+            std::nth_element (ref.begin(), ref.begin() + (std::ptrdiff_t) (ref.size() / 2), ref.end());
+            const float median = ref[ref.size() / 2];
+            return median > 0.0f ? ratio[i] / median : 0.0f;
+        };
+        DrumClass snareClass = DrumClass::Snare;   // la caja de la grabacion (caja, palmas o aro)
+        {
+            int snares = 0, claps = 0, rims = 0;
+            for (const auto& s : slices)
+            {
+                snares += s.cls == DrumClass::Snare ? 1 : 0;
+                claps += s.cls == DrumClass::Clap ? 1 : 0;
+                rims += s.cls == DrumClass::Rim ? 1 : 0;
+            }
+            snareClass = claps > snares && claps >= rims ? DrumClass::Clap : rims > snares ? DrumClass::Rim : DrumClass::Snare;
+        }
+
+        float kickPeakRef = 0.0f;   // pico del grave tipico de los kicks claros de la grabacion
+        {
+            std::vector<float> v;
+            for (size_t i = 0; i < slices.size(); ++i)
+                if (slices[i].cls == DrumClass::Kick && scores[i][(size_t) DrumClass::Kick] >= 0.5f)
+                    v.push_back (lowPeak[i]);
+            if (v.size() >= 2)
+            {
+                std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) (v.size() / 2), v.end());
+                kickPeakRef = v[v.size() / 2];
+            }
+        }
+
         std::vector<std::vector<DrumClass>> extras (slices.size());
         for (size_t i = 0; i < slices.size(); ++i)
         {
@@ -1195,9 +1308,37 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             // grabacion lleva un kick debajo aunque la red lo vea poco (la caja tapa el kick).
             // Hacen falta las dos pruebas: una caja grave puede tener grave por debajo de 90 Hz.
             const bool snareMain = slices[i].cls == DrumClass::Snare || slices[i].cls == DrumClass::Clap || slices[i].cls == DrumClass::Rim;
-            if (snareMain && kickLevel[i] >= options.kickLayer && scores[i][(size_t) DrumClass::Kick] >= 0.15f
-                && std::none_of (cand.begin(), cand.end(), [] (const auto& c) { return c.second == DrumClass::Kick; }))
-                cand.push_back ({ juce::jmin (0.99f, 0.5f + 0.5f * kickLevel[i]), DrumClass::Kick });
+            const bool kickCandidate = std::any_of (cand.begin(), cand.end(), [] (const auto& c) { return c.second == DrumClass::Kick; });
+            // Tambien con el pico del grave: sube 6 dB sobre lo que ya sonaba y llega a -6 dB de los
+            // kicks de la grabacion (y la red lo oye como kick, 0,15). Medido: kicks bajo la caja de un
+            // loop real de disco, de -3,6 a -5,1 dB; con -12 dB, y con el detector por instrumento en
+            // vez de la red, la auditoria inventaba kicks en cajas graves (del 2-5 al 6-11 %).
+            const bool deepKick = kickPeakRef > 0.0f && lowPeak[i] >= 0.25f * kickPeakRef && lowRise[i] >= 6.0f;
+            if (snareMain && ! kickCandidate)
+                trace[i].layers.push_back ({ DrumClass::Count, "kick bajo caja: grave nuevo " + juce::String (kickLevel[i], 2) + ", pico del grave "
+                                                 + juce::String (kickPeakRef > 0.0f ? 10.0f * std::log10 (lowPeak[i] / kickPeakRef) : -120.0f, 1) + " dB, sube "
+                                                 + juce::String (lowRise[i], 1) + " dB, red " + juce::String (scores[i][(size_t) DrumClass::Kick], 2),
+                                             0.0f, 0.0f, false });
+            if (snareMain && ! kickCandidate && scores[i][(size_t) DrumClass::Kick] >= 0.15f && (kickLevel[i] >= options.kickLayer || deepKick))
+                cand.push_back ({ juce::jmin (0.99f, 0.5f + 0.5f * juce::jmax (kickLevel[i], deepKick ? 0.5f : 0.0f)), DrumClass::Kick });
+
+            // Una caja encima de un kick que la red no oye: el detector por instrumento la ve y el golpe
+            // tiene 6 dB mas de medios y agudos (frente a su grave) que los kicks de su mismo sonido. El
+            // detector solo no basta: en kicks solos con cuerpo da caja 0,64-0,73 (medido en un loop real).
+            const bool snareCandidate = std::any_of (cand.begin(), cand.end(), [] (const auto& c)
+                                                     { return c.second == DrumClass::Snare || c.second == DrumClass::Clap || c.second == DrumClass::Rim; });
+            if (slices[i].cls == DrumClass::Kick && ! snareCandidate && options.learnedLayers)
+            {
+                const float learnedSnare = learnedNear (slices[i].start + slices[i].attack, OnsetNet::Snare);
+                if (learnedSnare >= learnedThresholds[OnsetNet::Snare])
+                {
+                    const float c = contrast (i, midShare);
+                    if (c >= 4.0f)
+                        cand.push_back ({ learnedSnare, snareClass });
+                    else
+                        trace[i].layers.push_back ({ snareClass, "caja sobre kick: no (medios frente a los kicks de su sonido)", learnedSnare, c, false });
+                }
+            }
 
             std::sort (cand.rbegin(), cand.rend());
             for (size_t k = 0; k < cand.size() && extras[i].size() < 2; ++k)
@@ -1206,8 +1347,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 for (auto e : extras[i]) clash = clash || sameFamily (e, cand[k].second);
                 if (! clash)
                     extras[i].push_back (cand[k].second);
-                trace[i].layers.push_back ({ cand[k].second, snareMain && cand[k].second == DrumClass::Kick && scores[i][(size_t) DrumClass::Kick] < 0.5f
-                                                                 ? "kick bajo caja (grave nuevo)" : "red", cand[k].first, 0.0f, ! clash });
+                const auto c = cand[k].second;
+                const bool weak = scores[i][(size_t) c] < 0.5f;
+                trace[i].layers.push_back ({ c, snareMain && c == DrumClass::Kick && weak ? "kick bajo caja (grave nuevo)"
+                                              : slices[i].cls == DrumClass::Kick && c == snareClass && weak ? "caja sobre kick (detector y medios)" : "red",
+                                             cand[k].first, 0.0f, ! clash });
             }
         }
 
@@ -1528,10 +1672,12 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 bool residualUsed = false;
                 for (size_t k = 0; k < classes.size(); ++k)
                 {
-                    const bool lowClass = classes[k] == DrumClass::Kick || classes[k] == DrumClass::Tom;
+                    // Sin plantilla, como resto: un grave, o una caja sobre un grave (ver LayerSeparator::separate)
+                    const bool residualClass = classes[k] == DrumClass::Kick || classes[k] == DrumClass::Tom || classes[k] == DrumClass::Snare
+                                            || classes[k] == DrumClass::Clap || classes[k] == DrumClass::Rim;
                     if (separator.hasTemplate (classes[k]))
                         separable.push_back (classes[k]);
-                    else if (lowClass && ! residualUsed)
+                    else if (residualClass && ! residualUsed)
                     {
                         separable.push_back (classes[k]);
                         residualUsed = true;

@@ -235,6 +235,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # Examina un loop real golpe a golpe (carriles exportados frente a las pistas de LarsNet).
+    juce_add_console_app(BeatShufflerLoopTrace PRODUCT_NAME "BeatShufflerLoopTrace")
+    target_sources(BeatShufflerLoopTrace PRIVATE tests/LoopTrace.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerLoopTrace PRIVATE Source)
+    target_compile_definitions(BeatShufflerLoopTrace PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerLoopTrace
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Deteccion frente a bateria tocada de verdad (Groove MIDI Dataset con audio).
     juce_add_console_app(BeatShufflerGmdEval PRODUCT_NAME "BeatShufflerGmdEval")
     target_sources(BeatShufflerGmdEval PRIVATE tests/GmdEval.cpp ${BEATSHUFFLER_ENGINE_SOURCES})

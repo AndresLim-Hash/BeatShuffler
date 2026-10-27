@@ -68,6 +68,7 @@ namespace
         std::array<std::vector<double>, numFamilies> err;          // ms, detectado - real
         std::array<int, 4> snareN {}, snareHit {}, snareAsHat {};  // por velocidad
         int hatOnKick = 0, hatOnKickHit = 0, kickWithHat = 0, kickWithHatHit = 0;
+        int kickWithSnare = 0, kickWithSnareHit = 0, snareWithKick = 0, snareWithKickHit = 0;
         int hatAlone = 0, hatAloneHit = 0, hatOnSnare = 0, hatOnSnareHit = 0;
         int snareOnly = 0, kickOnSnareOnly = 0;
         std::map<juce::String, int> otherClasses;                  // instrumentos que no son de bateria
@@ -205,6 +206,16 @@ namespace
                 ++st.kickWithHat;
                 st.kickWithHatHit += hit ? 1 : 0;
             }
+            if (note.family == FamKick && noteNear (note.t, FamSnare, together))
+            {
+                ++st.kickWithSnare;
+                st.kickWithSnareHit += hit ? 1 : 0;
+            }
+            if (note.family == FamSnare && noteNear (note.t, FamKick, together))
+            {
+                ++st.snareWithKick;
+                st.snareWithKickHit += hit ? 1 : 0;
+            }
         }
     }
 
@@ -244,6 +255,8 @@ namespace
           << pct (st.hatOnKickHit, st.hatOnKick) << " (" << st.hatOnKick << ")  |  sobre una caja " << pct (st.hatOnSnareHit, st.hatOnSnare)
           << " (" << st.hatOnSnare << ")\n";
         s << "Kick encontrado cuando lleva un hat encima: " << pct (st.kickWithHatHit, st.kickWithHat) << " (" << st.kickWithHat << ")\n";
+        s << "Kick y caja a la vez: kick encontrado " << pct (st.kickWithSnareHit, st.kickWithSnare) << ", caja encontrada "
+          << pct (st.snareWithKickHit, st.snareWithKick) << " (" << st.kickWithSnare << ")\n";
         s << "Kick inventado sobre cajas solas: " << pct (st.kickOnSnareOnly, st.snareOnly) << " (" << st.snareOnly << " cajas)\n";
         s << "\nGolpes reales no encontrados: que se detecto en su sitio (+-30 ms):\n\n";
         for (int f = 0; f < FamOther; ++f)
