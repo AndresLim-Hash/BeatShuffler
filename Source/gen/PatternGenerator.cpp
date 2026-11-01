@@ -341,7 +341,7 @@ namespace
                 for (int i : v.pool)
                 {
                     const auto& s = slices[(size_t) i];
-                    const bool softTake = h.ghost && ! s.isLayer() && s.velocity <= 0.6f * m.velocity;
+                    const bool softTake = h.ghost && s.velocity <= 0.6f * m.velocity;
                     if (s.cls == m.cls && (s.group == m.group || softTake))
                         same.push_back (i);
                 }

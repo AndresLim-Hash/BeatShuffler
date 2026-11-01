@@ -74,6 +74,7 @@ namespace
         std::map<juce::String, int> otherClasses;                  // instrumentos que no son de bateria
         std::array<std::map<juce::String, int>, numFamilies> missedAs;   // golpe real no encontrado: que hay en su sitio
         std::array<std::map<juce::String, int>, 4> snareMissedIn;        // caja no encontrada: en el trozo de que instrumento suena
+        bool continuousStems = false;                                     // los golpes suenan desde stems continuos (sin trozos de la mezcla)
         int segments = 0, files = 0;
         double seconds = 0.0, analysisSeconds = 0.0;
     };
@@ -242,7 +243,9 @@ namespace
             s << "| " << velocityNames[b] << " | " << st.snareN[(size_t) b] << " | " << pct (st.snareHit[(size_t) b], st.snareN[(size_t) b])
               << " | " << pct (st.snareAsHat[(size_t) b], st.snareN[(size_t) b]) << " |\n";
         s << "\nCajas no encontradas: en el trozo de que instrumento queda su sonido (ese es su carril):\n\n";
-        for (int b = 0; b < 4; ++b)
+        if (st.continuousStems)
+            s << "(no aplica: con stems continuos cada golpe suena desde el stem de su tipo, no desde un trozo de la mezcla)\n";
+        for (int b = 0; b < 4 && ! st.continuousStems; ++b)
         {
             int missed = 0;
             for (const auto& [w, n] : st.snareMissedIn[(size_t) b]) missed += n;
@@ -400,6 +403,8 @@ int main (int argc, char* argv[])
             else
             {
                 const auto result = DrumAnalyzer::analyze (rec, options);
+                typeStats.continuousStems = typeStats.continuousStems || result.continuousStems;
+                all.continuousStems = all.continuousStems || result.continuousStems;
                 for (const auto& s : result.slices)
                     hits.push_back ({ (double) (s.start + s.attack) / sr, familyOfClass (s.cls), s.cls,
                                       (double) s.start / sr, (double) (s.start + s.length) / sr, s.isLayer() });

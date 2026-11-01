@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dsp/ContinuousSeparator.h"
 #include "model/SessionState.h"
 #include "dsp/NeuralClassifier.h"
 #include <functional>
@@ -101,6 +102,11 @@ struct AnalysisOptions
         Medido en el GMD: los kicks, toms y platos nuevos no mejoraban nada y en la auditoria
         anadian trozos falsos (pistas de tom, reverb). */
     unsigned learnedOnsetFamilies = (1u << 1) | (1u << 2);
+    /** FAST y HQ: cada golpe suena desde el stem continuo de su tipo (ContinuousSeparator),
+        hasta el golpe siguiente de su mismo tipo, en vez de desde la mezcla hasta el golpe
+        siguiente (la cola de cada instrumento iba al trozo que venia detras). */
+    bool continuousStems = true;
+    ContinuousSeparator::Options stemOptions;
     /** Avance 0..1 y que se esta haciendo; devolver false cancela. */
     std::function<bool (float, const juce::String&)> progress;
 };
@@ -114,6 +120,7 @@ struct AnalysisResult
     int ghostsAdded = 0;                               // notas fantasma que el detector no habia visto
     int ghostsRelabelled = 0;                          // golpes suaves que pasan a ser la caja (no otro instrumento)
     int kicksRelabelled = 0;                           // "kicks" sin kick de verdad (cajas con cuerpo) que pasan a caja
+    bool continuousStems = false;                      // los golpes suenan desde los stems continuos (en layers)
     bool cancelled = false;
     juce::String note;                                  // aviso para la interfaz (p. ej. HQ no disponible)
 };

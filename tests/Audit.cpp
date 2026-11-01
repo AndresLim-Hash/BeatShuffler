@@ -39,6 +39,8 @@
 #include "dsp/OnsetDetector.h"
 #include "dsp/LayerSeparator.h"
 #include "dsp/StemSeparator.h"
+#include "dsp/ContinuousSeparator.h"
+#include "dsp/OnsetNet.h"
 #include "GmdFills.h"
 #include <complex>
 #include <iostream>
@@ -2973,6 +2975,13 @@ int main (int argc, char** argv)
     std::vector<SeparationMode> kickSnareModes { SeparationMode::Off, SeparationMode::Fast, SeparationMode::HQ };
     AnalysisOptions opts;
     opts.separation = SeparationMode::Fast;   // la opcion por defecto del plugin
+    // Variantes de los stems continuos (pruebas)
+    opts.continuousStems = juce::SystemStats::getEnvironmentVariable ("BS_CONT_PLUGIN", "1").getIntValue() != 0;
+    opts.stemOptions.enforceHigh = juce::SystemStats::getEnvironmentVariable ("BS_CONT_ENFORCE_HIGH", "1").getIntValue() != 0;
+    opts.stemOptions.enforceSnare = juce::SystemStats::getEnvironmentVariable ("BS_CONT_ENFORCE_SNARE", "1").getIntValue() != 0;
+    opts.stemOptions.snareCut = juce::SystemStats::getEnvironmentVariable ("BS_CONT_SNARECUT", "90").getDoubleValue();
+    opts.stemOptions.tailT60 = juce::SystemStats::getEnvironmentVariable ("BS_CONT_T60", "0.75").getDoubleValue();
+    opts.stemOptions.iterations = juce::SystemStats::getEnvironmentVariable ("BS_CONT_PLUGIN_ITER", "15").getIntValue();
     for (int i = 3; i + 1 < argc; i += 2)
     {
         const juce::String k (argv[i]), v (argv[i + 1]);
@@ -3014,7 +3023,7 @@ int main (int argc, char** argv)
 
     // --- Sonidos de prueba ---------------------------------------------------------
     Library lib, acoustic;
-    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("diagnostico") || sections.contains ("oraculo") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves"))
+    if (sections.contains ("deteccion") || sections.contains ("recorte") || sections.contains ("hats") || sections.contains ("cajakick") || sections.contains ("separacion") || sections.contains ("diagnostico") || sections.contains ("oraculo") || sections.contains ("sensibilidad") || sections.contains ("demos") || sections.contains ("graves") || sections.contains ("continua"))
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -3339,6 +3348,305 @@ int main (int argc, char** argv)
                 md << s << "\n";
             }
         md << "```\n\n";
+    }
+
+    // --- Stems: recortes frente a separacion continua ---------------------------------------
+    if (sections.contains ("continua"))
+    {
+        md << "### Stems: recortes frente a separacion continua\n\n"
+           << "SDR de cada stem en todo el loop frente a la pista real de ese instrumento (dB, mas es mejor). "
+           << "Grave en el hat: lo que hay por debajo de 150 Hz en el stem del hat y no es hat, frente a la energia del hat. "
+           << "Suma: los stems juntos frente a la mezcla.\n\n"
+           << "| Escenario | Metodo | Kick | Caja | Hat | Tom | Platos | Grave en el hat | Suma |\n|---|---|---|---|---|---|---|---|---|\n";
+        auto groupOf = [] (DrumClass c)
+        {
+            switch (c)
+            {
+                case DrumClass::Kick: return 0;
+                case DrumClass::Snare: case DrumClass::Clap: case DrumClass::Rim: return 1;
+                case DrumClass::ClosedHat: case DrumClass::OpenHat: case DrumClass::Shaker: return 2;
+                case DrumClass::Tom: return 3;
+                case DrumClass::Ride: case DrumClass::Crash: return 4;
+                default: return 5;
+            }
+        };
+        struct Acc { std::array<double, 6> e {}, err {}; double hatLow = 0, hatE = 0, sumErr = 0, mixE = 0; int loops = 0; };
+        auto evaluate = [&] (Acc& a, const std::array<std::vector<float>, 6>& est, const std::array<std::vector<float>, 6>& truth, const std::vector<float>& mix)
+        {
+            const size_t N = mix.size();
+            for (int g = 0; g < 6; ++g)
+            {
+                double e = 0, d = 0;
+                for (size_t i = 0; i < N; ++i)
+                {
+                    e += (double) truth[(size_t) g][i] * truth[(size_t) g][i];
+                    const double x = est[(size_t) g][i] - truth[(size_t) g][i];
+                    d += x * x;
+                }
+                if (e > 1.0e-6) { a.e[(size_t) g] += e; a.err[(size_t) g] += d; }
+            }
+            std::vector<float> diff (N);
+            for (size_t i = 0; i < N; ++i) diff[i] = est[2][i] - truth[2][i];
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                juce::IIRFilter lp;
+                lp.setCoefficients (juce::IIRCoefficients::makeLowPass (rate, 150.0, 0.7071));
+                lp.processSamples (diff.data(), (int) N);
+            }
+            for (size_t i = 0; i < N; ++i)
+            {
+                a.hatLow += (double) diff[i] * diff[i];
+                a.hatE += (double) truth[2][i] * truth[2][i];
+                double s = -mix[i];
+                for (int g = 0; g < 6; ++g) s += est[(size_t) g][i];
+                a.sumErr += s * s;
+                a.mixE += (double) mix[i] * mix[i];
+            }
+            ++a.loops;
+        };
+        auto monoOf = [] (const juce::AudioBuffer<float>& b, size_t N)
+        {
+            std::vector<float> m (N, 0.0f);
+            for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                for (size_t i = 0; i < N && i < (size_t) b.getNumSamples(); ++i)
+                    m[i] += b.getSample (ch, (int) i) / (float) b.getNumChannels();
+            return m;
+        };
+        ContinuousSeparator::Options co;
+        if (juce::SystemStats::getEnvironmentVariable ("BS_CONT_FIXED", {}).isNotEmpty()) co.adaptTemplates = false;
+        co.maskPower = (float) juce::SystemStats::getEnvironmentVariable ("BS_CONT_POWER", "2").getDoubleValue();
+        co.iterations = juce::SystemStats::getEnvironmentVariable ("BS_CONT_ITER", "15").getIntValue();
+        co.templateSeconds = juce::SystemStats::getEnvironmentVariable ("BS_CONT_SECONDS", "0.5").getDoubleValue();
+        co.highCut = juce::SystemStats::getEnvironmentVariable ("BS_CONT_HIGHCUT", "200").getDoubleValue();
+        co.snareCut = juce::SystemStats::getEnvironmentVariable ("BS_CONT_SNARECUT", "90").getDoubleValue();
+        co.enforceHigh = juce::SystemStats::getEnvironmentVariable ("BS_CONT_ENFORCE_HIGH", "1").getIntValue() != 0;
+        co.enforceSnare = juce::SystemStats::getEnvironmentVariable ("BS_CONT_ENFORCE_SNARE", "1").getIntValue() != 0;
+        const int layerSpread = juce::SystemStats::getEnvironmentVariable ("BS_CONT_LAYERSPREAD", "4").getIntValue();
+
+        for (auto sc : { "mezcla", "kick+hat", "fantasmas", "reverb", "denso", "caja-grave" })
+        {
+            if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
+                continue;
+            Acc bySlices, continuous, oracle, larsnet, plusDetector, detectorOnly, plugin;
+            juce::Random rs (41 + seedOffset);
+            for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
+            {
+                const auto N = (size_t) loop.rec.audio->getNumSamples();
+                const auto mix = monoOf (*loop.rec.audio, N);
+                std::array<std::vector<float>, 6> truth;
+                for (auto& t : truth) t.assign (N, 0.0f);
+                for (const auto& [fam, track] : loop.tracks)
+                    for (size_t i = 0; i < N && i < track.size(); ++i)
+                        truth[(size_t) groupOf ((DrumClass) fam)][i] += track[i];
+
+                // Los recortes de antes (sin stems continuos): sus golpes guian la separacion continua
+                auto oldOpts = opts;
+                oldOpts.continuousStems = false;
+                const auto res = DrumAnalyzer::analyze (loop.rec, oldOpts);
+
+                // Lo que exporta el plugin: un stem por tipo (con los recortes, y con los stems continuos)
+                auto renderStems = [&] (const AnalysisResult& r, Acc& acc)
+                {
+                    Session s;
+                    s.recording = loop.rec;
+                    s.recording.layers = r.layers;
+                    s.slices = r.slices;
+                    s.pattern = PatternOps::makeOriginal (s.recording, s.slices);
+                    std::array<std::vector<float>, 6> est;
+                    for (auto& t : est) t.assign (N, 0.0f);
+                    std::set<int> present;
+                    for (const auto& sl : r.slices) present.insert ((int) sl.cls);
+                    for (int c : present)
+                    {
+                        const auto m = monoOf (Exporter::render (s, Groove {}, c), N);
+                        for (size_t i = 0; i < N; ++i) est[(size_t) groupOf ((DrumClass) c)][i] += m[i];
+                    }
+                    if (juce::SystemStats::getEnvironmentVariable ("BS_CONT_DEBUG", {}).isNotEmpty())
+                    {
+                        double e = 0, d = 0;
+                        for (size_t i = 0; i < N; ++i)
+                        {
+                            double sum = -mix[i];
+                            for (const auto& g : est) sum += g[i];
+                            e += (double) mix[i] * mix[i]; d += sum * sum;
+                        }
+                        juce::String cls;
+                        for (int c : present) cls << getClassName ((DrumClass) c) << " ";
+                        std::cout << "    SUMA " << (r.continuousStems ? "continua" : "recortes") << " " << num (KickSnareStats::db (d, e)) << " dB: " << cls << std::endl;
+                        if (r.continuousStems && r.layers != nullptr)
+                            for (int c : present)
+                            {
+                                juce::int64 base = -1;
+                                for (const auto& sl : r.slices)
+                                    if ((int) sl.cls == c && sl.isLayer()) { base = sl.layerStart - sl.start % (juce::int64) N; break; }
+                                if (base < 0) continue;
+                                const auto lane = monoOf (Exporter::render (s, Groove {}, c), N);
+                                double es = 0, ee = 0, worst = 0;
+                                size_t at = 0;
+                                for (size_t i = 0; i < N; ++i)
+                                {
+                                    double v = 0;
+                                    for (int ch = 0; ch < r.layers->getNumChannels(); ++ch) v += r.layers->getSample (ch, (int) (base + (juce::int64) i)) / r.layers->getNumChannels();
+                                    es += v * v;
+                                    const double x = (lane[i] - v) * (lane[i] - v);
+                                    ee += x;
+                                    if (x > worst) { worst = x; at = i; }
+                                }
+                                int hitsOf = 0;
+                                for (const auto& sl : r.slices) hitsOf += (int) sl.cls == c ? 1 : 0;
+                                std::cout << "      " << getClassName ((DrumClass) c) << ": carril frente a su stem " << num (KickSnareStats::db (ee, es)) << " dB, peor en "
+                                          << num ((double) at / rate, 3) << " s (" << hitsOf << " golpes)" << std::endl;
+                                if (KickSnareStats::db (ee, es) > -45.0)
+                                {
+                                    juce::int64 first = (juce::int64) N;
+                                    for (const auto& sl : r.slices) if ((int) sl.cls == c) first = juce::jmin (first, sl.start);
+                                    double le = 0, se2 = 0, de2 = 0;
+                                    for (juce::int64 i = 0; i < first; ++i)
+                                    {
+                                        double v = 0;
+                                        for (int ch = 0; ch < r.layers->getNumChannels(); ++ch) v += r.layers->getSample (ch, (int) (base + i)) / r.layers->getNumChannels();
+                                        le += (double) lane[(size_t) i] * lane[(size_t) i]; se2 += v * v; de2 += (lane[(size_t) i] - v) * (lane[(size_t) i] - v);
+                                    }
+                                    std::cout << "        antes del primer golpe (" << num ((double) first / rate, 3) << " s): carril " << num (KickSnareStats::db (le, 1.0)) << " dB, stem "
+                                              << num (KickSnareStats::db (se2, 1.0)) << " dB, diferencia " << num (KickSnareStats::db (de2, 1.0)) << " dB" << std::endl;
+                                }
+                                if (KickSnareStats::db (ee, es) > -45.0)
+                                    for (const auto& sl : r.slices)
+                                        if ((int) sl.cls == c)
+                                        {
+                                            double se = 0, de = 0;
+                                            for (auto i = sl.start; i < sl.start + sl.length && i < (juce::int64) N; ++i)
+                                            {
+                                                double v = 0;
+                                                for (int ch = 0; ch < r.layers->getNumChannels(); ++ch) v += r.layers->getSample (ch, (int) (base + i)) / r.layers->getNumChannels();
+                                                se += v * v; de += (lane[(size_t) i] - v) * (lane[(size_t) i] - v);
+                                            }
+                                            std::cout << "        golpe " << num ((double) sl.start / rate, 3) << " s, ataque " << sl.attack << ", largo " << num ((double) sl.length / rate, 3)
+                                                      << " s, capa " << sl.layerStart << ": error " << num (KickSnareStats::db (de, se)) << " dB" << std::endl;
+                                        }
+                            }
+                    }
+                    evaluate (acc, est, truth, mix);
+                };
+                renderStems (res, bySlices);
+                if (opts.continuousStems)
+                    renderStems (DrumAnalyzer::analyze (loop.rec, opts), plugin);
+
+                // Continua con los golpes que detecta el plugin, y con los golpes reales
+                auto continuousStems = [&] (const std::vector<ContinuousSeparator::Hit>& hits, Acc& acc)
+                {
+                    std::array<std::vector<float>, 6> est;
+                    for (auto& t : est) t.assign (N, 0.0f);
+                    for (const auto& [c, b] : ContinuousSeparator::separate (*loop.rec.audio, rate, hits, co))
+                    {
+                        const auto m = monoOf (b, N);
+                        for (size_t i = 0; i < N; ++i) est[(size_t) groupOf (c)][i] += m[i];
+                    }
+                    evaluate (acc, est, truth, mix);
+                };
+                std::vector<ContinuousSeparator::Hit> analyzerHits;
+                {
+                    std::set<juce::int64> layered;
+                    for (const auto& sl : res.slices) if (sl.isLayer()) layered.insert (sl.start);
+                    for (const auto& sl : res.slices)
+                        analyzerHits.push_back ({ sl.start + attackOf (sl, 0), sl.cls, ! sl.isLayer() && layered.count (sl.start) == 0, sl.isLayer() ? layerSpread : 1 });
+                    continuousStems (analyzerHits, continuous);
+                }
+                // Con el detector por instrumento: sus golpes que el plugin no tiene (en su familia),
+                // o solo los suyos. Cada familia, con el tipo de la grabacion.
+                if (juce::SystemStats::getEnvironmentVariable ("BS_CONT_DET", {}).isNotEmpty())
+                {
+                    auto mostCommon = [&] (std::initializer_list<DrumClass> options, DrumClass fallback)
+                    {
+                        int best = 0;
+                        DrumClass out = fallback;
+                        for (auto c : options)
+                        {
+                            const auto n = (int) std::count_if (res.slices.begin(), res.slices.end(), [c] (const Slice& s) { return s.cls == c; });
+                            if (n > best) { best = n; out = c; }
+                        }
+                        return out;
+                    };
+                    const DrumClass famClass[] = { DrumClass::Kick, mostCommon ({ DrumClass::Snare, DrumClass::Clap, DrumClass::Rim }, DrumClass::Snare),
+                                                   mostCommon ({ DrumClass::ClosedHat, DrumClass::OpenHat, DrumClass::Shaker }, DrumClass::ClosedHat),
+                                                   DrumClass::Tom, mostCommon ({ DrumClass::Crash, DrumClass::Ride }, DrumClass::Crash) };
+                    const auto onsets = OnsetNet::detect (mix.data(), (int) N, rate);
+                    auto withDet = analyzerHits;
+                    std::vector<ContinuousSeparator::Hit> detOnly;
+                    for (const auto& o : onsets)
+                    {
+                        const auto cls = famClass[o.family];
+                        juce::int64 at = o.sample + (juce::int64) (0.005 * rate);
+                        int spread = 2;
+                        juce::int64 bestD = (juce::int64) (0.025 * rate);
+                        for (const auto& h : analyzerHits)
+                            if (std::abs (h.attack - at) < bestD) { bestD = std::abs (h.attack - at); at = h.attack; spread = 1; }
+                        const bool covered = std::any_of (analyzerHits.begin(), analyzerHits.end(), [&] (const auto& h)
+                                                          { return groupOf (h.cls) == groupOf (cls) && std::abs (h.attack - at) < (juce::int64) (0.03 * rate); });
+                        detOnly.push_back ({ at, cls, false, spread });
+                        if (! covered)
+                            withDet.push_back ({ at, cls, false, spread });
+                    }
+                    for (auto& h : detOnly)
+                        h.clean = std::none_of (detOnly.begin(), detOnly.end(), [&] (const auto& o)
+                                                { return &o != &h && std::abs (o.attack - h.attack) < (juce::int64) (0.03 * rate); });
+                    continuousStems (withDet, plusDetector);
+                    continuousStems (detOnly, detectorOnly);
+                }
+                {
+                    std::vector<ContinuousSeparator::Hit> hits;
+                    for (const auto& e : loop.truth)
+                    {
+                        int count = 0;
+                        for (int c = 0; c < numDrumClasses; ++c) count += ((e.families >> c) & 1u) != 0 ? 1 : 0;
+                        for (int c = 0; c < numDrumClasses; ++c)
+                            if (((e.families >> c) & 1u) != 0)
+                                hits.push_back ({ e.at[(size_t) c] > 0 ? e.at[(size_t) c] : e.attack, (DrumClass) c, count == 1 });
+                    }
+                    continuousStems (hits, oracle);
+                }
+                // LarsNet (red de separacion de bateria acustica), sus stems tal cual
+                if (juce::SystemStats::getEnvironmentVariable ("BS_CONT_LARSNET", "1").getIntValue() != 0)
+                {
+                    StemSeparator::Stems stems;
+                    if (StemSeparator::separate (*loop.rec.audio, rate, stems))
+                    {
+                        std::array<std::vector<float>, 6> est;
+                        for (auto& t : est) t.assign (N, 0.0f);
+                        const int groupOfStem[] = { 0, 1, 3, 2, 4 };
+                        for (int k = 0; k < StemSeparator::NumStems; ++k)
+                            if (stems[(size_t) k] != nullptr)
+                            {
+                                const auto m = monoOf (*stems[(size_t) k], N);
+                                for (size_t i = 0; i < N; ++i) est[(size_t) groupOfStem[k]][i] += m[i];
+                            }
+                        evaluate (larsnet, est, truth, mix);
+                    }
+                }
+            }
+            auto row = [&] (const juce::String& method, const Acc& a)
+            {
+                juce::String line = "| " + juce::String (sc) + " | " + method + " | ";
+                for (int g = 0; g < 5; ++g)
+                    line << (a.e[(size_t) g] > 0 ? num (KickSnareStats::db (a.e[(size_t) g], a.err[(size_t) g])) : juce::String ("-")) << " | ";
+                line << num (KickSnareStats::db (a.hatLow, a.hatE)) << " dB | " << num (KickSnareStats::db (a.sumErr, a.mixE)) << " dB |";
+                std::cout << "  " << line << std::endl;
+                md << line << "\n";
+            };
+            row ("recortes (antes)", bySlices);
+            if (plugin.loops > 0)
+                row ("plugin (stems continuos)", plugin);
+            row ("continua", continuous);
+            if (plusDetector.loops > 0)
+            {
+                row ("continua + detector", plusDetector);
+                row ("continua, solo detector", detectorOnly);
+            }
+            row ("continua, golpes reales", oracle);
+            if (larsnet.loops > 0)
+                row ("LarsNet", larsnet);
+        }
+        md << "\n";
     }
 
     // --- Separacion con la respuesta correcta (oraculo) -------------------------------------

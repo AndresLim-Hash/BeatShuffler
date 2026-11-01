@@ -1,5 +1,6 @@
 #include "model/Pattern.h"
 #include "dsp/PatternPlayer.h"
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -363,6 +364,10 @@ std::shared_ptr<PlaybackSnapshot> buildSnapshot (const Recording& rec, const std
     {
         return juce::jlimit (juce::jmax (1, fullFade / 10), fullFade, s.attack - fullFade);
     };
+    // Con stems continuos (todos los golpes suenan desde el stem de su tipo) cada golpe solo corta
+    // a los de su mismo tipo: el stem ya lleva como se apago cada sonido en la grabacion (un hat
+    // abierto que cerro el pedal), y el corte del cerrado al abierto le quitaba audio a los stems.
+    const bool fromStems = std::all_of (slices.begin(), slices.end(), [] (const Slice& s) { return s.isLayer(); });
     std::map<juce::int64, int> fadeInAt;   // inicio -> entrada (las capas de un golpe comparten inicio)
     for (const auto& s : slices)
         if (s.hasAttack())
@@ -384,12 +389,22 @@ std::shared_ptr<PlaybackSnapshot> buildSnapshot (const Recording& rec, const std
         if (s.hasAttack())
         {
             fadeIn = fadeInOf (s);
-            const auto next = fadeInAt.find (s.start + s.length);
+            // (con stems continuos, el ultimo golpe de un tipo sigue hasta el primero, al dar la vuelta)
+            auto next = fadeInAt.find (s.start + s.length);
+            if (next == fadeInAt.end() && rec.audio != nullptr)
+            {
+                // al dar la vuelta (el loop dura compases por muestras por negra, redondeado)
+                const auto wrappedEnd = s.start + s.length - (juce::int64) std::llround (rec.lengthInQuarters() * rec.samplesPerQuarter());
+                next = fadeInAt.lower_bound (wrappedEnd - 1);
+                if (next != fadeInAt.end() && next->first > wrappedEnd + 1)
+                    next = fadeInAt.end();
+            }
             fadeOut = next != fadeInAt.end() ? next->second : fullFade;
         }
         const double lead = (double) s.attack / snap->sourceSamplesPerQuarter;
+        const int choke = fromStems && getInfo (s.cls).chokeGroup > 0 ? 100 + (int) s.cls : getInfo (s.cls).chokeGroup;
         snap->events.push_back ({ wrap (groove.warp (h.ppq) - lead, snap->loopLengthQuarters),
-                                  s.audioStart(), s.length + fadeOut, h.gain, getInfo (s.cls).chokeGroup, (int) s.cls, s.isLayer() ? 1 : 0,
+                                  s.audioStart(), s.length + fadeOut, h.gain, choke, (int) s.cls, s.isLayer() ? 1 : 0,
                                   fadeIn, fadeOut, s.attack });
     }
 

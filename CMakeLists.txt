@@ -43,6 +43,7 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/ReferenceLibrary.cpp
     Source/dsp/StemSeparator.cpp
     Source/dsp/LayerSeparator.cpp
+    Source/dsp/ContinuousSeparator.cpp
     Source/dsp/DrumAnalyzer.cpp
     Source/dsp/PatternPlayer.cpp
     Source/model/SessionState.cpp

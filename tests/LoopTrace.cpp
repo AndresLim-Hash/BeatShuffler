@@ -22,8 +22,10 @@
 #include "dsp/StemSeparator.h"
 #include "export/Exporter.h"
 #include "model/Pattern.h"
+#include <array>
 #include <iostream>
 #include <map>
+#include <set>
 
 using namespace bs;
 
@@ -197,6 +199,9 @@ int main (int argc, char* argv[])
     {
         AnalysisOptions o;
         o.separation = mode == "hq" ? SeparationMode::HQ : SeparationMode::Fast;
+        o.stemOptions.enforceSnare = juce::SystemStats::getEnvironmentVariable ("BS_CONT_ENFORCE_SNARE", "1").getIntValue() != 0;
+        o.stemOptions.snareCut = juce::SystemStats::getEnvironmentVariable ("BS_CONT_SNARECUT", "90").getDoubleValue();
+        o.stemOptions.tailT60 = juce::SystemStats::getEnvironmentVariable ("BS_CONT_T60", "0.75").getDoubleValue();
         AnalysisTrace trace;
         o.trace = &trace;
         const auto res = DrumAnalyzer::analyze (rec, o);
@@ -212,6 +217,108 @@ int main (int argc, char* argv[])
         writeMono (kick, sr, outDir.getChildFile (name + "_" + mode + "_kick.wav"));
         writeMono (snare, sr, outDir.getChildFile (name + "_" + mode + "_caja.wav"));
         writeMono (hat, sr, outDir.getChildFile (name + "_" + mode + "_hat.wav"));
+
+        // Suma de todos los carriles (patron original) frente a la grabacion: si no da lo mismo, los
+        // stems juntos en un DAW no suenan como el loop (filtro peine si algo va desplazado).
+        {
+            const auto full = mono (Exporter::render (s, Groove {}, -1));
+            const auto len = juce::jmin ((juce::int64) full.size(), (juce::int64) mix.size());
+            double eo = 0.0, ed = 0.0;
+            for (juce::int64 i = 0; i < len; ++i)
+            {
+                eo += (double) mix[(size_t) i] * mix[(size_t) i];
+                ed += (double) (full[(size_t) i] - mix[(size_t) i]) * (full[(size_t) i] - mix[(size_t) i]);
+            }
+            md << "Suma de los carriles frente a la grabacion (" << mode.toUpperCase() << "): diferencia " << num (db (ed, eo)) << " dB";
+            juce::StringArray worst;
+            const auto block = (juce::int64) (0.02 * sr);
+            for (juce::int64 b = 0; b + block <= len && worst.size() < 12; b += block)
+            {
+                double o = 0.0, d = 0.0;
+                for (auto i = b; i < b + block; ++i)
+                {
+                    o += (double) mix[(size_t) i] * mix[(size_t) i];
+                    d += (double) (full[(size_t) i] - mix[(size_t) i]) * (full[(size_t) i] - mix[(size_t) i]);
+                }
+                if (db (d, o) > -20.0 && db (o, eo / (double) (len / block)) > -30.0)
+                    worst.add (num ((double) b / spq, 2) + " (" + num (db (d, o)) + " dB)");
+            }
+            md << (worst.isEmpty() ? juce::String() : "; tramos de 20 ms con diferencia > -20 dB: " + worst.joinIntoString (", ")) << "\n\n";
+        }
+
+        // Stems del plugin para escucharlos (en estereo, por grupos que entre todos suman la
+        // grabacion): "ahora" con los stems continuos y "antes" con los recortes de la mezcla.
+        // Y que parte del grave (< 150 Hz) de la mezcla va a cada stem.
+        {
+            auto lowOf = [&] (std::vector<float> x)
+            {
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    juce::IIRFilter lp;
+                    lp.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 150.0, 0.7071));
+                    lp.processSamples (x.data(), (int) x.size());
+                }
+                return energy (x, 0, (juce::int64) x.size());
+            };
+            auto groupOf = [] (DrumClass c)
+            {
+                switch (c)
+                {
+                    case DrumClass::Kick: return 0;
+                    case DrumClass::Snare: case DrumClass::Clap: case DrumClass::Rim: return 1;
+                    case DrumClass::ClosedHat: case DrumClass::OpenHat: case DrumClass::Shaker: return 2;
+                    case DrumClass::Tom: return 3;
+                    case DrumClass::Ride: case DrumClass::Crash: return 4;
+                    default: return 5;
+                }
+            };
+            const char* labels[] = { "kick", "caja", "hat", "tom", "platos", "otros" };
+            const int channels = audio->getNumChannels();
+            const double mixLow = lowOf (mix);
+            auto stemsOf = [&] (const AnalysisResult& r, const juce::String& tag)
+            {
+                Session ss;
+                ss.recording = rec;
+                ss.recording.layers = r.layers;
+                ss.slices = r.slices;
+                ss.pattern = PatternOps::makeOriginal (ss.recording, ss.slices);
+                std::array<juce::AudioBuffer<float>, 6> groups;
+                for (auto& g : groups) { g.setSize (channels, n); g.clear(); }
+                std::set<int> present;
+                for (const auto& sl : r.slices) present.insert ((int) sl.cls);
+                for (int c : present)
+                {
+                    const auto b = Exporter::render (ss, Groove {}, c);
+                    for (int ch = 0; ch < channels; ++ch)
+                        groups[(size_t) groupOf ((DrumClass) c)].addFrom (ch, 0, b, ch, 0, juce::jmin (n, b.getNumSamples()));
+                }
+                md << "Grave (< 150 Hz) de la mezcla en cada stem, " << tag << " (" << mode.toUpperCase() << "):";
+                juce::AudioBuffer<float> sum (channels, n);
+                sum.clear();
+                for (int g = 0; g < 6; ++g)
+                {
+                    if (groups[(size_t) g].getMagnitude (0, n) <= 0.0f)
+                        continue;
+                    Exporter::writeWav (groups[(size_t) g], sr, outDir.getChildFile (name + " - " + tag + " - " + labels[g] + ".wav"));
+                    md << " " << labels[g] << " " << num (db (lowOf (mono (groups[(size_t) g])), mixLow)) << " dB";
+                    for (int ch = 0; ch < channels; ++ch)
+                        sum.addFrom (ch, 0, groups[(size_t) g], ch, 0, n);
+                }
+                double ed = 0.0, eo = 0.0;
+                for (int ch = 0; ch < channels; ++ch)
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const double x = audio->getSample (ch, i), d = sum.getSample (ch, i) - x;
+                        eo += x * x; ed += d * d;
+                    }
+                md << "; los stems juntos frente a la grabacion " << num (db (ed, eo)) << " dB\n\n";
+            };
+            stemsOf (res, "ahora");
+            auto before = o;
+            before.continuousStems = false;
+            before.trace = nullptr;
+            stemsOf (DrumAnalyzer::analyze (rec, before), "antes");
+        }
 
         md << "### " << mode.toUpperCase() << "\n\n| Tiempo | Referencia | Detector | Plugin (tipo y capas) | Como se separo | Por que | Kick conservado | Caja en el carril del kick | Pico kick | Caja conservada | Kick en el carril de la caja |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
         struct Sum { int n = 0; double kept = 0, leak = 0, sKept = 0, kLeak = 0; int lost = 0; };

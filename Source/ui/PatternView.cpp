@@ -367,13 +367,26 @@ std::vector<PatternView::HitGeometry> PatternView::layoutHits (const Pattern& pa
 
     std::sort (items.begin(), items.end(), [] (const Item& a, const Item& b) { return a.start < b.start; });
 
+    // Cada golpe se dibuja hasta el golpe siguiente de la grabacion (de cualquier tipo). Con stems
+    // continuos su audio sigue hasta el siguiente de su tipo, y dibujado entero tapaba el hueco
+    // entre golpes de su fila (un clic ahi ya no empezaba la seleccion por recuadro).
+    std::vector<juce::int64> starts;
+    for (const auto& s : slices)
+        starts.push_back (s.start);
+    std::sort (starts.begin(), starts.end());
+    auto drawnLength = [&] (const Slice& s)
+    {
+        const auto next = std::upper_bound (starts.begin(), starts.end(), s.start);
+        return next != starts.end() ? juce::jmin (s.length, *next - s.start) : s.length;
+    };
+
     const float minWidth = 4.0f;
 
     for (size_t i = 0; i < items.size(); ++i)
     {
         const auto& it = items[i];
         const auto& slice = slices[(size_t) it.hit->sliceIndex];
-        double visibleLength = (double) slice.length / spq;
+        double visibleLength = (double) drawnLength (slice) / spq;
 
         // Se dibuja hasta el siguiente golpe que lo corta: cualquiera en la vista
         // de onda; en carriles, el siguiente de la misma fila si ese sonido se corta.
@@ -1212,8 +1225,6 @@ juce::String PatternView::getTooltip()
         tip << " (" << getVariantInfo (s.variant).name << ")";
     if (s.electronic >= 0.0f)
         tip << "  |  " << (s.electronic >= 0.5f ? "electronico" : "acustico");
-    if (s.isLayer())
-        tip << "  |  capa separada";
     if (! s.userLabelled && s.confidence > 0.0f)
         tip << "  |  seguridad " << juce::roundToInt (s.confidence * 100.0f) << " %";
     if (const auto& refs = ReferenceLibrary::get(); refs.isLoaded() && juce::isPositiveAndBelow (s.reference, refs.size()))

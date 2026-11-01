@@ -4,8 +4,10 @@
 #include "dsp/UserLearning.h"
 #include "dsp/StemSeparator.h"
 #include "dsp/LayerSeparator.h"
+#include "dsp/ContinuousSeparator.h"
 #include "dsp/ReferenceLibrary.h"
 #include "dsp/OnsetNet.h"
+#include <array>
 #include <map>
 #include <numeric>
 #include <set>
@@ -1847,6 +1849,142 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
             slices = std::move (out);
             result.layers = layers;
+        }
+    }
+
+    // Stems continuos (FAST y HQ): cada tipo de sonido en todo el loop, con su cola entera (ver
+    // ContinuousSeparator). Cada golpe suena desde el stem de su tipo hasta el golpe siguiente de
+    // su tipo: en el orden original los carriles suman la grabacion, y la cola de un kick ya no
+    // acaba en el trozo del hat que viene detras ni el kick se corta al entrar el hat (medido en la
+    // auditoria con las pistas reales, escenario "mezcla": stem del kick de 2,2 a 3,8 dB de SDR,
+    // hat de 2,4 a 4,1). Los golpes que solo ve el detector por instrumento ayudan a separar, pero
+    // no pasan a ser golpes: su sonido se queda en el golpe anterior de su tipo.
+    if (options.continuousStems && (options.separation == SeparationMode::Fast || options.separation == SeparationMode::HQ)
+        && neural && slices.size() >= 2 && numSamples > 0)
+    {
+        if (! report (0.96f, "Separando cada instrumento"))
+            return result;
+
+        std::set<juce::int64> layered;
+        for (const auto& s : slices)
+            if (s.isLayer()) layered.insert (s.start);
+        std::vector<ContinuousSeparator::Hit> hits;
+        for (const auto& s : slices)
+        {
+            // Lo que suena a la vez puede ir desplazado (un kick bajo una caja llega hasta ~20 ms tarde):
+            // esos golpes pueden estar hasta 4 tramas (~23 ms) de su sitio.
+            hits.push_back ({ s.start + s.attack, s.cls, ! s.isLayer() && layered.count (s.start) == 0, s.isLayer() ? 4 : 1 });
+        }
+
+        // Golpes del detector que el plugin no tiene en esa familia (con el tipo de la grabacion;
+        // solo tipos que ya tienen golpes, para que todo el stem suene en algun golpe)
+        auto familyOf = [] (DrumClass c)
+        {
+            switch (c)
+            {
+                case DrumClass::Kick: return (int) OnsetNet::Kick;
+                case DrumClass::Snare: case DrumClass::Clap: case DrumClass::Rim: return (int) OnsetNet::Snare;
+                case DrumClass::ClosedHat: case DrumClass::OpenHat: case DrumClass::Shaker: return (int) OnsetNet::Hat;
+                case DrumClass::Tom: return (int) OnsetNet::Tom;
+                case DrumClass::Ride: case DrumClass::Crash: return (int) OnsetNet::Cymbal;
+                default: return -1;
+            }
+        };
+        std::array<DrumClass, OnsetNet::numFamilies> familyClass;
+        std::array<int, OnsetNet::numFamilies> familyCount {};
+        familyClass.fill (DrumClass::Count);
+        {
+            std::map<DrumClass, int> counts;
+            for (const auto& s : slices) ++counts[s.cls];
+            for (const auto& [c, count] : counts)
+                if (const int f = familyOf (c); f >= 0 && count > familyCount[(size_t) f])
+                {
+                    familyCount[(size_t) f] = count;
+                    familyClass[(size_t) f] = c;
+                }
+        }
+        const auto reach = (juce::int64) (0.03 * recording.sampleRate), snap = (juce::int64) (0.025 * recording.sampleRate);
+        for (const auto& o : learned)
+        {
+            const auto cls = familyClass[(size_t) o.family];
+            if (cls == DrumClass::Count)
+                continue;
+            juce::int64 at = o.sample + (juce::int64) (0.005 * recording.sampleRate);
+            int spread = 2;
+            juce::int64 best = snap;
+            for (const auto& s : slices)
+                if (const auto d = std::abs (s.start + s.attack - at); d < best)
+                {
+                    best = d;
+                    at = s.start + s.attack;
+                    spread = 1;
+                }
+            const bool covered = std::any_of (slices.begin(), slices.end(), [&] (const Slice& s)
+                                              { return familyOf (s.cls) == o.family && std::abs (s.start + s.attack - at) < reach; });
+            if (! covered)
+                hits.push_back ({ at, cls, false, spread });
+        }
+
+        const auto separated = ContinuousSeparator::separate (audio, recording.sampleRate, hits, options.stemOptions);
+        if (! report (0.99f, "Separando cada instrumento"))
+            return result;
+        // Sin un stem para cada tipo (grabacion demasiado corta) se queda todo como estaba: los golpes
+        // no pueden leer de un buffer a medias.
+        const bool complete = std::all_of (slices.begin(), slices.end(), [&] (const Slice& s) { return separated.count (s.cls) != 0; });
+        if (complete)
+        {
+            // Cada tipo: su stem seguido en el buffer de capas, desde el principio del loop y lo que
+            // haga falta despues para los golpes del final: su cola sigue al dar la vuelta. El loop dura
+            // compases por muestras por negra redondeado (como al exportar; la grabacion puede tener una
+            // muestra menos): con la longitud de la grabacion, esa cola iba una muestra desplazada y los
+            // stems exportados ya no sumaban la grabacion en esa zona.
+            const int fade = crossfadeSamples (recording.sampleRate);
+            const auto period = recording.bpm > 0.0 && recording.bars > 0 ? (juce::int64) std::llround (recording.lengthInQuarters() * recording.samplesPerQuarter())
+                                                                           : (juce::int64) numSamples;
+            std::map<DrumClass, std::vector<size_t>> byClass;
+            for (size_t i = 0; i < slices.size(); ++i)
+                byClass[slices[i].cls].push_back (i);
+            auto wrapped = [&] (juce::int64 x) { return (x % numSamples + numSamples) % numSamples; };
+            std::map<DrumClass, juce::int64> base, size;
+            juce::int64 total = 0;
+            for (auto& [c, idx] : byClass)
+            {
+                std::sort (idx.begin(), idx.end(), [&] (size_t a, size_t b) { return slices[a].start < slices[b].start; });
+                juce::int64 need = numSamples;
+                for (size_t k = 0; k < idx.size(); ++k)
+                {
+                    auto& s = slices[idx[k]];
+                    const auto next = k + 1 < idx.size() ? slices[idx[k + 1]].start : slices[idx[0]].start + period;
+                    s.length = juce::jmax ((juce::int64) 1, next - s.start);
+                    need = juce::jmax (need, wrapped (s.start) + s.length + fade + 1);
+                }
+                base[c] = total;
+                size[c] = need;
+                total += need;
+            }
+            auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, (int) total);
+            buffer->clear();
+            for (const auto& [c, idx] : byClass)
+            {
+                const auto it = separated.find (c);
+                if (it == separated.end())
+                    continue;
+                const auto need = (int) size[c];
+                for (int ch = 0; ch < numChannels; ++ch)
+                {
+                    float* dst = buffer->getWritePointer (ch, (int) base[c]);
+                    const float* src = it->second.getReadPointer (ch);
+                    const int whole = (int) juce::jmin ((juce::int64) need, juce::jmin ((juce::int64) numSamples, period));
+                    for (int i = 0; i < whole; ++i)
+                        dst[i] = src[i];
+                    for (int i = whole; i < need; ++i)
+                        dst[i] = src[wrapped ((juce::int64) i - period)];
+                }
+                for (auto i : idx)
+                    slices[i].layerStart = base[c] + wrapped (slices[i].start);
+            }
+            result.layers = buffer;
+            result.continuousStems = true;
         }
     }
 
