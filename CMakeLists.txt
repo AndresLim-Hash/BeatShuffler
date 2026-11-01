@@ -251,6 +251,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # Calidad de los stems con la verdad exacta (StemGMD, IDMT-SMT-Drums).
+    juce_add_console_app(BeatShufflerStemEval PRODUCT_NAME "BeatShufflerStemEval")
+    target_sources(BeatShufflerStemEval PRIVATE tests/StemEval.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerStemEval PRIVATE Source)
+    target_compile_definitions(BeatShufflerStemEval PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerStemEval
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Deteccion frente a bateria tocada de verdad (Groove MIDI Dataset con audio).
     juce_add_console_app(BeatShufflerGmdEval PRODUCT_NAME "BeatShufflerGmdEval")
     target_sources(BeatShufflerGmdEval PRIVATE tests/GmdEval.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
