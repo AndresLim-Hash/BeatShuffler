@@ -8,11 +8,11 @@
 
     Para cada grabacion se separa como el plugin y se compara cada grupo (kick, caja, hat, tom,
     platos) con su pista real: SDR en toda la grabacion (dB, mas es mejor), sumando energias de
-    todas las grabaciones. Metodos: recortes (antes de los stems continuos), stems continuos (el
-    plugin de hoy) y LarsNet (sus pistas tal cual).
+    todas las grabaciones. Metodos: recortes (antes de los stems continuos), stems continuos del
+    plugin en FAST y en HQ, y la red HQ (HTDemucs propia o LarsNet) con sus pistas tal cual.
 
-    Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--larsnet 0|1]
-         BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--larsnet 0|1]
+    Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet]
+         BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet]
 */
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -165,7 +165,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 4)
     {
-        std::cout << "Uso: BeatShufflerStemEval --stemgmd|--idmt <carpeta> <salida.md> [--max N] [--larsnet 0|1]\n";
+        std::cout << "Uso: BeatShufflerStemEval --stemgmd|--idmt <carpeta> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet]\n";
         return 1;
     }
     const juce::String mode (argv[1]);
@@ -177,6 +177,7 @@ int main (int argc, char* argv[])
         const juce::String k (argv[i]), v (argv[i + 1]);
         if (k == "--max") maxItems = v.getIntValue();
         else if (k == "--larsnet") withLarsNet = v.getIntValue() != 0;
+        else if (k == "--motor") StemSeparator::setEngine (v == "larsnet" ? StemSeparator::Engine::LarsNet : StemSeparator::Engine::Demucs);
     }
 
     auto items = mode == "--stemgmd" ? stemGmdItems (folder) : idmtItems (folder);
@@ -192,7 +193,7 @@ int main (int argc, char* argv[])
 
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
-    Acc before, now, larsnet;
+    Acc before, now, nowHq, larsnet;
 
     for (const auto& it : items)
     {
@@ -257,10 +258,10 @@ int main (int argc, char* argv[])
         rec.audio = mixBuf;
         const auto mix = monoOf (*mixBuf, n);
 
-        auto pluginStems = [&] (bool continuous, Acc& acc)
+        auto pluginStems = [&] (bool continuous, Acc& acc, SeparationMode mode)
         {
             AnalysisOptions o;
-            o.separation = SeparationMode::Fast;
+            o.separation = mode;
             o.continuousStems = continuous;
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             const auto res = DrumAnalyzer::analyze (rec, o);
@@ -283,8 +284,10 @@ int main (int argc, char* argv[])
             }
             evaluate (acc, est, truth, mix, rest);
         };
-        pluginStems (false, before);
-        pluginStems (true, now);
+        pluginStems (false, before, SeparationMode::Fast);
+        pluginStems (true, now, SeparationMode::Fast);
+        if (withLarsNet && StemSeparator::isModelAvailable())
+            pluginStems (true, nowHq, SeparationMode::HQ);
 
         if (withLarsNet)
         {
@@ -321,8 +324,9 @@ int main (int argc, char* argv[])
         md << juce::String (db (a.sumErr, a.mixE), 1) << " dB | " << juce::String (a.seconds / a.items, 1) << " |\n";
     };
     row ("Recortes (antes)", before);
-    row ("Stems continuos (hoy)", now);
-    row ("LarsNet (referencia)", larsnet);
+    row ("Stems continuos (hoy, FAST)", now);
+    row (juce::String ("Stems continuos HQ (") + StemSeparator::getEngineName (StemSeparator::activeEngine()) + ")", nowHq);
+    row (juce::String ("Red HQ: ") + StemSeparator::getEngineName (StemSeparator::activeEngine()) + " (sus pistas tal cual)", larsnet);
     out.replaceWithText (md);
     std::cout << md;
     return 0;

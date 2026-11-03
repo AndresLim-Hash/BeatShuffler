@@ -1,5 +1,7 @@
 #include "dsp/StemSeparator.h"
 #include "dsp/PluginResources.h"
+#include "dsp/NetCore.h"
+#include "dsp/DemucsNet.h"
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 #include <map>
@@ -14,179 +16,7 @@ namespace
     constexpr double modelRate = 44100.0;
     constexpr int nfft = 4096, hop = 1024, numBins = nfft / 2 + 1, netF = 2048, netT = 512;
 
-    //==============================================================================
-    // Archivo BSNN (pesos en float16)
-
-    float halfToFloat (juce::uint16 h)
-    {
-        const juce::uint32 sign = (juce::uint32) (h & 0x8000u) << 16;
-        const int exponent = (h >> 10) & 0x1f;
-        const juce::uint32 mantissa = h & 0x3ffu;
-
-        if (exponent == 0)
-        {
-            const float v = (float) mantissa * 5.9604644775390625e-8f;   // 2^-24
-            return sign != 0 ? -v : v;
-        }
-
-        juce::uint32 bits;
-        if (exponent == 31)
-            bits = sign | 0x7f800000u | (mantissa << 13);
-        else
-            bits = sign | ((juce::uint32) (exponent + 112) << 23) | (mantissa << 13);
-
-        float f;
-        std::memcpy (&f, &bits, sizeof (f));
-        return f;
-    }
-
-    struct Tensor
-    {
-        std::vector<int> dims;
-        std::vector<float> data;
-        size_t size() const { return data.size(); }
-    };
-
-    using NetTensors = std::map<std::string, Tensor>;
-
-    /** Lee una red (por su nombre: kick, snare...) del archivo. */
-    bool loadNet (const juce::File& file, const std::string& wanted, NetTensors& out, juce::String& error)
-    {
-        juce::FileInputStream in (file);
-        if (! in.openedOk())
-        {
-            error = "no se puede abrir " + file.getFullPathName();
-            return false;
-        }
-
-        char magic[4] {};
-        in.read (magic, 4);
-        if (std::memcmp (magic, "BSNN", 4) != 0 || in.readInt() != 1)
-        {
-            error = "archivo de modelo no valido";
-            return false;
-        }
-
-        auto readString = [&in]
-        {
-            const int len = in.readInt();
-            if (len <= 0 || len > 256) return std::string();
-            std::string s ((size_t) len, '\0');
-            in.read (s.data(), len);
-            return s;
-        };
-
-        const int nets = in.readInt();
-        for (int n = 0; n < nets && ! in.isExhausted(); ++n)
-        {
-            const auto name = readString();
-            const int count = in.readInt();
-            const bool keep = name == wanted;
-
-            for (int t = 0; t < count; ++t)
-            {
-                const auto tname = readString();
-                const int ndim = in.readInt();
-                std::vector<int> dims ((size_t) juce::jmax (0, ndim));
-                size_t total = 1;
-                for (auto& d : dims) { d = in.readInt(); total *= (size_t) juce::jmax (0, d); }
-
-                if (! keep)
-                {
-                    in.skipNextBytes ((juce::int64) total * 2);
-                    continue;
-                }
-
-                std::vector<juce::uint16> half (total);
-                in.read (half.data(), (int) (total * 2));
-                Tensor tensor;
-                tensor.dims = dims;
-                tensor.data.resize (total);
-                for (size_t i = 0; i < total; ++i)
-                    tensor.data[i] = halfToFloat (juce::ByteOrder::swapIfBigEndian (half[i]));
-                out[tname] = std::move (tensor);
-            }
-
-            if (keep)
-                return true;
-        }
-
-        error = "el modelo no tiene la red " + juce::String (wanted);
-        return false;
-    }
-
-    //==============================================================================
-    // Paralelismo simple
-
-    int numWorkers()
-    {
-        return juce::jlimit (1, 16, (int) std::thread::hardware_concurrency() - 1);
-    }
-
-    template <typename Fn>
-    void parallelFor (int count, Fn&& fn)
-    {
-        const int workers = juce::jmin (numWorkers(), count);
-        if (workers <= 1)
-        {
-            for (int i = 0; i < count; ++i) fn (i);
-            return;
-        }
-
-        std::atomic<int> next { 0 };
-        std::vector<std::thread> pool;
-        for (int w = 0; w < workers; ++w)
-            pool.emplace_back ([&] { for (int i = next++; i < count; i = next++) fn (i); });
-        for (auto& t : pool) t.join();
-    }
-
-    //==============================================================================
-    // C[M x N] += A[M x K] * B[K x N]   (B con salto ldb entre filas, C con ldc)
-
-    void gemm (int M, int N, int K, const float* A, const float* B, int ldb, float* C, int ldc)
-    {
-        constexpr int kBlock = 128;
-        int m = 0;
-
-        for (; m + 4 <= M; m += 4)
-        {
-            float* c0 = C + (size_t) m * ldc;
-            float* c1 = c0 + ldc;
-            float* c2 = c1 + ldc;
-            float* c3 = c2 + ldc;
-
-            for (int k0 = 0; k0 < K; k0 += kBlock)
-            {
-                const int k1 = juce::jmin (K, k0 + kBlock);
-                for (int k = k0; k < k1; ++k)
-                {
-                    const float a0 = A[(size_t) m * K + k], a1 = A[(size_t) (m + 1) * K + k];
-                    const float a2 = A[(size_t) (m + 2) * K + k], a3 = A[(size_t) (m + 3) * K + k];
-                    const float* b = B + (size_t) k * ldb;
-                    for (int n = 0; n < N; ++n)
-                    {
-                        const float bv = b[n];
-                        c0[n] += a0 * bv;
-                        c1[n] += a1 * bv;
-                        c2[n] += a2 * bv;
-                        c3[n] += a3 * bv;
-                    }
-                }
-            }
-        }
-
-        for (; m < M; ++m)
-        {
-            float* c = C + (size_t) m * ldc;
-            for (int k = 0; k < K; ++k)
-            {
-                const float a = A[(size_t) m * K + k];
-                const float* b = B + (size_t) k * ldb;
-                for (int n = 0; n < N; ++n)
-                    c[n] += a * b[n];
-            }
-        }
-    }
+    using namespace netcore;
 
     //==============================================================================
     // Capas de la U-Net (todo en formato canal x alto x ancho)
@@ -656,19 +486,105 @@ const char* StemSeparator::getStemName (Stem s)
     return "";
 }
 
+namespace
+{
+    std::atomic<int> chosenEngine { (int) StemSeparator::Engine::Auto };
+
+    /** HQ con nuestra red HTDemucs (x ya en estereo a 44,1 kHz). */
+    bool separateDemucs (const juce::File& modelFile, const std::array<std::vector<float>, 2>& x, double ratio, bool needResample,
+                         int numChannels, int length, StemSeparator::Stems& out,
+                         const std::function<bool (float)>& progress, juce::String* error)
+    {
+        DemucsNet net;
+        juce::String err;
+        if (! net.load (modelFile, err))
+        {
+            if (error != nullptr) *error = err;
+            return false;
+        }
+
+        DemucsNet::Output y;
+        if (! net.separate (x, y, progress))
+            return false;
+
+        // Orden de la red: kick, caja, hi-hat, toms, platos
+        const int stemOfSource[DemucsNet::numSources] = { StemSeparator::Kick, StemSeparator::Snare, StemSeparator::HiHat,
+                                                          StemSeparator::Toms, StemSeparator::Cymbals };
+        for (int src = 0; src < DemucsNet::numSources; ++src)
+        {
+            auto buf = std::make_shared<juce::AudioBuffer<float>> (numChannels, length);
+            for (int outCh = 0; outCh < numChannels; ++outCh)
+            {
+                // Mono: media de los dos canales que da la red (la entrada era el mismo canal dos veces)
+                std::vector<float> ch;
+                if (numChannels == 1)
+                {
+                    ch.resize (y[(size_t) src][0].size());
+                    for (size_t i = 0; i < ch.size(); ++i)
+                        ch[i] = 0.5f * (y[(size_t) src][0][i] + y[(size_t) src][1][i]);
+                }
+                else
+                {
+                    ch = y[(size_t) src][(size_t) juce::jmin (outCh, 1)];
+                }
+                if (needResample)
+                    ch = resample (ch.data(), (int) ch.size(), 1.0 / ratio);
+                auto* dst = buf->getWritePointer (outCh);
+                for (int i = 0; i < length; ++i)
+                    dst[i] = i < (int) ch.size() ? ch[(size_t) i] : 0.0f;
+            }
+            out[(size_t) stemOfSource[src]] = std::move (buf);
+        }
+        return true;
+    }
+}
+
+void StemSeparator::setEngine (Engine e)
+{
+    chosenEngine = (int) e;
+}
+
+StemSeparator::Engine StemSeparator::activeEngine()
+{
+    const auto e = (Engine) chosenEngine.load();
+    if (e != Engine::Auto)
+        return e;
+    if (DemucsNet::findModelFile().existsAsFile())     return Engine::Demucs;
+    if (findPluginResource ("larsnet.bsnn").existsAsFile()) return Engine::LarsNet;
+    return Engine::Auto;
+}
+
+const char* StemSeparator::getEngineName (Engine e)
+{
+    switch (e)
+    {
+        case Engine::Demucs:  return "HTDemucs propia";
+        case Engine::LarsNet: return "LarsNet";
+        case Engine::Auto:    break;
+    }
+    return "ninguno";
+}
+
 juce::File StemSeparator::findModelFile()
 {
-    return findPluginResource ("larsnet.bsnn");
+    switch (activeEngine())
+    {
+        case Engine::Demucs:  return DemucsNet::findModelFile();
+        case Engine::LarsNet: return findPluginResource ("larsnet.bsnn");
+        case Engine::Auto:    break;
+    }
+    return {};
 }
 
 bool StemSeparator::separate (const juce::AudioBuffer<float>& input, double sampleRate, Stems& out,
                               const std::function<bool (float)>& progress, juce::String* error)
 {
     juce::String err;
+    const auto engine = activeEngine();
     const auto modelFile = findModelFile();
     if (! modelFile.existsAsFile())
     {
-        if (error != nullptr) *error = "no se encuentra larsnet.bsnn";
+        if (error != nullptr) *error = "no se encuentra el modelo de separacion (htdemucs_drums.bsnn o larsnet.bsnn)";
         return false;
     }
 
@@ -693,6 +609,9 @@ bool StemSeparator::separate (const juce::AudioBuffer<float>& input, double samp
     const int modelLength = (int) x[0].size();
     if (modelLength < nfft)
         return false;
+
+    if (engine == Engine::Demucs)
+        return separateDemucs (modelFile, x, ratio, needResample, numChannels, length, out, progress, error);
 
     // 2. Espectro
     const auto spec = stft (x, modelLength);

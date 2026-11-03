@@ -1,0 +1,16 @@
+htdemucs_drums.bsnn: red HTDemucs de bateria (5 pistas: kick, caja, hi-hat, toms y platos)
+entrenada por BeatShuffler (noviembre de 2026), solo para uso personal y de investigacion.
+
+Arquitectura: Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Defossez, "Hybrid
+Transformers for Music Source Separation", ICASSP 2023). Codigo original de Meta con licencia
+MIT; la inferencia de este plugin es una reimplementacion propia en C++.
+
+Datos de entrenamiento:
+- StemGMD (A. I. Mezza et al., "Toward Deep Drum Source Separation", 2024), CC BY 4.0:
+  bateria acustica con cada pieza en su pista y golpes sueltos de sus 10 kits.
+- Groove MIDI Dataset (Magenta, Google), CC BY 4.0: ritmos tocados.
+- Grooves MIDI de EZdrummer (Toontrack) de la licencia del usuario.
+- La coleccion de cajas de ritmos del usuario (licencias desconocidas).
+
+Por los grooves de EZdrummer y los samples de cajas de ritmos, estos pesos no se distribuyen:
+uso personal y de investigacion del usuario.

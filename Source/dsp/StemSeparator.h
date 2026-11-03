@@ -10,16 +10,18 @@ namespace bs
 
 /**
     Separacion de alta calidad (modo HQ): divide la grabacion en 5 pistas
-    (kick, caja, toms, hi-hat y platos) con LarsNet, una red neuronal de
-    separacion de bateria (Mezza et al., Politecnico de Milan, 2023; pesos con
-    licencia CC BY-NC 4.0: solo uso no comercial).
+    (kick, caja, toms, hi-hat y platos) con una red neuronal, implementada aqui
+    en C++: no necesita Python, ni GPU, ni conexion. Dos motores:
 
-    La red esta implementada aqui en C++ (STFT, convoluciones y mascaras de
-    Wiener): no necesita Python, ni GPU, ni conexion. Los pesos se leen del
-    archivo larsnet.bsnn (convertido con tools/convert_larsnet.py), que va
-    dentro del plugin (Contents/Resources) o en %APPDATA%/BeatShuffler/models.
+    - Nuestra red HTDemucs de bateria (DemucsNet, htdemucs_drums.bsnn): la que
+      se usa si su modelo esta.
+    - LarsNet (Mezza et al., Politecnico de Milan, 2023; pesos con licencia
+      CC BY-NC 4.0: solo uso no comercial; larsnet.bsnn, convertido con
+      tools/convert_larsnet.py): STFT, U-Nets y mascaras de Wiener.
 
-    Las 5 pistas suman exactamente la mezcla original.
+    Los modelos van dentro del plugin (Contents/Resources) o en
+    %APPDATA%/BeatShuffler/models. Con los dos motores las 5 pistas suman
+    exactamente la mezcla original.
 */
 class StemSeparator
 {
@@ -28,7 +30,14 @@ public:
 
     using Stems = std::array<std::shared_ptr<juce::AudioBuffer<float>>, NumStems>;
 
-    /** Donde esta el modelo (o un File vacio si no se encuentra). */
+    /** Auto: HTDemucs si esta su modelo, si no LarsNet. Las pruebas pueden fijar uno para comparar. */
+    enum class Engine { Auto, Demucs, LarsNet };
+    static void setEngine (Engine e);
+    /** El motor que se usara (Auto ya resuelto; Auto si no hay ningun modelo). */
+    static Engine activeEngine();
+    static const char* getEngineName (Engine e);
+
+    /** Donde esta el modelo del motor activo (o un File vacio si no se encuentra). */
     static juce::File findModelFile();
     static bool isModelAvailable()      { return findModelFile().existsAsFile(); }
 

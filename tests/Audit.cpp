@@ -24,7 +24,7 @@
 //
 // Uso: BeatShufflerAudit <catalog.csv> <29kSamplesDrumsDataset> [--secciones deteccion,recorte,generador]
 //                        [--loops 40] [--md salida.md] [--etiqueta texto] [--modos fast,hq]
-//                        [--escenarios kick+hat,mezcla] [--semilla 0] [--tiradas 10]
+//                        [--escenarios kick+hat,mezcla] [--semilla 0] [--tiradas 10] [--motor demucs|larsnet]
 //   --semilla cambia los loops de cajakick y separacion (para validar con loops que no
 //   se usaron al ajustar); --tiradas, las tiradas por genero e intensidad de fillskit.
 
@@ -2989,6 +2989,7 @@ int main (int argc, char** argv)
         else if (k == "--loops") loopsPerScenario = v.getIntValue();
         else if (k == "--tiradas") kitRolls = v.getIntValue();
         else if (k == "--semilla") seedOffset = v.getIntValue();
+        else if (k == "--motor") StemSeparator::setEngine (v == "larsnet" ? StemSeparator::Engine::LarsNet : StemSeparator::Engine::Demucs);   // red del modo HQ
         else if (k == "--md") mdOut = juce::File (v);
         else if (k == "--etiqueta") tag = v;
         else if (k == "--gmd") gmdRoot = juce::File (v);

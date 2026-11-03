@@ -237,6 +237,93 @@ namespace
         }
     }
 
+    /** Stems continuos desde las pistas de la red HQ (HTDemucs): cada tipo se queda con la pista de
+        su familia desde cada golpe suyo hasta el golpe siguiente de esa familia (de su tipo o de
+        otro, como un hat abierto que corta el cerrado), con un fundido corto en el cambio. Lo que
+        la red pone en una familia sin golpes va al tipo del golpe anterior, de cualquier familia:
+        los stems siguen sumando la grabacion. El loop es circular (antes del primer golpe suena
+        el ultimo). Vacio si algun tipo no tiene pista en la red (cencerro, conga...). */
+    std::map<DrumClass, juce::AudioBuffer<float>> stemsFromNetwork (const StemSeparator::Stems& stems, const std::vector<ContinuousSeparator::Hit>& hits,
+                                                                    int numChannels, int numSamples, double sampleRate)
+    {
+        std::map<DrumClass, juce::AudioBuffer<float>> out;
+        if (hits.empty() || numSamples <= 0)
+            return out;
+        for (const auto& h : hits)
+            if (stemOf (h.cls) < 0)
+                return out;
+
+        for (const auto& h : hits)
+            if (out.count (h.cls) == 0)
+            {
+                out[h.cls].setSize (numChannels, numSamples);
+                out[h.cls].clear();
+            }
+
+        const auto lead = (juce::int64) (0.003 * sampleRate);   // el cambio, justo antes del ataque
+        const int fade = juce::jmax (1, (int) (0.002 * sampleRate));
+
+        for (int f = 0; f < StemSeparator::NumStems; ++f)
+        {
+            const auto& stem = stems[(size_t) f];
+            if (stem == nullptr)
+                continue;
+
+            std::vector<std::pair<juce::int64, DrumClass>> events;
+            for (const auto& h : hits)
+                if (stemOf (h.cls) == f)
+                    events.push_back ({ juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, h.attack - lead), h.cls });
+            if (events.empty())   // familia sin golpes: su sonido sigue al golpe anterior
+                for (const auto& h : hits)
+                    events.push_back ({ juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, h.attack - lead), h.cls });
+            std::sort (events.begin(), events.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+
+            // Dueno de cada muestra (antes del primer golpe, el ultimo: el loop da la vuelta)
+            std::vector<DrumClass> owner ((size_t) numSamples);
+            size_t k = 0;
+            DrumClass current = events.back().second;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                while (k < events.size() && events[k].first <= i)
+                    current = events[k++].second;
+                owner[(size_t) i] = current;
+            }
+
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const float* src = stem->getReadPointer (juce::jmin (ch, stem->getNumChannels() - 1));
+                const int n = juce::jmin (numSamples, stem->getNumSamples());
+                for (int i = 0; i < n; ++i)
+                    out[owner[(size_t) i]].getWritePointer (ch)[i] += src[i];
+
+                // Fundido en cada cambio de dueno (si el golpe vecino no esta mas cerca que el fundido)
+                for (size_t e = 0; e < events.size(); ++e)
+                {
+                    const auto p = events[e].first;
+                    const auto prevPos = e > 0 ? events[e - 1].first : events.back().first - numSamples;
+                    const auto nextPos = e + 1 < events.size() ? events[e + 1].first : events.front().first + numSamples;
+                    if (p - prevPos < fade || nextPos - p < fade)
+                        continue;
+                    const auto before = owner[(size_t) ((p - 1 + numSamples) % numSamples)], after = owner[(size_t) p];
+                    if (before == after)
+                        continue;
+                    for (int j = 0; j < fade; ++j)
+                    {
+                        const int i = (int) ((p - fade / 2 + j + numSamples) % numSamples);
+                        if (i >= n)
+                            continue;
+                        const float a = ((float) j + 0.5f) / (float) fade;
+                        const float v = src[i];
+                        out[owner[(size_t) i]].getWritePointer (ch)[i] -= v;   // quitar la asignacion entera
+                        out[after].getWritePointer (ch)[i] += a * v;
+                        out[before].getWritePointer (ch)[i] += (1.0f - a) * v;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     /** Dos tipos de la misma familia no se separan entre si (no tendria sentido). */
     bool sameFamily (DrumClass a, DrumClass b)
     {
@@ -1865,6 +1952,141 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         if (! report (0.96f, "Separando cada instrumento"))
             return result;
 
+        // HQ con nuestra red: una familia que suena en su pista (kick, caja, hats, toms o platos) pero
+        // sin ningun golpe suyo (p. ej. hats que el detector no separo de la caja) recibe golpes
+        // propios, detectados en esa pista limpia y clasificados dentro de la familia. Sin ellos su
+        // sonido acababa en el carril de otro tipo (stemsFromNetwork: al golpe anterior). Si coincide
+        // con un golpe que ya hay, es una capa suya (mismo inicio), como las del paso 4.
+        const auto slicesBefore = slices;   // si al final no hay stem para todos, se quitan
+        if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+        {
+            const double sr = recording.sampleRate;
+            auto samples = [sr] (double msec) { return (juce::int64) std::lround (msec * 0.001 * sr); };
+            double mixEnergy = 0.0;
+            for (float v : mono) mixEnergy += (double) v * v;
+
+            std::set<int> present;
+            int nextGroup = 0;
+            for (const auto& s : slices)
+            {
+                if (stemOf (s.cls) >= 0) present.insert (stemOf (s.cls));
+                nextGroup = juce::jmax (nextGroup, s.group + 1);
+            }
+
+            std::vector<Slice> added;
+            for (int f = 0; f < StemSeparator::NumStems; ++f)
+            {
+                if (present.count (f) != 0 || stems[(size_t) f] == nullptr)
+                    continue;
+
+                const auto& st = *stems[(size_t) f];
+                std::vector<float> sm ((size_t) numSamples, 0.0f);
+                for (int ch = 0; ch < st.getNumChannels(); ++ch)
+                    for (int i = 0; i < numSamples && i < st.getNumSamples(); ++i)
+                        sm[(size_t) i] += st.getSample (ch, i) / (float) st.getNumChannels();
+                double energy = 0.0;
+                float stemPeak = 0.0f;
+                for (float v : sm)
+                {
+                    energy += (double) v * v;
+                    stemPeak = juce::jmax (stemPeak, std::abs (v));
+                }
+                // A -20 dB de la mezcla o menos: restos, no una familia que suene. En IDMT (sin toms ni
+                // platos) la red pone en esas dos pistas unos -25 dB; los hats de IDMT, unos -8 dB
+                // (estimado con sus niveles: hat 6 dB por debajo del kick, igual que la caja).
+                // Pendiente de ajustar con las auditorias (golpes fantasma frente a golpes perdidos).
+                if (energy < mixEnergy * 1.0e-2)
+                    continue;
+
+                const auto found = OnsetDetector::detect (sm, sr, neural ? detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
+                const auto window = samples (30.0), near = samples (25.0);
+                std::set<juce::int64> layeredOn;
+                juce::int64 previous = -1;
+                for (const auto o : found)
+                {
+                    float local = 0.0f;
+                    for (auto k = o; k < juce::jmin ((juce::int64) numSamples, o + window); ++k)
+                        local = juce::jmax (local, std::abs (sm[(size_t) k]));
+                    if (local < 0.063f * stemPeak)   // a -24 dB del golpe mas fuerte de la pista: restos
+                        continue;
+
+                    const auto attackAt = o + samples (1.0);
+                    const Slice* host = nullptr;
+                    auto best = near;
+                    for (const auto& x : slices)
+                        if (const auto d = std::abs (x.start + x.attack - attackAt); d < best)
+                        {
+                            best = d;
+                            host = &x;
+                        }
+
+                    Slice s;
+                    if (host != nullptr)
+                    {
+                        if (! layeredOn.insert (host->start).second)
+                            continue;   // ya tiene una capa de esta familia
+                        s = *host;
+                    }
+                    else
+                    {
+                        s.start = juce::jmax ((juce::int64) 0, o - samples (5.0));
+                        s.attack = (int) (attackAt - s.start);
+                    }
+                    s.length = juce::jmin ((juce::int64) numSamples - s.start, samples (250.0));
+
+                    // Tipo dentro de la familia, con los rasgos de la pista limpia
+                    const auto features1 = classifier.extract (sm, s.start, s.length, previous >= 0 ? s.start - previous : 0);
+                    auto sc = classifier.classify (features1).scores;
+                    if (neural)
+                        sc = NeuralClassifier::fuse (NeuralClassifier::analyse (model, features1).classes, sc, model.ruleWeight);
+                    DrumClass cls = DrumClass::Count, heard = DrumClass::Count;
+                    float bestScore = -1.0f, heardScore = -1.0f;
+                    for (int c = 0; c < numDrumClasses; ++c)
+                    {
+                        if (stemOf ((DrumClass) c) == f && sc[(size_t) c] > bestScore)
+                        {
+                            bestScore = sc[(size_t) c];
+                            cls = (DrumClass) c;
+                        }
+                        if (sc[(size_t) c] > heardScore)
+                        {
+                            heardScore = sc[(size_t) c];
+                            heard = (DrumClass) c;
+                        }
+                    }
+                    if (cls == DrumClass::Count)
+                        continue;
+                    // La red a veces pone un sonido entero en la pista de otra familia (un kick de
+                    // maquina en la de platos): si el clasificador oye en esta pista lo mismo que el
+                    // golpe que ya hay ahi, es ese golpe y no otro (crearlo le quitaba su sonido). Un
+                    // golpe suelto, sin nada cerca, tiene que sonar a su familia. (Los platos reales
+                    // sobre un kick suelen sonarle a hat: esos si se quedan.)
+                    if (host != nullptr ? stemOf (heard) == stemOf (host->cls) : stemOf (heard) != f)
+                        continue;
+
+                    s.cls = cls;
+                    s.confidence = juce::jlimit (0.0f, 1.0f, bestScore);
+                    s.midiNote = HitClassifier::midiNoteFor (cls, features1);
+                    s.velocity = velocityFor (local);
+                    s.userLabelled = false;
+                    s.variant = DrumVariant::None;
+                    s.reference = -1;
+                    s.pitchHz = 0.0f;
+                    s.electronic = -1.0f;
+                    s.layerStart = host != nullptr ? 0 : -1;   // capa (su sitio en el buffer lo pone el paso de stems)
+                    s.group = nextGroup + (int) cls;
+                    added.push_back (s);
+                    previous = s.start;
+                }
+            }
+
+            if (! added.empty())
+            {
+                slices.insert (slices.end(), added.begin(), added.end());
+                std::stable_sort (slices.begin(), slices.end(), [] (const Slice& a, const Slice& b) { return a.start < b.start; });
+            }
+        }
+
         std::set<juce::int64> layered;
         for (const auto& s : slices)
             if (s.isLayer()) layered.insert (s.start);
@@ -1925,12 +2147,20 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 hits.push_back ({ at, cls, false, spread });
         }
 
-        const auto separated = ContinuousSeparator::separate (audio, recording.sampleRate, hits, options.stemOptions);
+        // HQ con nuestra red: sus pistas; si algun tipo no tiene pista en la red, o con LarsNet, las
+        // plantillas de siempre.
+        std::map<DrumClass, juce::AudioBuffer<float>> separated;
+        if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+            separated = stemsFromNetwork (stems, hits, numChannels, (int) numSamples, recording.sampleRate);
+        if (separated.empty())
+            separated = ContinuousSeparator::separate (audio, recording.sampleRate, hits, options.stemOptions);
         if (! report (0.99f, "Separando cada instrumento"))
             return result;
         // Sin un stem para cada tipo (grabacion demasiado corta) se queda todo como estaba: los golpes
         // no pueden leer de un buffer a medias.
         const bool complete = std::all_of (slices.begin(), slices.end(), [&] (const Slice& s) { return separated.count (s.cls) != 0; });
+        if (! complete)
+            slices = slicesBefore;
         if (complete)
         {
             // Cada tipo: su stem seguido en el buffer de capas, desde el principio del loop y lo que

@@ -113,7 +113,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     separationButtons[1].setTooltip ("FAST: separa los instrumentos que suenan a la vez (kick + hat, caja + crash) usando los golpes limpios de tu grabacion. Al instante");
     separationButtons[2].setTooltip (bs::StemSeparator::isModelAvailable()
         ? "HQ: lo mismo que FAST y, ademas, separa con una red neuronal el kick de la caja cuando en tu grabacion siempre suenan juntos (FAST no puede). Tarda unos segundos"
-        : "HQ: falta el archivo del modelo (larsnet.bsnn). Se usara FAST");
+        : "HQ: falta el archivo del modelo (htdemucs_drums.bsnn o larsnet.bsnn). Se usara FAST");
     separationButtons[3].setTooltip ("STEM: la pista es un solo instrumento (solo caja, solo toms, solo hats...). No separa y todos los golpes son de ese instrumento");
     styleCaption (separationLabel, "SEPARAR CAPAS");
     addAndMakeVisible (separationLabel);

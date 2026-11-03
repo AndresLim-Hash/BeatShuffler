@@ -16,6 +16,7 @@
 */
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "dsp/StemSeparator.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/OnsetNet.h"
 #include <algorithm>
@@ -287,7 +288,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 3)
     {
-        std::cout << "Uso: BeatShufflerGmdEval <carpeta groove> <salida.md> [--particion test] [--compases 8] [--trozos 2] [--max N] [--separacion fast] [--sensibilidad 0.5] [--tipo todos]\n";
+        std::cout << "Uso: BeatShufflerGmdEval <carpeta groove> <salida.md> [--particion test] [--compases 8] [--trozos 2] [--max N] [--separacion fast] [--motor demucs|larsnet] [--sensibilidad 0.5] [--tipo todos]\n";
         return 1;
     }
     const juce::File root { juce::String (argv[1]) };
@@ -305,6 +306,7 @@ int main (int argc, char* argv[])
         else if (k == "--trozos") segmentsPerFile = juce::jmax (1, v.getIntValue());
         else if (k == "--max") maxFiles = v.getIntValue();
         else if (k == "--separacion") sep = v;
+        else if (k == "--motor") StemSeparator::setEngine (v == "larsnet" ? StemSeparator::Engine::LarsNet : StemSeparator::Engine::Demucs);
         else if (k == "--sensibilidad") sensitivity = (float) v.getDoubleValue();
         else if (k == "--tipo") type = v;
         else if (k == "--detector") detectorOnly = v == "solo";

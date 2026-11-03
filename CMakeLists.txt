@@ -42,6 +42,7 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/UserLearning.cpp
     Source/dsp/ReferenceLibrary.cpp
     Source/dsp/StemSeparator.cpp
+    Source/dsp/DemucsNet.cpp
     Source/dsp/LayerSeparator.cpp
     Source/dsp/ContinuousSeparator.cpp
     Source/dsp/DrumAnalyzer.cpp
@@ -92,10 +93,10 @@ target_link_libraries(BeatShuffler
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-# Recursos que van dentro del plugin (Contents/Resources): modelo de separacion HQ
-# (LarsNet, CC BY-NC 4.0) y biblioteca de referencias de la IA.
+# Recursos que van dentro del plugin (Contents/Resources): modelos de separacion HQ
+# (nuestra HTDemucs de bateria y LarsNet, CC BY-NC 4.0) y biblioteca de referencias de la IA.
 set(BEATSHUFFLER_RESOURCES)
-foreach(res larsnet.bsnn LARSNET_LICENSE.txt references.bsref)
+foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt larsnet.bsnn LARSNET_LICENSE.txt references.bsref)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
         list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
     endif()
@@ -281,9 +282,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # HTDemucs en C++ frente a PyTorch, capa a capa (referencias de train/referencias_cpp.py).
+    juce_add_console_app(BeatShufflerDemucsCheck PRODUCT_NAME "BeatShufflerDemucsCheck")
+    target_sources(BeatShufflerDemucsCheck PRIVATE tests/DemucsCheck.cpp Source/dsp/DemucsNet.cpp)
+    target_include_directories(BeatShufflerDemucsCheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerDemucsCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(BeatShufflerDemucsCheck
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Comprueba la separacion HQ con mezclas de golpes reales.
     juce_add_console_app(BeatShufflerSepCheck PRODUCT_NAME "BeatShufflerSepCheck")
-    target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp)
+    target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp Source/dsp/DemucsNet.cpp)
     target_include_directories(BeatShufflerSepCheck PRIVATE Source)
     target_compile_definitions(BeatShufflerSepCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(BeatShufflerSepCheck
