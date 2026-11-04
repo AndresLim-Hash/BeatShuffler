@@ -8,6 +8,7 @@
 #include "gen/PatternGenerator.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/AudioFileLoader.h"
+#include <map>
 
 class BeatShufflerProcessor : public juce::AudioProcessor,
                               private juce::Timer
@@ -154,6 +155,8 @@ private:
     void startAnalysis();
     void installRecording (bs::Recording&&);
     void finishFileLoad();
+    void rememberCurrentMode();
+    bool restoreMode (bs::SeparationMode);
     void rebuildPlayback();
     void performEdit (EditState after, const juce::String& actionName);
     void restoreEditState (const EditState& state);
@@ -206,6 +209,19 @@ private:
     juce::String analysisStatus, analysisNote;
     int separatedHits = 0, falseHitsRemoved = 0;
     bs::SeparationMode separation = bs::SeparationMode::Fast;
+
+    /** Lo que se generaba con cada modo de separacion, para volver a el sin generarlo otra vez. Solo
+        en memoria y solo para la grabacion actual: el proyecto guarda el modo activo. */
+    struct ModeResult
+    {
+        float sensitivity = 0.5f;
+        std::vector<bs::Slice> slices;
+        std::shared_ptr<juce::AudioBuffer<float>> layers;
+        bs::Pattern pattern;
+        juce::String note;
+        int separatedHits = 0, falseHitsRemoved = 0;
+    };
+    std::map<bs::SeparationMode, ModeResult> modeResults;
 
     // Archivo cargandose: mientras tanto no se analiza lo anterior (el hilo lo protege analysisLock)
     bool loadingFile = false;

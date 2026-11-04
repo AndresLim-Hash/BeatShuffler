@@ -783,6 +783,10 @@ private:
                 dropping();
                 break;
 
+            case 25:
+                modeMemory();
+                break;
+
             default:
                 log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
                 outDir.getChildFile ("resumen.txt").replaceWithText (log);
@@ -801,6 +805,166 @@ private:
             juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
         }
         return true;
+    }
+
+    /** Volver a un modo de separacion ya generado no genera nada. */
+    void modeMemory()
+    {
+        const auto dir = outDir.getChildFile ("modos");
+        dir.deleteRecursively();
+        dir.createDirectory();
+
+        const auto write = [&] (const juce::String& name, int bars)
+        {
+            const auto samples = makeSong (bars);
+            const int length = (int) std::llround (bars * 4 * spq);
+            juce::AudioBuffer<float> audio (2, length);
+            for (int ch = 0; ch < 2; ++ch)
+                audio.copyFrom (ch, 0, samples.data(), length);
+
+            const auto file = dir.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            const auto options = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24);
+            if (auto writer = wav.createWriterFor (stream, options))
+                writer->writeFromAudioSampleBuffer (audio, 0, length);
+            return file;
+        };
+
+        FakePlayHead head;
+        auto plugin = std::make_unique<BeatShufflerProcessor>();
+        plugin->setPlayHead (&head);
+        plugin->setPlayConfigDetails (2, 2, sr, blockSize);
+        plugin->prepareToPlay (sr, blockSize);
+
+        const auto loudest = [&]
+        {
+            float peak = 0.0f;
+            for (int i = 0; i < 400; ++i)
+            {
+                juce::AudioBuffer<float> buffer (2, blockSize);
+                buffer.clear();
+                juce::MidiBuffer midi;
+                plugin->processBlock (buffer, midi);
+                head.samplePos += blockSize;
+                peak = juce::jmax (peak, buffer.getMagnitude (0, blockSize));
+            }
+            return peak;
+        };
+        const auto idle = [&] { return waitFor ([&] { return ! plugin->isAnalyzing(); }, 120.0); };
+        const auto starts = [&]
+        {
+            std::vector<juce::int64> list;
+            for (const auto& s : plugin->getSession().slices)
+                list.push_back (s.audioStart());
+            return list;
+        };
+        // Cambia de modo y dice si ha hecho falta generar, y cuanto ha tardado
+        const auto change = [&] (bs::SeparationMode m, double& ms)
+        {
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            plugin->setSeparation (m);
+            ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            return plugin->isAnalyzing();
+        };
+
+        double ms = 0.0;
+        plugin->loadAudioFile (write ("Modos_" + juce::String (bpm, 0) + ".wav", 8));
+        idle();
+        const auto fastStarts = starts();
+        const auto fastLayers = plugin->getSession().recording.layers;
+        const auto fastHits = plugin->getPattern().hits.size();
+
+        report (change (bs::SeparationMode::HQ, ms), "la primera vez en HQ se genera");
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        idle();
+        const auto hqSeconds = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+        const auto hqStarts = starts();
+        const auto hqLayers = plugin->getSession().recording.layers;
+        const auto hqHits = plugin->getPattern().hits.size();
+        report (hqLayers != fastLayers, "HQ deja su propio audio");
+
+        const bool backToFast = change (bs::SeparationMode::Fast, ms);
+        report (! backToFast && starts() == fastStarts && plugin->getSession().recording.layers == fastLayers
+                    && plugin->getPattern().hits.size() == fastHits,
+                "volver a FAST no genera nada: " + juce::String (ms, 1) + " ms");
+        report (loudest() > 0.05f, "y suena");
+
+        const bool backToHq = change (bs::SeparationMode::HQ, ms);
+        report (! backToHq && starts() == hqStarts && plugin->getSession().recording.layers == hqLayers
+                    && plugin->getPattern().hits.size() == hqHits,
+                "volver a HQ no genera nada: " + juce::String (ms, 1) + " ms (generar tardo " + juce::String (hqSeconds, 1) + " s)");
+        report (loudest() > 0.05f, "y suena");
+
+        // Lo editado en un modo sigue ahi al volver
+        auto edited = plugin->getPattern();
+        edited.hits.pop_back();
+        plugin->applyPatternEdit (edited, "prueba");
+        plugin->setSliceClass (0, bs::DrumClass::Cowbell);
+        change (bs::SeparationMode::Fast, ms);
+        change (bs::SeparationMode::HQ, ms);
+        report (plugin->getPattern().hits.size() == hqHits - 1 && plugin->getSession().slices[0].cls == bs::DrumClass::Cowbell,
+                "las ediciones de un modo se conservan al volver a el");
+
+        // Generando un modo nuevo, volver a uno hecho lo cancela y no pisa nada luego
+        change (bs::SeparationMode::Off, ms);
+        const bool cancelled = ! change (bs::SeparationMode::Fast, ms);
+        waitFor ([] { return false; }, 3.0);
+        report (cancelled && ! plugin->isAnalyzing() && starts() == fastStarts, "volver a un modo hecho mientras se genera otro");
+
+        // La dado y las propuestas no se quedan a medias
+        plugin->makeCandidates();
+        const auto beforeCandidates = plugin->getNumCandidates();
+        change (bs::SeparationMode::HQ, ms);
+        report (beforeCandidates > 0 && plugin->getNumCandidates() == 0 && ! plugin->isAnalyzing(), "las propuestas del dado se cierran al cambiar de modo");
+        change (bs::SeparationMode::Fast, ms);
+        report (plugin->getPattern().hits.size() == fastHits, "y no se guardan como si fueran el patron");
+
+        // Con otra sensibilidad lo guardado ya no vale
+        plugin->setSensitivity (0.7f);
+        idle();
+        report (change (bs::SeparationMode::HQ, ms), "con otra sensibilidad se vuelve a generar");
+        idle();
+        plugin->setSensitivity (0.5f);
+        idle();
+
+        // Reabrir el proyecto: el modo activo sigue, y lo demas se genera si hace falta
+        {
+            juce::MemoryBlock state;
+            plugin->getStateInformation (state);
+            BeatShufflerProcessor reloaded;
+            reloaded.setStateInformation (state.getData(), (int) state.getSize());
+            reloaded.setSeparation (bs::SeparationMode::Fast);
+            report (reloaded.isAnalyzing(), "lo guardado en memoria no va al proyecto: al reabrir se genera");
+            reloaded.setSeparation (bs::SeparationMode::HQ);
+        }
+
+        // Otro audio: no se mezcla con lo anterior
+        plugin->setSeparation (bs::SeparationMode::Fast);
+        idle();
+        plugin->setSeparation (bs::SeparationMode::HQ);
+        idle();
+        plugin->loadAudioFile (write ("Otro_" + juce::String (bpm, 0) + ".wav", 2));
+        idle();
+        report (change (bs::SeparationMode::Fast, ms) && idle() && plugin->getSession().recording.bars == 2,
+                "un audio nuevo no aprovecha lo del anterior");
+
+        // Cambiar de modo mientras carga un archivo no lo pierde
+        change (bs::SeparationMode::HQ, ms);
+        idle();
+        plugin->loadAudioFile (write ("Carga_" + juce::String (bpm, 0) + ".wav", 4));
+        plugin->setSeparation (bs::SeparationMode::Fast);
+        report (idle() && plugin->getSession().recording.bars == 4, "cambiar de modo mientras carga un archivo no lo pierde");
+
+        // Cuanta memoria ocupa cada modo
+        plugin->loadAudioFile (write ("Largo_" + juce::String (bpm, 0) + ".wav", 32));
+        idle();
+        const auto layers = plugin->getSession().recording.layers;
+        const double mb = layers != nullptr ? (double) layers->getNumChannels() * layers->getNumSamples() * 4.0 / (1024.0 * 1024.0) : 0.0;
+        report (mb < 1024.0, "memoria de un modo con " + juce::String (plugin->getSession().recording.audio->getNumSamples() / sr, 0) + " s de audio: " + juce::String (mb, 0) + " MB");
+
+        plugin = nullptr;
+        dir.deleteRecursively();
     }
 
     /** Soltar clips en la ventana: pasa por el mismo camino que un arrastre real del sistema. */

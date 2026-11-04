@@ -345,9 +345,90 @@ void BeatShufflerProcessor::setSeparation (bs::SeparationMode m)
 {
     if (m == separation)
         return;
+
+    rememberCurrentMode();
     separation = m;
-    if (session.recording.isValid())
+
+    if (session.recording.isValid() && ! restoreMode (m))
         startAnalysis();
+}
+
+void BeatShufflerProcessor::rememberCurrentMode()
+{
+    {
+        const juce::ScopedLock lock (analysisLock);
+
+        // Mientras se analiza, lo que hay en la sesion no es de este modo ni de esta sensibilidad.
+        if (analysisRunning)
+            return;
+    }
+
+    if (session.slices.empty())
+        return;
+
+    ModeResult result;
+    result.sensitivity = sensitivity;
+    result.slices = session.slices;
+    result.layers = session.recording.layers;
+    result.pattern = candidates.empty() ? session.pattern : candidateBase;
+    result.note = analysisNote;
+    result.separatedHits = separatedHits;
+    result.falseHitsRemoved = falseHitsRemoved;
+
+    // Las capas son varias copias de la grabacion: con audios muy largos no se guarda todo.
+    constexpr juce::int64 budget = 1024LL * 1024 * 1024;
+    const auto bytes = [] (const ModeResult& r)
+    {
+        return r.layers != nullptr ? (juce::int64) r.layers->getNumChannels() * r.layers->getNumSamples() * (juce::int64) sizeof (float) : 0;
+    };
+
+    modeResults.erase (separation);
+    juce::int64 total = bytes (result);
+
+    for (const auto& kept : modeResults)
+        total += bytes (kept.second);
+
+    if (total > budget)
+        modeResults.clear();
+
+    if (bytes (result) <= budget)
+        modeResults[separation] = std::move (result);
+}
+
+bool BeatShufflerProcessor::restoreMode (bs::SeparationMode m)
+{
+    const auto found = modeResults.find (m);
+
+    if (found == modeResults.end() || std::abs (found->second.sensitivity - sensitivity) >= 1.0e-4f)
+        return false;
+
+    {
+        const juce::ScopedLock lock (analysisLock);
+
+        // Un archivo que esta llegando sustituira a esta grabacion
+        if (loadingFile)
+            return false;
+
+        ++analysisJobId;                // lo que se estuviera generando ya no hace falta
+        analysisRunning = false;
+    }
+
+    const auto& result = found->second;
+    evolving = false;
+    genSettings.evolve = false;
+    candidates.clear();
+    activeCandidate = -1;
+    recentRolls.clear();
+    session.slices = result.slices;
+    session.recording.layers = result.layers;
+    session.pattern = result.pattern;
+    analysisNote = result.note;
+    separatedHits = result.separatedHits;
+    falseHitsRemoved = result.falseHitsRemoved;
+    undoManager.clearUndoHistory();
+    ++sessionVersion;
+    rebuildPlayback();
+    return true;
 }
 
 juce::String BeatShufflerProcessor::getAnalysisStatus() const
@@ -697,6 +778,7 @@ void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
     session.slices.clear();
     session.pattern = {};
     session.selectionStart = session.selectionEnd = 0.0;
+    modeResults.clear();
     tempoSource.clear();
     undoManager.clearUndoHistory();
     ++sessionVersion;
@@ -824,6 +906,7 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     if (bs::SessionIO::fromValueTree (tree.getChildWithName ("Session"), loaded))
     {
         session = std::move (loaded);
+        modeResults.clear();
         recentRolls.clear();
 
         // Proyectos guardados antes de existir el editor: patron original.
