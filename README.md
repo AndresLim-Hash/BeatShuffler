@@ -6,9 +6,10 @@ Plugin VST3 (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta
 
 | Hecho | Pendiente |
 |---|---|
-| Grabación sincronizada de 2, 4, 8 o 16 compases, empezando en el compás | Subir el proyecto a GitHub para que compile el Mac (ver *Mac*) |
+| Grabación sincronizada de 2, 4, 8 o 16 compases, empezando en el compás | Reentrenar la red HQ con las librerías nuevas |
 | **IA local** (sin conexión): 23 familias, 21 variantes, acústico/electrónico y descarte de golpes falsos, entrenada con ~63.000 samples | |
-| **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (red LarsNet en C++) | |
+| **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (nuestra red HTDemucs en C++) | |
+| **Stems continuos**: cada instrumento en su pista a lo largo de todo el loop, que suman la grabación | |
 | **Aprende de tus correcciones** y puede corregir todos los golpes iguales de una vez | |
 | Reproducción sincronizada, con corte por instrumento y fundidos cruzados que no tocan el ataque (el recorte empieza 2 ms antes de donde sube el golpe) | |
 | Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
@@ -55,10 +56,10 @@ Clic derecho en un golpe → elige el tipo. Con **Todos los iguales (N golpes)**
 |---|---|
 | **NO** | Cada golpe tal cual |
 | **FAST** | Aprende el sonido de cada instrumento de sus golpes limpios en tu propia grabación y separa los golpes con capas (NMF con plantillas + máscaras de Wiener). Rápido |
-| **HQ** | Lo mismo que FAST y, además, separa con **LarsNet** (kick, caja, toms, hi-hat, platos; una red de separación implementada en C++ dentro del plugin) el kick de la caja (o de las palmas) cuando en tu grabación siempre suenan juntos y FAST no puede separarlos. Cada capa de LarsNet se comprueba en su pista antes de usarla; LarsNet no cambia qué instrumento es cada golpe, y hat y platos sobre un kick se separan como en FAST (la pista de hat de LarsNet se quedaba con el clic del kick). Tarda unos segundos (unos 4 s por cada 12 s de audio) |
+| **HQ** | Separa toda la grabación con **nuestra red** (HTDemucs entrenada para batería e implementada en C++ dentro del plugin) en kick, caja, toms, hi-hat y platos, y saca los stems de esas pistas. Es el modo de mejor calidad y funciona a cualquier frecuencia de muestreo (el plugin convierte a 44,1 kHz para la red y vuelve, sin que los stems dejen de sumar la grabación). Corre en segundo plano con la mitad de los hilos del procesador, para dejar los demás al DAW; se puede cancelar y tarda menos de lo que dura la grabación. Si no encuentra el modelo usa **LarsNet** |
 | **STEM** | La grabación es **un solo instrumento** (una pista de caja, de toms, de hats...): no se separan capas y todos los golpes quedan en la misma familia (la de la mayoría). Evita, por ejemplo, que un tom grave salga como kick |
 
-Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) y las capas suman exactamente el golpe original. Caja y hat cerrado se separan siempre con el método FAST (LarsNet los mezcla).
+Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) y las capas suman exactamente el golpe original. Con LarsNet como respaldo, caja y hat cerrado se separan con el método FAST (LarsNet los mezcla).
 
 El hat que suena **a la vez que el kick** se busca también cuando la red no lo ve: se mide en los agudos (5-16 kHz, a partir de ~10 ms, donde el kick ya casi no suena) contra los hats limpios de la grabación. Así funciona aunque **todos** los kicks lleven un hat encima. Las **notas fantasma** de caja se buscan con un pase más sensible y solo se aceptan si tienen el timbre de la caja grabada; los golpes suaves que la red llamaba tom o timbal y suenan como la caja pasan a ser caja.
 
@@ -66,7 +67,20 @@ El hat que suena **a la vez que el kick** se busca también cuando la red no lo 
 
 **Grooves y fills de la biblioteca MIDI de EZdrummer** (ronda 3): 1.632 grooves y 2.438 fills tocados, elegidos de los 175.603 MIDI de la carpeta de EZdrummer del usuario (Toontrack, Groove Monkee, Platinum Samples, Ugritone...), van dentro del plugin como datos (`Source/gen/LibraryGrooves.inc` y `LibraryFills.inc`, generados con `tools/midilib/`). Son contenido comercial con licencia del usuario: **solo uso privado; no distribuir el plugin compilado ni el repositorio**. Ver `docs/BIBLIOTECA_MIDI_RONDA3.md`.
 
-LarsNet: A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen licencia **CC BY-NC 4.0: solo uso no comercial**. Van dentro del plugin (`BeatShuffler.vst3/Contents/Resources/larsnet.bsnn`, convertidos con `tools/convert_larsnet.py`).
+**Calidad de los stems** (`BeatShufflerStemEval`; SDR en dB frente a la pista real, más es mejor):
+
+| | Kick | Caja | Hat | Tom |
+|---|---|---|---|---|
+| IDMT-SMT-Drums, 60 grabaciones, FAST | 15,2 | 2,9 | 3,0 | – |
+| IDMT-SMT-Drums, 60 grabaciones, HQ | **20,3** | **7,9** | **8,2** | – |
+| StemGMD, 80 grabaciones no vistas, FAST | 22,1 | 20,8 | 3,3 | 7,5 |
+| StemGMD, 80 grabaciones no vistas, HQ | **27,2** | **23,6** | **5,1** | **15,7** |
+
+Límite conocido: con kicks sueltos de máquina la red mete algunos enteros en la pista del hat o de los platos; se ataca con datos de entrenamiento, no con reglas.
+
+Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`).
+
+LarsNet (respaldo): A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen licencia **CC BY-NC 4.0: solo uso no comercial**. Van dentro del plugin (`BeatShuffler.vst3/Contents/Resources/larsnet.bsnn`, convertidos con `tools/convert_larsnet.py`).
 
 ## Interfaz
 
@@ -186,7 +200,7 @@ El Mac se compila en GitHub con `.github/workflows/build.yml`: binario universal
 
 Para ponerlo en marcha (una vez):
 1. Instala [Git](https://git-scm.com/download/win) (incluye Git LFS) o GitHub Desktop.
-2. Crea un repositorio **privado** en GitHub (el modelo HQ de LarsNet tiene licencia no comercial) y sube esta carpeta. Los modelos van en Git LFS (`.gitattributes`); JUCE no se sube: GitHub lo descarga en la versión fijada.
+2. Crea un repositorio **privado** en GitHub (los modelos de HQ son de uso personal y no comercial) y sube esta carpeta. Los modelos van en Git LFS (`.gitattributes`); JUCE no se sube: GitHub lo descarga en la versión fijada.
 3. En la pestaña *Actions* aparece la compilación; al terminar, descarga `BeatShuffler-macOS`.
 
 Instalar en el Mac: descomprime el zip y, en Terminal dentro de esa carpeta, `bash install-mac.sh` (copia el VST3 y el AU a tu usuario y quita la marca de "descargado de internet").

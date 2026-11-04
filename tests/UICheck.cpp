@@ -484,6 +484,20 @@ private:
                             && reloaded.getViewMode() == BeatShufflerProcessor::ViewMode::Lanes
                             && std::abs (reloaded.getGroove().swing - 0.3f) < 1.0e-6,
                         "al reabrir el proyecto se recupera la edicion, la vista y el swing");
+
+                // Quitar el plugin a mitad de un analisis HQ: se cancela, no se espera a que acabe
+                {
+                    auto closing = std::make_unique<BeatShufflerProcessor>();
+                    closing->setStateInformation (state.getData(), (int) state.getSize());
+                    closing->setSeparation (bs::SeparationMode::HQ);
+                    juce::Thread::sleep (1500);
+                    const bool wasRunning = closing->isAnalyzing();
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    closing.reset();
+                    const auto seconds = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+                    report (wasRunning && seconds < 8.0, "quitar el plugin a mitad de un analisis HQ: se cierra en "
+                                                             + juce::String (seconds, 1) + " s");
+                }
                 break;
             }
 

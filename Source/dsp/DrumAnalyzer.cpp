@@ -249,9 +249,37 @@ namespace
         std::map<DrumClass, juce::AudioBuffer<float>> out;
         if (hits.empty() || numSamples <= 0)
             return out;
+
+        // La percusion no tiene pista en la red: cada golpe se queda con la que mas suena en su ataque
+        // (un timbal suele caer en la de toms). Sin esto, un solo golpe de percusion en todo el loop
+        // dejaba toda la grabacion sin las pistas de la red.
+        std::vector<int> family;
+        family.reserve (hits.size());
         for (const auto& h : hits)
-            if (stemOf (h.cls) < 0)
+        {
+            int best = stemOf (h.cls);
+            if (best < 0)
+            {
+                const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, h.attack);
+                const int count = juce::jmin (numSamples - from, (int) (0.05 * sampleRate));
+                float loudest = -1.0f;
+                for (int f = 0; f < StemSeparator::NumStems; ++f)
+                    if (stems[(size_t) f] != nullptr && count > 0)
+                    {
+                        float energy = 0.0f;
+                        for (int ch = 0; ch < stems[(size_t) f]->getNumChannels(); ++ch)
+                            energy += stems[(size_t) f]->getRMSLevel (ch, from, juce::jmin (count, stems[(size_t) f]->getNumSamples() - from));
+                        if (energy > loudest)
+                        {
+                            loudest = energy;
+                            best = f;
+                        }
+                    }
+            }
+            if (best < 0)
                 return out;
+            family.push_back (best);
+        }
 
         for (const auto& h : hits)
             if (out.count (h.cls) == 0)
@@ -270,9 +298,9 @@ namespace
                 continue;
 
             std::vector<std::pair<juce::int64, DrumClass>> events;
-            for (const auto& h : hits)
-                if (stemOf (h.cls) == f)
-                    events.push_back ({ juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, h.attack - lead), h.cls });
+            for (size_t i = 0; i < hits.size(); ++i)
+                if (family[i] == f)
+                    events.push_back ({ juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, hits[i].attack - lead), hits[i].cls });
             if (events.empty())   // familia sin golpes: su sonido sigue al golpe anterior
                 for (const auto& h : hits)
                     events.push_back ({ juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, h.attack - lead), h.cls });
@@ -2147,7 +2175,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 hits.push_back ({ at, cls, false, spread });
         }
 
-        // HQ con nuestra red: sus pistas; si algun tipo no tiene pista en la red, o con LarsNet, las
+        // HQ con nuestra red: sus pistas; con LarsNet, o si no se pueden usar, las
         // plantillas de siempre.
         std::map<DrumClass, juce::AudioBuffer<float>> separated;
         if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)

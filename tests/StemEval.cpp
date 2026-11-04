@@ -11,8 +11,10 @@
     todas las grabaciones. Metodos: recortes (antes de los stems continuos), stems continuos del
     plugin en FAST y en HQ, y la red HQ (HTDemucs propia o LarsNet) con sus pistas tal cual.
 
-    Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet]
-         BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet]
+    Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet] [--fs Hz]
+         BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet] [--fs Hz]
+         BeatShufflerStemEval --carpeta <carpeta prueba5 de ingerir.py> <salida.md> [...]   (cada subcarpeta: kick, snare, hihat, toms, cymbals .flac)
+         --fs: pasa todo el audio a esa frecuencia antes de analizarlo, como en una sesion del DAW a esa frecuencia.
 */
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -59,6 +61,8 @@ namespace
         int items = 0;
     };
 
+    double forcedRate = 0.0;   // --fs
+
     std::unique_ptr<juce::AudioBuffer<float>> load (juce::AudioFormatManager& fm, const juce::File& f, double& sr)
     {
         std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
@@ -67,6 +71,17 @@ namespace
         sr = r->sampleRate;
         auto b = std::make_unique<juce::AudioBuffer<float>> ((int) r->numChannels, (int) r->lengthInSamples);
         r->read (b.get(), 0, (int) r->lengthInSamples, 0, true, true);
+
+        if (forcedRate > 0.0 && std::abs (forcedRate - sr) > 0.5)
+        {
+            std::vector<std::vector<float>> channels;
+            for (int ch = 0; ch < b->getNumChannels(); ++ch)
+                channels.push_back (StemSeparator::resampled (b->getReadPointer (ch), b->getNumSamples(), sr, forcedRate));
+            b->setSize (b->getNumChannels(), (int) channels[0].size());
+            for (int ch = 0; ch < b->getNumChannels(); ++ch)
+                b->copyFrom (ch, 0, channels[(size_t) ch].data(), b->getNumSamples());
+            sr = forcedRate;
+        }
         return b;
     }
 
@@ -135,6 +150,25 @@ namespace
         return items;
     }
 
+    juce::Array<Item> folderItems (const juce::File& root)
+    {
+        // <root>/<nombre>/{kick,snare,hihat,toms,cymbals}.flac (ingerir.py)
+        const char* stems[numGroups] = { "kick", "snare", "hihat", "toms", "cymbals" };
+        juce::Array<Item> items;
+        auto folders = root.findChildFiles (juce::File::findDirectories, false);
+        folders.sort();
+        for (const auto& d : folders)
+        {
+            Item it;
+            it.name = d.getFileName();
+            for (int g = 0; g < numGroups; ++g)
+                if (auto f = d.getChildFile (juce::String (stems[g]) + ".flac"); f.existsAsFile())
+                    it.parts[(size_t) g].add (f);
+            items.add (it);
+        }
+        return items;
+    }
+
     juce::Array<Item> idmtItems (const juce::File& audio)
     {
         juce::Array<Item> items;
@@ -178,9 +212,10 @@ int main (int argc, char* argv[])
         if (k == "--max") maxItems = v.getIntValue();
         else if (k == "--larsnet") withLarsNet = v.getIntValue() != 0;
         else if (k == "--motor") StemSeparator::setEngine (v == "larsnet" ? StemSeparator::Engine::LarsNet : StemSeparator::Engine::Demucs);
+        else if (k == "--fs") forcedRate = v.getDoubleValue();
     }
 
-    auto items = mode == "--stemgmd" ? stemGmdItems (folder) : idmtItems (folder);
+    auto items = mode == "--stemgmd" ? stemGmdItems (folder) : mode == "--carpeta" ? folderItems (folder) : idmtItems (folder);
     if (maxItems > 0 && items.size() > maxItems)
     {
         // repartidos por toda la lista (todos los kits y baterias)
@@ -312,7 +347,7 @@ int main (int argc, char* argv[])
     }
 
     juce::String md;
-    md << "## " << (mode == "--stemgmd" ? "StemGMD, sesion de evaluacion" : "IDMT-SMT-Drums (loops con pistas separadas)") << " (" << before.items << " grabaciones)\n\n"
+    md << "## " << (mode == "--stemgmd" ? "StemGMD, sesion de evaluacion" : mode == "--carpeta" ? "Carpeta de prueba del usuario" : "IDMT-SMT-Drums (loops con pistas separadas)") << " (" << before.items << " grabaciones)\n\n"
        << "SDR de cada stem frente a su pista real, en toda la grabacion (dB, mas es mejor). Suma: los stems juntos frente a la mezcla.\n\n"
        << "| Metodo | Kick | Caja | Hat | Tom | Platos | Suma | Analisis (s por grabacion) |\n|---|---|---|---|---|---|---|---|\n";
     auto row = [&] (const juce::String& name, const Acc& a)

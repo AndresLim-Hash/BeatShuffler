@@ -52,7 +52,14 @@ BeatShufflerProcessor::BeatShufflerProcessor()
 BeatShufflerProcessor::~BeatShufflerProcessor()
 {
     stopTimer();
-    analysisPool.removeAllJobs (true, 10000);
+
+    // Un analisis en marcha usa este objeto: se le cancela (HQ para al acabar el segmento que tiene
+    // entre manos) y se le espera sin limite, porque seguir sin el destruiria lo que aun esta usando.
+    {
+        const juce::ScopedLock lock (analysisLock);
+        ++analysisJobId;
+    }
+    analysisPool.removeAllJobs (true, -1);
 }
 
 //==============================================================================

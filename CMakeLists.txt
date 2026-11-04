@@ -294,6 +294,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
+    # HQ con la red como lo usa un DAW: frecuencias de muestreo, casos limite, cancelacion y memoria.
+    juce_add_console_app(BeatShufflerHqCheck PRODUCT_NAME "BeatShufflerHqCheck")
+    target_sources(BeatShufflerHqCheck PRIVATE tests/HqCheck.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerHqCheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerHqCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerHqCheck
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Comprueba la separacion HQ con mezclas de golpes reales.
     juce_add_console_app(BeatShufflerSepCheck PRODUCT_NAME "BeatShufflerSepCheck")
     target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp Source/dsp/DemucsNet.cpp)

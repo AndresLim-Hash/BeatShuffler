@@ -8,7 +8,12 @@ $source = Join-Path $PSScriptRoot "BeatShuffler.vst3"
 if (-not (Test-Path $source)) {
     $source = Join-Path $PSScriptRoot "build\BeatShuffler_artefacts\Release\VST3\BeatShuffler.vst3"
 }
-$targetDir = Join-Path $env:CommonProgramFiles "VST3"
+$vst3Root = Join-Path $env:CommonProgramFiles "VST3"
+
+# Si ya esta instalado en alguna subcarpeta, se sustituye ahi: dos copias salen repetidas en el DAW.
+$existing = Get-ChildItem -Path $vst3Root -Recurse -Directory -Filter "BeatShuffler.vst3" -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path (Join-Path $_.FullName "Contents") } | Select-Object -First 1
+$targetDir = if ($existing) { $existing.Parent.FullName } else { $vst3Root }
 $target = Join-Path $targetDir "BeatShuffler.vst3"
 
 if (-not (Test-Path $source)) {
@@ -21,6 +26,15 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
 if (-not $isAdmin) {
     Write-Host "Hace falta abrir PowerShell como administrador para escribir en $targetDir" -ForegroundColor Yellow
     exit 1
+}
+
+$binary = Join-Path $target "Contents\x86_64-win\BeatShuffler.vst3"
+if (Test-Path $binary) {
+    try { [IO.File]::Open($binary, 'Open', 'ReadWrite', 'None').Close() }
+    catch {
+        Write-Host "El plugin esta en uso: cierra el DAW y vuelve a ejecutar esto." -ForegroundColor Yellow
+        exit 1
+    }
 }
 
 New-Item -ItemType Directory -Force $targetDir | Out-Null

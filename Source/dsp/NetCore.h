@@ -8,6 +8,16 @@
 #include <thread>
 #include <vector>
 
+#if defined (_M_X64) || defined (__x86_64__)
+ #define BEATSHUFFLER_GEMM_AVX2 1
+ #include <immintrin.h>
+ #if defined (__clang__) || defined (__GNUC__)
+  #define BEATSHUFFLER_TARGET_AVX2 __attribute__ ((target ("avx2,fma")))
+ #else
+  #define BEATSHUFFLER_TARGET_AVX2
+ #endif
+#endif
+
 namespace bs::netcore
 {
 
@@ -120,9 +130,11 @@ inline bool loadNet (const juce::File& file, const std::string& wanted, NetTenso
 //==============================================================================
 // Paralelismo simple
 
+/** La mitad de los hilos: deja libres los del DAW. Medido en 16 hilos con 8 ocupados: los bloques de audio
+    tardios bajan del 10 % al 4 % y HQ tarda lo mismo (10 s); con la maquina libre tarda un 15 % mas. */
 inline int numWorkers()
 {
-    return juce::jlimit (1, 16, (int) std::thread::hardware_concurrency() - 1);
+    return juce::jlimit (1, 16, (int) std::thread::hardware_concurrency() / 2);
 }
 
 template <typename Fn>
@@ -138,14 +150,74 @@ void parallelFor (int count, Fn&& fn)
     std::atomic<int> next { 0 };
     std::vector<std::thread> pool;
     for (int w = 0; w < workers; ++w)
-        pool.emplace_back ([&] { for (int i = next++; i < count; i = next++) fn (i); });
+        pool.emplace_back ([&]
+        {
+            for (int i = next++; i < count; i = next++)
+                fn (i);
+        });
     for (auto& t : pool) t.join();
 }
 
 //==============================================================================
 // C[M x N] += A[M x K] * B[K x N]   (B con salto ldb entre filas, C con ldc)
 
-inline void gemm (int M, int N, int K, const float* A, const float* B, int ldb, float* C, int ldc)
+#if BEATSHUFFLER_GEMM_AVX2
+/** Bloques de 4 filas por 16 columnas que se quedan en registros mientras se recorre K. Devuelve
+    hasta que columna llego: gemm hace el resto. */
+BEATSHUFFLER_TARGET_AVX2
+inline int gemmAvx2 (int M, int N, int K, const float* A, const float* B, int ldb, float* C, int ldc)
+{
+    constexpr int kBlock = 256;
+    const int rows = M / 4 * 4, columns = N / 16 * 16;
+
+    for (int k0 = 0; k0 < K; k0 += kBlock)
+    {
+        const int k1 = juce::jmin (K, k0 + kBlock);
+        for (int n = 0; n < columns; n += 16)
+            for (int m = 0; m < rows; m += 4)
+            {
+                float* c0 = C + (size_t) m * ldc + n;
+                float* c1 = c0 + ldc;
+                float* c2 = c1 + ldc;
+                float* c3 = c2 + ldc;
+                __m256 s00 = _mm256_loadu_ps (c0), s01 = _mm256_loadu_ps (c0 + 8);
+                __m256 s10 = _mm256_loadu_ps (c1), s11 = _mm256_loadu_ps (c1 + 8);
+                __m256 s20 = _mm256_loadu_ps (c2), s21 = _mm256_loadu_ps (c2 + 8);
+                __m256 s30 = _mm256_loadu_ps (c3), s31 = _mm256_loadu_ps (c3 + 8);
+                const float* a0 = A + (size_t) m * K;
+                const float* a1 = a0 + K;
+                const float* a2 = a1 + K;
+                const float* a3 = a2 + K;
+
+                for (int k = k0; k < k1; ++k)
+                {
+                    const float* b = B + (size_t) k * ldb + n;
+                    const __m256 b0 = _mm256_loadu_ps (b), b1 = _mm256_loadu_ps (b + 8);
+                    __m256 a = _mm256_broadcast_ss (a0 + k);
+                    s00 = _mm256_fmadd_ps (a, b0, s00);
+                    s01 = _mm256_fmadd_ps (a, b1, s01);
+                    a = _mm256_broadcast_ss (a1 + k);
+                    s10 = _mm256_fmadd_ps (a, b0, s10);
+                    s11 = _mm256_fmadd_ps (a, b1, s11);
+                    a = _mm256_broadcast_ss (a2 + k);
+                    s20 = _mm256_fmadd_ps (a, b0, s20);
+                    s21 = _mm256_fmadd_ps (a, b1, s21);
+                    a = _mm256_broadcast_ss (a3 + k);
+                    s30 = _mm256_fmadd_ps (a, b0, s30);
+                    s31 = _mm256_fmadd_ps (a, b1, s31);
+                }
+
+                _mm256_storeu_ps (c0, s00); _mm256_storeu_ps (c0 + 8, s01);
+                _mm256_storeu_ps (c1, s10); _mm256_storeu_ps (c1 + 8, s11);
+                _mm256_storeu_ps (c2, s20); _mm256_storeu_ps (c2 + 8, s21);
+                _mm256_storeu_ps (c3, s30); _mm256_storeu_ps (c3 + 8, s31);
+            }
+    }
+    return columns;
+}
+#endif
+
+inline void gemmPlain (int M, int N, int K, const float* A, const float* B, int ldb, float* C, int ldc)
 {
     constexpr int kBlock = 128;
     int m = 0;
@@ -188,6 +260,24 @@ inline void gemm (int M, int N, int K, const float* A, const float* B, int ldb, 
                 c[n] += a * b[n];
         }
     }
+}
+
+inline void gemm (int M, int N, int K, const float* A, const float* B, int ldb, float* C, int ldc)
+{
+   #if BEATSHUFFLER_GEMM_AVX2
+    static const bool avx2 = juce::SystemStats::hasAVX2() && juce::SystemStats::hasFMA3();
+    if (avx2 && M >= 4 && N >= 16)
+    {
+        const int columns = gemmAvx2 (M, N, K, A, B, ldb, C, ldc);
+        const int rows = M / 4 * 4;
+        if (columns < N)
+            gemmPlain (rows, N - columns, K, A, B + columns, ldb, C + columns, ldc);
+        if (rows < M)
+            gemmPlain (M - rows, N, K, A + (size_t) rows * K, B, ldb, C + (size_t) rows * ldc, ldc);
+        return;
+    }
+   #endif
+    gemmPlain (M, N, K, A, B, ldb, C, ldc);
 }
 
 } // namespace bs::netcore

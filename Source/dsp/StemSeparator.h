@@ -4,6 +4,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace bs
 {
@@ -45,6 +46,9 @@ public:
         Devuelve false si se cancela o si no hay modelo. */
     static bool separate (const juce::AudioBuffer<float>& input, double sampleRate, Stems& out,
                           const std::function<bool (float)>& progress = {}, juce::String* error = nullptr);
+
+    /** El cambio de frecuencia de muestreo de las redes (sin retardo y sin plegado). */
+    static std::vector<float> resampled (const float* in, int numIn, double fromRate, double toRate);
 
     static const char* getStemName (Stem s);
 
