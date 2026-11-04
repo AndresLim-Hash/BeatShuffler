@@ -920,6 +920,70 @@ private:
         change (bs::SeparationMode::Fast, ms);
         report (plugin->getPattern().hits.size() == fastHits, "y no se guardan como si fueran el patron");
 
+        // Mover la sensibilidad en HQ no repite la separacion, y da lo mismo que hacerlo desde cero
+        {
+            const auto file = write ("Sensibilidad_" + juce::String (bpm, 0) + ".wav", 16);
+            plugin->setSeparation (bs::SeparationMode::HQ);
+            plugin->loadAudioFile (file);
+            const auto a0 = juce::Time::getMillisecondCounterHiRes();
+            waitFor ([&] { return plugin->isAnalyzing(); }, 2.0);
+            idle();
+            const auto first = (juce::Time::getMillisecondCounterHiRes() - a0) / 1000.0;
+
+            const auto b0 = juce::Time::getMillisecondCounterHiRes();
+            plugin->setSensitivity (0.7f);
+            idle();
+            const auto second = (juce::Time::getMillisecondCounterHiRes() - b0) / 1000.0;
+            report (second < first * 0.5, "cambiar la sensibilidad en HQ: " + juce::String (first, 1) + " s la primera vez, " + juce::String (second, 1) + " s despues");
+
+            BeatShufflerProcessor fresh;
+            fresh.setPlayConfigDetails (2, 2, sr, blockSize);
+            fresh.prepareToPlay (sr, blockSize);
+            fresh.setSensitivity (0.7f);
+            fresh.setSeparation (bs::SeparationMode::HQ);
+            fresh.loadAudioFile (file);
+            waitFor ([&] { return fresh.isAnalyzing(); }, 2.0);
+            waitFor ([&] { return ! fresh.isAnalyzing(); }, 120.0);
+
+            const auto& a = plugin->getSession();
+            const auto& b = fresh.getSession();
+            bool same = a.slices.size() == b.slices.size() && a.slices.size() > 20
+                     && a.recording.layers != nullptr && b.recording.layers != nullptr
+                     && a.recording.layers->getNumSamples() == b.recording.layers->getNumSamples();
+            for (size_t i = 0; same && i < a.slices.size(); ++i)
+                same = a.slices[i].start == b.slices[i].start && a.slices[i].cls == b.slices[i].cls && a.slices[i].layerStart == b.slices[i].layerStart;
+            for (int ch = 0; same && ch < a.recording.layers->getNumChannels(); ++ch)
+                same = std::memcmp (a.recording.layers->getReadPointer (ch), b.recording.layers->getReadPointer (ch),
+                                    sizeof (float) * (size_t) a.recording.layers->getNumSamples()) == 0;
+            report (same, "con la separacion guardada sale exactamente lo mismo: " + juce::String ((int) a.slices.size()) + " golpes, audio identico");
+
+            // Arrastrar la perilla: muchos cambios seguidos
+            for (float v = 0.3f; v < 0.65f; v += 0.05f)
+            {
+                plugin->setSensitivity (v);
+                waitFor ([] { return false; }, 0.03);
+            }
+            plugin->setSensitivity (0.7f);
+            idle();
+            report (plugin->getSession().slices.size() == a.slices.size(), "arrastrar la perilla de sensibilidad termina en el mismo resultado");
+
+            // Cancelada a mitad de separar, la siguiente vez separa entera
+            plugin->loadAudioFile (file);
+            waitFor ([&] { return plugin->getAnalysisStatus().contains ("Separando"); }, 10.0);
+            plugin->setSensitivity (0.5f);
+            idle();
+            report (plugin->getAnalysisNote().isEmpty() && plugin->getPattern().hits.size() > 20, "cambiar la sensibilidad a mitad de separar");
+
+            plugin->setSeparation (bs::SeparationMode::Fast);
+            idle();
+            plugin->loadAudioFile (write ("Modos2_" + juce::String (bpm, 0) + ".wav", 8));
+            waitFor ([&] { return plugin->isAnalyzing(); }, 2.0);
+            idle();
+            change (bs::SeparationMode::HQ, ms);
+            idle();
+            change (bs::SeparationMode::Fast, ms);
+        }
+
         // Con otra sensibilidad lo guardado ya no vale
         plugin->setSensitivity (0.7f);
         idle();

@@ -223,6 +223,12 @@ private:
     };
     std::map<bs::SeparationMode, ModeResult> modeResults;
 
+    /** Pistas de la red de la grabacion actual: mover la sensibilidad en HQ no las repite. Solo en
+        memoria. stemsOwner es la grabacion de la que son (lo protege analysisLock). */
+    bs::StemSeparator::Stems networkStems;
+    std::shared_ptr<juce::AudioBuffer<float>> stemsOwner;
+    void resetNetworkStems();
+
     // Archivo cargandose: mientras tanto no se analiza lo anterior (el hilo lo protege analysisLock)
     bool loadingFile = false;
     int finishedLoadId = 0;

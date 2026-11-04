@@ -498,6 +498,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             result.note = "Modelo HQ no encontrado: se uso FAST";
             separation = SeparationMode::Fast;
         }
+        else if (options.knownStems[0] != nullptr)
+        {
+            stems = options.knownStems;
+            haveStems = true;
+        }
         else
         {
             juce::String error;
@@ -505,6 +510,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                                                  [&] (float p) { return report (0.05f + 0.8f * p, "Separando (HQ)"); }, &error);
             if (result.cancelled)
                 return result;
+            if (haveStems)
+                result.stems = stems;
             if (! haveStems)
             {
                 result.note = "HQ fallo (" + error + "): se uso FAST";

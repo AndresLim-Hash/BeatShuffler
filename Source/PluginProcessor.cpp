@@ -779,6 +779,7 @@ void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
     session.pattern = {};
     session.selectionStart = session.selectionEnd = 0.0;
     modeResults.clear();
+    resetNetworkStems();
     tempoSource.clear();
     undoManager.clearUndoHistory();
     ++sessionVersion;
@@ -786,9 +787,17 @@ void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
     startAnalysis();
 }
 
+void BeatShufflerProcessor::resetNetworkStems()
+{
+    const juce::ScopedLock lock (analysisLock);
+    networkStems = {};
+    stemsOwner = session.recording.audio;
+}
+
 void BeatShufflerProcessor::startAnalysis()
 {
     int jobId;
+    bs::StemSeparator::Stems knownStems;
     {
         const juce::ScopedLock lock (analysisLock);
 
@@ -798,6 +807,9 @@ void BeatShufflerProcessor::startAnalysis()
 
         jobId = ++analysisJobId;
         analysisRunning = true;
+
+        if (stemsOwner == session.recording.audio)
+            knownStems = networkStems;
     }
 
     ++sessionVersion;
@@ -805,12 +817,13 @@ void BeatShufflerProcessor::startAnalysis()
     analysisProgress = 0.0f;
 
     // Un analisis anterior que siga en marcha (p. ej. separando en HQ) se cancela.
-    analysisPool.addJob ([this, rec = session.recording, sens = sensitivity, sep = separation, jobId]
+    analysisPool.addJob ([this, rec = session.recording, sens = sensitivity, sep = separation, jobId, knownStems]
     {
         bs::AnalysisOptions options;
         options.sensitivity = sens;
         options.separation = sep;
         options.learning = &bs::UserLearning::getDefault();
+        options.knownStems = knownStems;
         options.progress = [this, jobId] (float p, const juce::String& what)
         {
             const juce::ScopedLock lock (analysisLock);
@@ -824,6 +837,19 @@ void BeatShufflerProcessor::startAnalysis()
         auto result = bs::DrumAnalyzer::analyze (rec, options);
 
         const juce::ScopedLock lock (analysisLock);
+
+        // Sirven aunque este analisis ya no haga falta, mientras la grabacion sea la misma. Con audios
+        // muy largos ocupan demasiado: como mucho 1 GB.
+        if (result.stems[0] != nullptr && rec.audio == stemsOwner)
+        {
+            juce::int64 bytes = 0;
+            for (const auto& stem : result.stems)
+                if (stem != nullptr)
+                    bytes += (juce::int64) stem->getNumChannels() * stem->getNumSamples() * (juce::int64) sizeof (float);
+
+            if (bytes <= 1024LL * 1024 * 1024)
+                networkStems = result.stems;
+        }
 
         if (jobId == analysisJobId && ! result.cancelled)   // descarta resultados de analisis viejos
         {
@@ -907,6 +933,7 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     {
         session = std::move (loaded);
         modeResults.clear();
+        resetNetworkStems();
         recentRolls.clear();
 
         // Proyectos guardados antes de existir el editor: patron original.

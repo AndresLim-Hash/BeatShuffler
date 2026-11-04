@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsp/ContinuousSeparator.h"
+#include "dsp/StemSeparator.h"
 #include "model/SessionState.h"
 #include "dsp/NeuralClassifier.h"
 #include <functional>
@@ -67,6 +68,9 @@ struct AnalysisOptions
     bool neural = true;                                  // red neuronal (si esta entrenada)
     const NeuralClassifier::Model* model = nullptr;      // nullptr: la integrada
     const UserLearning* learning = nullptr;              // correcciones del usuario
+    /** Pistas de la red de esta misma grabacion, de un analisis anterior (AnalysisResult::stems):
+        HQ se salta la separacion, que es casi todo su tiempo. Solo se leen. */
+    StemSeparator::Stems knownStems;
     /** Descarte de golpes falsos de la red. < 0: segun la sensibilidad (0,5 a 0,9; en el
         centro 0,7, el elegido con BeatShufflerValidate). >= 1: nunca descartar. */
     float notHitThreshold = -1.0f;
@@ -123,6 +127,7 @@ struct AnalysisResult
     bool continuousStems = false;                      // los golpes suenan desde los stems continuos (en layers)
     bool cancelled = false;
     juce::String note;                                  // aviso para la interfaz (p. ej. HQ no disponible)
+    StemSeparator::Stems stems;                         // las pistas de la red, tambien si luego se cancelo
 };
 
 /** Recorta la grabacion en golpes, los clasifica y (si se pide) separa las capas. */
