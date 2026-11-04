@@ -7,6 +7,7 @@
 #include "model/Pattern.h"
 #include "gen/PatternGenerator.h"
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/AudioFileLoader.h"
 
 class BeatShufflerProcessor : public juce::AudioProcessor,
                               private juce::Timer
@@ -46,6 +47,14 @@ public:
     // API para la interfaz (hilo de mensajes)
     void startRecording();
     void cancelRecording();
+
+    /** Carga un archivo de audio como si se hubiera grabado. Devuelve el error para el usuario, o
+        vacio si se ha empezado a cargar (se lee en segundo plano; ver takeLoadError). */
+    juce::String loadAudioFile (const juce::File&);
+    /** Un fallo al leer en segundo plano (una sola vez). */
+    juce::String takeLoadError();
+    /** De donde sale el tempo del archivo cargado ("del nombre"...); vacio en una grabacion. */
+    juce::String getTempoSource() const                  { return tempoSource; }
 
     int getBars() const noexcept                         { return bars; }
     void setBars (int newBars);
@@ -143,6 +152,8 @@ private:
 
     void timerCallback() override;
     void startAnalysis();
+    void installRecording (bs::Recording&&);
+    void finishFileLoad();
     void rebuildPlayback();
     void performEdit (EditState after, const juce::String& actionName);
     void restoreEditState (const EditState& state);
@@ -182,6 +193,7 @@ private:
     int lastQueuedSwitches = 0;
     int evolveGeneration = 0;
     std::atomic<double> lastBpm { 120.0 };
+    std::atomic<int> lastNumerator { 4 }, lastDenominator { 4 };
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
 
     juce::ThreadPool analysisPool { juce::ThreadPoolOptions{}.withThreadName ("BeatShuffler analysis").withNumberOfThreads (1) };
@@ -194,6 +206,12 @@ private:
     juce::String analysisStatus, analysisNote;
     int separatedHits = 0, falseHitsRemoved = 0;
     bs::SeparationMode separation = bs::SeparationMode::Fast;
+
+    // Archivo cargandose: mientras tanto no se analiza lo anterior (el hilo lo protege analysisLock)
+    bool loadingFile = false;
+    int finishedLoadId = 0;
+    bs::Recording loadedRecording;
+    juce::String loadedSource, loadFailure, pendingLoadError, tempoSource;
 
     /** Rasgos de un golpe tal y como los ve el analisis (para aprender de correcciones). */
     bs::HitFeatures featuresOf (int sliceIndex) const;

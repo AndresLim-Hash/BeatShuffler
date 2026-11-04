@@ -20,6 +20,7 @@ public:
     std::function<void (const juce::StringArray&)> onDragged;
 
     void setChipColour (juce::Colour c)   { colour = c; repaint(); }
+    bool isDragging() const noexcept      { return dragging; }
 
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override  { repaint(); }

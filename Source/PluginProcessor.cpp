@@ -95,8 +95,16 @@ void BeatShufflerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         position = hostPlayHead->getPosition();
 
     if (position.hasValue())
+    {
         if (const auto bpm = position->getBpm(); bpm.hasValue() && *bpm > 0.0)
             lastBpm = *bpm;
+
+        if (const auto meter = position->getTimeSignature(); meter.hasValue() && meter->numerator > 0 && meter->denominator > 0)
+        {
+            lastNumerator = meter->numerator;
+            lastDenominator = meter->denominator;
+        }
+    }
 
     auto storePeak = [] (std::atomic<float>& target, float value)
     {
@@ -130,6 +138,94 @@ void BeatShufflerProcessor::startRecording()
     const int channels = juce::jmax (1, getTotalNumInputChannels());
     recorder.arm (bars, getSampleRate() > 0.0 ? getSampleRate() : 44100.0, channels, lastBpm.load());
     ++sessionVersion;
+}
+
+juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
+{
+    const auto state = recorder.getState();
+
+    if (state == bs::SyncRecorder::State::Armed || state == bs::SyncRecorder::State::Recording)
+        return "Para la grabacion antes de cargar un audio";
+
+    // Lo que no sirve se rechaza antes de tocar nada: lo que hay sigue como estaba.
+    if (const auto error = bs::AudioFileLoader::check (file); error.isNotEmpty())
+        return error;
+
+    const bs::AudioFileLoader::Context context { lastBpm.load(), getSampleRate(), lastNumerator.load(), lastDenominator.load() };
+    int jobId;
+    {
+        const juce::ScopedLock lock (analysisLock);
+        jobId = ++analysisJobId;        // un analisis en marcha se cancela
+        analysisRunning = true;
+        analysisStatus = "Cargando audio";
+        loadingFile = true;
+    }
+
+    analysisProgress = 0.0f;
+    ++sessionVersion;
+
+    analysisPool.addJob ([this, file, context, jobId]
+    {
+        bs::Recording recording;
+        juce::String source;
+        const auto error = bs::AudioFileLoader::load (file, context, recording, source);
+
+        const juce::ScopedLock lock (analysisLock);
+
+        if (jobId == analysisJobId)     // si no, otro archivo ha llegado detras
+        {
+            loadedRecording = std::move (recording);
+            loadedSource = source;
+            loadFailure = error;
+            finishedLoadId = jobId;
+        }
+    });
+
+    return {};
+}
+
+juce::String BeatShufflerProcessor::takeLoadError()
+{
+    return std::exchange (pendingLoadError, {});
+}
+
+void BeatShufflerProcessor::finishFileLoad()
+{
+    bs::Recording recording;
+    juce::String source, error;
+    {
+        const juce::ScopedLock lock (analysisLock);
+
+        if (! loadingFile || finishedLoadId != analysisJobId)
+            return;
+
+        recording = std::move (loadedRecording);
+        loadedRecording = {};
+        source = loadedSource;
+        error = loadFailure;
+        loadingFile = false;
+    }
+
+    if (error.isEmpty())
+    {
+        installRecording (std::move (recording));
+        tempoSource = source;
+        return;
+    }
+
+    // El analisis que se cancelo al soltar el archivo vuelve a empezar: lo que habia sigue ahi.
+    pendingLoadError = error;
+
+    if (session.recording.isValid())
+    {
+        startAnalysis();
+    }
+    else
+    {
+        const juce::ScopedLock lock (analysisLock);
+        analysisRunning = false;
+        ++sessionVersion;
+    }
 }
 
 void BeatShufflerProcessor::cancelRecording()
@@ -556,21 +652,10 @@ void BeatShufflerProcessor::timerCallback()
         bs::Recording rec;
 
         if (recorder.takeResult (rec))
-        {
-            evolving = false;
-            genSettings.evolve = false;
-            candidates.clear();
-            activeCandidate = -1;
-            session.recording = std::move (rec);
-            session.slices.clear();
-            session.pattern = {};
-            session.selectionStart = session.selectionEnd = 0.0;
-            undoManager.clearUndoHistory();
-            ++sessionVersion;
-            rebuildPlayback();
-            startAnalysis();
-        }
+            installRecording (std::move (rec));
     }
+
+    finishFileLoad();
 
     // Analisis terminado.
     {
@@ -602,11 +687,33 @@ void BeatShufflerProcessor::timerCallback()
     player.collectGarbage();
 }
 
+void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
+{
+    evolving = false;
+    genSettings.evolve = false;
+    candidates.clear();
+    activeCandidate = -1;
+    session.recording = std::move (recording);
+    session.slices.clear();
+    session.pattern = {};
+    session.selectionStart = session.selectionEnd = 0.0;
+    tempoSource.clear();
+    undoManager.clearUndoHistory();
+    ++sessionVersion;
+    rebuildPlayback();
+    startAnalysis();
+}
+
 void BeatShufflerProcessor::startAnalysis()
 {
     int jobId;
     {
         const juce::ScopedLock lock (analysisLock);
+
+        // El archivo que se esta cargando se analizara con los ajustes de ahora.
+        if (loadingFile)
+            return;
+
         jobId = ++analysisJobId;
         analysisRunning = true;
     }

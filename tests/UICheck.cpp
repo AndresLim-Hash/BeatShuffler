@@ -779,12 +779,217 @@ private:
                 break;
             }
 
+            case 24:
+                dropping();
+                break;
+
             default:
                 log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
                 outDir.getChildFile ("resumen.txt").replaceWithText (log);
                 quit();
                 break;
         }
+    }
+
+    bool waitFor (const std::function<bool()>& done, double seconds)
+    {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        while (! done())
+        {
+            if (juce::Time::getMillisecondCounterHiRes() - t0 > seconds * 1000.0)
+                return false;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        }
+        return true;
+    }
+
+    /** Soltar clips en la ventana: pasa por el mismo camino que un arrastre real del sistema. */
+    void dropping()
+    {
+        const auto dir = outDir.getChildFile ("soltar");
+        dir.deleteRecursively();
+        dir.createDirectory();
+
+        const auto write = [&] (const juce::String& name, int bars, bool silent = false)
+        {
+            const auto samples = makeSong (bars);
+            const int length = (int) std::llround (bars * 4 * spq);
+            juce::AudioBuffer<float> audio (2, length);
+            audio.clear();
+            if (! silent)
+                for (int ch = 0; ch < 2; ++ch)
+                    audio.copyFrom (ch, 0, samples.data(), length);
+
+            const auto file = dir.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            const auto options = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24);
+            if (auto writer = wav.createWriterFor (stream, options))
+                writer->writeFromAudioSampleBuffer (audio, 0, length);
+            return file;
+        };
+
+        FakePlayHead head;
+        auto plugin = std::make_unique<BeatShufflerProcessor>();
+        plugin->setPlayHead (&head);
+        plugin->setPlayConfigDetails (2, 2, 48000.0, blockSize);
+        plugin->prepareToPlay (48000.0, blockSize);
+
+        const auto block = [&]
+        {
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            buffer.clear();
+            juce::MidiBuffer midi;
+            plugin->processBlock (buffer, midi);
+            head.samplePos += blockSize;
+            return buffer.getMagnitude (0, blockSize);
+        };
+        block();
+
+        std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
+        window->setSize (795, 612);         // al 75 %: la vista va escalada, como en un DAW
+        window->addToDesktop (0);
+        window->setVisible (true);
+        auto* peer = window->getPeer();
+        auto& view = dynamic_cast<BeatShufflerEditor&> (*window).getMainView();
+        report (peer != nullptr, "la ventana del plugin tiene ventana del sistema");
+        if (peer == nullptr)
+            return;
+
+        const auto idle = [&] (BeatShufflerProcessor& q) { return waitFor ([&] { return ! q.isAnalyzing(); }, 60.0); };
+        const auto hits = [] (BeatShufflerProcessor& q) { return (int) q.getPattern().hits.size(); };
+
+        // Arrastre real: entra, se ve la zona, sale sin soltar
+        juce::ComponentPeer::DragInfo info;
+        info.files = { write ("Bateria_" + juce::String (bpm, 0) + ".wav", 4).getFullPathName() };
+        info.position = { 400, 300 };
+        report (peer->handleDragMove (info), "arrastrar un archivo por encima de la ventana lo admite");
+        {
+            juce::FileOutputStream out (outDir.getChildFile ("15-soltar.png"));
+            juce::PNGImageFormat().writeImageToStream (window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f), out);
+        }
+        peer->handleDragExit (info);
+        juce::Thread::sleep (50);
+        report (! plugin->getSession().recording.isValid(), "salir sin soltar no carga nada");
+
+        // Soltar: con el proyecto a 48 kHz y el archivo a 44,1
+        peer->handleDragMove (info);
+        report (peer->handleDragDrop (info), "soltar el archivo en la ventana");
+        waitFor ([&] { return plugin->isAnalyzing(); }, 2.0);   // JUCE entrega el archivo con un mensaje
+        const bool analysed = idle (*plugin);
+        report (analysed && hits (*plugin) > 20 && plugin->getSession().recording.bars == 4
+                    && plugin->getSession().recording.sampleRate == 48000.0
+                    && plugin->getTempoSource() == "del nombre",
+                "el archivo se carga y se analiza: " + juce::String (hits (*plugin)) + " golpes, "
+                    + juce::String (plugin->getSession().recording.bars) + " compases, " + plugin->getTempoSource());
+        waitFor ([] { return false; }, 0.2);
+        {
+            juce::FileOutputStream out (outDir.getChildFile ("16-cargado.png"));
+            juce::PNGImageFormat().writeImageToStream (window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f), out);
+        }
+
+        // Suena con el DAW en marcha
+        float loudest = 0.0f;
+        for (int i = 0; i < 400; ++i)
+            loudest = juce::jmax (loudest, block());
+        report (loudest > 0.05f, "lo cargado suena con el DAW en marcha: pico " + juce::String (loudest, 2));
+
+        // Sobre un boton: la ventana entera acepta el archivo
+        info.files = { write ("Sobre_boton_" + juce::String (bpm, 0) + ".wav", 2).getFullPathName() };
+        info.position = { 60, 90 };
+        peer->handleDragMove (info);
+        peer->handleDragDrop (info);
+        waitFor ([&] { return plugin->isAnalyzing(); }, 2.0);
+        const bool overButton = idle (*plugin);
+        report (overButton && plugin->getSession().recording.bars == 2, "soltar encima de un boton tambien carga");
+
+        // Guardar y reabrir el proyecto
+        {
+            juce::MemoryBlock state;
+            plugin->getStateInformation (state);
+            BeatShufflerProcessor reloaded;
+            reloaded.setStateInformation (state.getData(), (int) state.getSize());
+            report (reloaded.getSession().recording.isValid() && hits (reloaded) == hits (*plugin)
+                        && reloaded.getSession().recording.bars == 2,
+                    "lo cargado se guarda con el proyecto");
+        }
+
+        // Lo que no vale: se avisa y lo que habia se queda
+        const int before = hits (*plugin);
+        const auto text = dir.getChildFile ("notas.txt");
+        text.replaceWithText ("hola");
+        const auto refused = plugin->loadAudioFile (text);
+        report (refused.isNotEmpty() && ! plugin->isAnalyzing() && hits (*plugin) == before, "un .txt se rechaza: " + refused);
+
+        const auto quiet = plugin->loadAudioFile (write ("silencio.wav", 2, true));
+        juce::String lateError;
+        waitFor ([&] { lateError = plugin->takeLoadError(); return lateError.isNotEmpty(); }, 20.0);
+        report (quiet.isEmpty() && lateError.isNotEmpty() && idle (*plugin) && hits (*plugin) == before,
+                "un archivo en silencio avisa y deja el loop anterior: " + lateError);
+
+        // Con la grabacion armada no se toca nada
+        plugin->startRecording();
+        const auto whileArmed = plugin->loadAudioFile (juce::File (info.files[0]));
+        report (whileArmed.isNotEmpty(), "con la grabacion armada se rechaza: " + whileArmed);
+        plugin->cancelRecording();
+
+        // Mientras HQ analiza, el archivo nuevo manda
+        plugin->setSeparation (bs::SeparationMode::HQ);
+        juce::Thread::sleep (300);
+        const auto eight = write ("Ocho_" + juce::String (bpm, 0) + ".wav", 8);
+        plugin->loadAudioFile (eight);
+        report (idle (*plugin) && plugin->getSession().recording.bars == 8 && hits (*plugin) > 20,
+                "soltar a mitad de un analisis HQ carga lo nuevo");
+        plugin->setSeparation (bs::SeparationMode::Fast);
+        idle (*plugin);
+
+        // Dos archivos seguidos: gana el ultimo. Cambiar el modo mientras carga no lo pierde.
+        plugin->loadAudioFile (eight);
+        plugin->loadAudioFile (juce::File (info.files[0]));
+        plugin->setSensitivity (0.55f);
+        report (idle (*plugin) && plugin->getSession().recording.bars == 2 && hits (*plugin) > 10,
+                "dos archivos seguidos y un ajuste a la vez: queda el ultimo");
+
+        // Ruta como texto, como la pasan algunos DAW
+        const auto asText = juce::URL (juce::File (info.files[0])).toString (false);
+        report (view.isInterestedInTextDrag (asText) && view.isInterestedInTextDrag (info.files[0])
+                    && ! view.isInterestedInTextDrag ("hola que tal"),
+                "se reconoce una ruta arrastrada como texto: " + asText);
+
+        // Compases que no se pueden grabar con los botones; el dado y el editor siguen funcionando
+        for (const int bars : { 1, 3, 5 })
+        {
+            plugin->loadAudioFile (write ("Raro_" + juce::String (bars) + "_" + juce::String (bpm, 0) + ".wav", bars));
+            const bool loaded = idle (*plugin) && plugin->getSession().recording.bars == bars;
+            plugin->rollDice();
+            waitFor ([] { return false; }, 0.1);
+            window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f);
+            report (loaded && hits (*plugin) > 0, juce::String (bars) + " compases: " + juce::String (hits (*plugin)) + " golpes tras el dado");
+        }
+
+        // Tres minutos de audio
+        {
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            plugin->loadAudioFile (write ("Larga_" + juce::String (bpm, 0) + ".wav", (int) std::llround (180.0 * bpm / 240.0)));
+            const bool loaded = waitFor ([&] { return ! plugin->isAnalyzing(); }, 200.0);
+            plugin->rollDice();
+            window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f);
+            report (loaded && hits (*plugin) > 100, "tres minutos de audio: " + juce::String (hits (*plugin)) + " golpes en "
+                        + juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) + " s");
+        }
+
+        // Quitar el plugin mientras carga
+        {
+            auto closing = std::make_unique<BeatShufflerProcessor>();
+            closing->loadAudioFile (eight);
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            closing.reset();
+            report ((juce::Time::getMillisecondCounterHiRes() - t0) < 8000.0, "quitar el plugin mientras carga un archivo");
+        }
+
+        window = nullptr;
+        plugin = nullptr;
+        dir.deleteRecursively();
     }
 
     void processBlock()

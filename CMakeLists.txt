@@ -42,6 +42,7 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/UserLearning.cpp
     Source/dsp/ReferenceLibrary.cpp
     Source/dsp/StemSeparator.cpp
+    Source/dsp/AudioFileLoader.cpp
     Source/dsp/DemucsNet.cpp
     Source/dsp/LayerSeparator.cpp
     Source/dsp/ContinuousSeparator.cpp
@@ -295,6 +296,21 @@ if(BEATSHUFFLER_BUILD_TESTS)
             juce::juce_recommended_config_flags)
 
     # HQ con la red como lo usa un DAW: frecuencias de muestreo, casos limite, cancelacion y memoria.
+    # Carga de archivos de audio: formatos, archivos malos y acierto de tempo y compases.
+    juce_add_console_app(BeatShufflerDropCheck PRODUCT_NAME "BeatShufflerDropCheck")
+    target_sources(BeatShufflerDropCheck PRIVATE tests/DropCheck.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerDropCheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerDropCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerDropCheck
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     juce_add_console_app(BeatShufflerHqCheck PRODUCT_NAME "BeatShufflerHqCheck")
     target_sources(BeatShufflerHqCheck PRIVATE tests/HqCheck.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
     target_include_directories(BeatShufflerHqCheck PRIVATE Source)

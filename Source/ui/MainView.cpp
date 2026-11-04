@@ -24,6 +24,17 @@ namespace
         l.setJustificationType (juce::Justification::centred);
     }
 
+    /** La ruta de un archivo que llega como texto (una ruta normal o "file:///C:/loop.wav"). */
+    juce::File fileFromText (const juce::String& text)
+    {
+        const auto line = text.trim().upToFirstOccurrenceOf ("\n", false, false).trim().unquoted();
+
+        if (line.startsWithIgnoreCase ("file:"))
+            return juce::URL (line).getLocalFile();
+
+        return juce::File::isAbsolutePath (line) ? juce::File (line) : juce::File();
+    }
+
     juce::String formatPosition (double q, double quartersPerBar)
     {
         const int bar = (int) std::floor (q / quartersPerBar + 1.0e-9);
@@ -495,6 +506,52 @@ void BeatShufflerMainView::exportAllTo()
                           });
 }
 
+bool BeatShufflerMainView::isInterestedInFileDrag (const juce::StringArray&)
+{
+    // Lo que se arrastra desde las fichas de exportar va hacia el DAW: no tiene que volver a entrar.
+    return ! (dragAudio.isDragging() || dragMidi.isDragging() || dragOrigMidi.isDragging() || dragStems.isDragging());
+}
+
+void BeatShufflerMainView::filesDropped (const juce::StringArray& files, int, int)
+{
+    showDropZone (false);
+    loadDropped (files);
+}
+
+bool BeatShufflerMainView::isInterestedInTextDrag (const juce::String& text)
+{
+    return bs::AudioFileLoader::canRead (fileFromText (text));
+}
+
+void BeatShufflerMainView::textDropped (const juce::String& text, int, int)
+{
+    showDropZone (false);
+    loadDropped ({ fileFromText (text).getFullPathName() });
+}
+
+void BeatShufflerMainView::showDropZone (bool shouldShow)
+{
+    dropZoneVisible = shouldShow;
+    repaint();
+}
+
+void BeatShufflerMainView::loadDropped (const juce::StringArray& paths)
+{
+    // Con varios archivos se carga el primero que sirva
+    juce::File file (paths[0]);
+
+    for (const auto& path : paths)
+        if (bs::AudioFileLoader::canRead (juce::File (path)))
+        {
+            file = juce::File (path);
+            break;
+        }
+
+    const auto error = processor.loadAudioFile (file);
+    flash (error.isNotEmpty() ? error
+                              : "Cargando " + file.getFileName() + (paths.size() > 1 ? " (se carga un archivo cada vez)" : ""));
+}
+
 void BeatShufflerMainView::flash (const juce::String& message)
 {
     flashText = message;
@@ -571,6 +628,12 @@ void BeatShufflerMainView::refreshFromProcessor()
     const auto& session = processor.getSession();
     const auto state = recorder.getState();
     const bool busy = state == State::Armed || state == State::Recording;
+
+    if (const auto loadError = processor.takeLoadError(); loadError.isNotEmpty())
+    {
+        flashText = loadError;
+        flashUntil = juce::Time::getMillisecondCounter() + 4000;
+    }
 
     for (auto& b : barButtons)
         b.setEnabled (! busy);
@@ -664,6 +727,8 @@ void BeatShufflerMainView::refreshFromProcessor()
                     newStatus = juce::String ((int) processor.getPattern().hits.size()) + " golpes  |  "
                               + juce::String (rec.bars) + " compases  |  "
                               + juce::String (rec.bpm, 1) + " BPM";
+                    if (processor.getTempoSource().isNotEmpty())
+                        newStatus << " (" << processor.getTempoSource() << ")";
                     if (processor.getSeparatedHits() > 0)
                         newStatus << "  |  " << processor.getSeparatedHits() << " con capas separadas";
                     if (processor.getFalseHitsRemoved() > 0)
@@ -679,10 +744,11 @@ void BeatShufflerMainView::refreshFromProcessor()
         else
         {
             if (newStatus.isEmpty())
-                newStatus = "Listo para grabar";
+                newStatus = processor.isAnalyzing() ? "Cargando audio..." : "Listo para grabar";
 
             waveform.showEmpty ("Pulsa el boton rojo y dale a Play en tu DAW\n"
-                                "para grabar 2, 4, 8 o 16 compases de bateria.");
+                                "para grabar 2, 4, 8 o 16 compases de bateria,\n"
+                                "o suelta aqui un clip de audio.");
             legend.update ({}, {}, 0);
             updateGeneratorControls();
             zoneLabel.setText ({}, juce::dontSendNotification);
@@ -723,6 +789,21 @@ bool BeatShufflerMainView::keyPressed (const juce::KeyPress& key)
 }
 
 //==============================================================================
+void BeatShufflerMainView::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropZoneVisible)
+        return;
+
+    const auto r = getLocalBounds().toFloat().reduced (10.0f);
+    g.setColour (bs::Palette::bgBottom.withAlpha (0.72f));
+    g.fillAll();
+    g.setColour (accent);
+    g.drawRoundedRectangle (r, 12.0f, 3.0f);
+    g.setColour (bs::Palette::text);
+    g.setFont (juce::FontOptions (26.0f, juce::Font::bold));
+    g.drawText ("Suelta aqui el audio", r, juce::Justification::centred);
+}
+
 void BeatShufflerMainView::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();

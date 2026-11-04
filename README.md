@@ -7,6 +7,7 @@ Plugin VST3 (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta
 | Hecho | Pendiente |
 |---|---|
 | Grabación sincronizada de 2, 4, 8 o 16 compases, empezando en el compás | Reentrenar la red HQ con las librerías nuevas |
+| **Soltar un clip de audio** en la ventana, desde el explorador o desde el DAW (WAV, AIFF, FLAC, OGG) | Probar el arrastre desde Ableton |
 | **IA local** (sin conexión): 23 familias, 21 variantes, acústico/electrónico y descarte de golpes falsos, entrenada con ~63.000 samples | |
 | **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (nuestra red HTDemucs en C++) | |
 | **Stems continuos**: cada instrumento en su pista a lo largo de todo el loop, que suman la grabación | |
@@ -204,6 +205,34 @@ Para ponerlo en marcha (una vez):
 3. En la pestaña *Actions* aparece la compilación; al terminar, descarga `BeatShuffler-macOS`.
 
 Instalar en el Mac: descomprime el zip y, en Terminal dentro de esa carpeta, `bash install-mac.sh` (copia el VST3 y el AU a tu usuario y quita la marca de "descargado de internet").
+
+## Cargar un clip sin grabar
+
+Arrastra un archivo de audio a cualquier punto de la ventana (WAV, AIFF, FLAC u OGG, de hasta 10 minutos) y se analiza como una grabación: sustituye lo que hubiera, se guarda con el proyecto y se convierte a la frecuencia del proyecto. Con varios archivos se carga el primero que sirva. Un archivo con más de dos canales usa los dos primeros.
+
+Del DAW llega el archivo entero: los recortes, el warp y los efectos del clip no se aplican. Para cargar justo lo que suena, consolida o exporta el clip antes.
+
+El tempo se busca en este orden, y la barra de estado dice de dónde sale:
+
+| Origen | Cuándo | Aviso |
+|---|---|---|
+| Nombre con «92 BPM» | Siempre | *del nombre* |
+| Metadatos ACID del WAV | Si la duración encaja en compases enteros | *del archivo* |
+| Nombre que acaba en un número de 60 a 200 (`Loop_115`) | Si la duración encaja | *del nombre* |
+| Tempo del proyecto | Si la duración encaja | *del proyecto* |
+| Ritmo del propio audio | Si no hay nada de lo anterior | *estimado* |
+
+Si el tempo estimado está mal, pon el proyecto al tempo correcto y vuelve a soltar el clip, o escribe el tempo en el nombre del archivo.
+
+Medido solo con el ritmo del audio, sin nombre y sin que encaje con el proyecto (`BeatShufflerDropCheck --bucles`):
+
+| Audio | Tempo correcto | Correcto, doble, mitad o 3/2 |
+|---|---|---|
+| 8 loops comerciales, proyecto a 100 BPM | 100 % | 100 % |
+| Los mismos, proyecto a 140 BPM | 62,5 % | 100 % |
+| 150 fragmentos de 4 compases tocados (GMD) | 78,7 % | 93,3 % |
+| 150 fragmentos de 8 compases tocados (GMD) | 75,3 % | 94,7 % |
+| 100 interpretaciones largas (GMD) | 73,0 % | 88,0 % |
 
 ## Uso en Ableton
 

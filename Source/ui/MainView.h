@@ -18,6 +18,8 @@
     editor la escala entera, asi todo crece o encoge en proporcion.
 */
 class BeatShufflerMainView : public juce::Component,
+                             public juce::FileDragAndDropTarget,
+                             public juce::TextDragAndDropTarget,
                              private juce::Timer
 {
 public:
@@ -32,7 +34,18 @@ public:
     std::function<float()> getScale;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+
+    // Soltar un clip de audio desde el explorador o desde el DAW (algunos pasan la ruta como texto)
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override    { showDropZone (true); }
+    void fileDragExit (const juce::StringArray&) override               { showDropZone (false); }
+    void filesDropped (const juce::StringArray&, int, int) override;
+    bool isInterestedInTextDrag (const juce::String&) override;
+    void textDragEnter (const juce::String&, int, int) override         { showDropZone (true); }
+    void textDragExit (const juce::String&) override                    { showDropZone (false); }
+    void textDropped (const juce::String&, int, int) override;
     bool keyPressed (const juce::KeyPress&) override;
 
     /** Abre la guia rapida (la primera vez se abre sola). */
@@ -55,6 +68,8 @@ private:
     void flash (const juce::String& message);
     void showSettingsMenu();
     void updateHoverHelp();
+    void showDropZone (bool);
+    void loadDropped (const juce::StringArray&);
 
     BeatShufflerProcessor& processor;
     bs::BeatShufflerLookAndFeel lookAndFeel;
@@ -107,6 +122,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String flashText;
     juce::uint32 flashUntil = 0;
+    bool dropZoneVisible = false;
 
     bs::WaveformView waveform;
     bs::PatternView patternView;
