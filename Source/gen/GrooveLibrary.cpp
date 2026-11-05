@@ -1,4 +1,4 @@
-﻿#include "gen/GrooveLibrary.h"
+#include "gen/GrooveLibrary.h"
 #include <array>
 #include <bitset>
 #include <map>

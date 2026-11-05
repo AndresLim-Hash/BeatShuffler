@@ -412,51 +412,200 @@ float DrumAnalyzer::falseHitThreshold (const AnalysisOptions& options)
     return 0.5f + 0.4f * juce::jlimit (0.0f, 1.0f, options.sensitivity);
 }
 
-AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const AnalysisOptions& options)
+namespace
 {
-    AnalysisResult result;
-    if (! recording.isValid())
-        return result;
-
-    auto report = [&] (float p, const juce::String& what)
+    /** Un analisis de una grabacion, de principio a fin. Cada etapa es un metodo y run() las encadena; lo que
+        se pasan de una a otra son los miembros. */
+    class Analysis
     {
-        if (options.progress && ! options.progress (p, what))
+    public:
+        Analysis (const Recording& recordingToAnalyse, const AnalysisOptions& analysisOptions)
+            : recording (recordingToAnalyse),
+              options (analysisOptions),
+              model (options.model != nullptr ? *options.model : NeuralClassifier::builtIn()),
+              neural (options.neural && model.isValid()),
+              references (ReferenceLibrary::get()),
+              classifier (recording.sampleRate),
+              falseHit (DrumAnalyzer::falseHitThreshold (options)),
+              lowWindow ((juce::int64) (0.04 * recording.sampleRate))
         {
-            result.cancelled = true;
-            return false;
         }
-        return true;
+
+        AnalysisResult run();
+
+    private:
+        bool report (float progress, const juce::String& what);
+        void mixToMono();
+        void findOnsets();
+        bool separateIntoStems();
+        void measureHits();
+        void decideByGroups();
+        void keepSingleFamily();
+        void handleGhostNotes();
+        void checkKicks();
+        void setVelocities();
+        void setAttackMargins();
+        void separateLayers();
+        bool buildContinuousStems();
+        void addHitsFromStems();
+        void writeLayers (const std::map<DrumClass, juce::AudioBuffer<float>>& separated);
+
+        float learnedNear (juce::int64 at, int family) const;
+        void score (const Slice&, juce::int64 sincePrevious, HitFeatures&, NeuralClassifier::Output&, NeuralClassifier::Scores&) const;
+        double lowEnergy (const Slice&) const;
+        double medianLow (const std::vector<int>& members) const;
+        int velocityFor (float peak) const;
+
+        const Recording& recording;
+        const AnalysisOptions& options;
+        const NeuralClassifier::Model& model;
+        const bool neural;
+        const ReferenceLibrary& references;
+        HitClassifier classifier;
+        const float falseHit;
+        const juce::int64 lowWindow;
+
+        AnalysisResult result;
+        int numSamples = 0, numChannels = 0;
+        std::vector<float> mono, low;
+        std::vector<juce::int64> onsets;
+
+        // Detector por instrumento
+        std::vector<OnsetNet::Onset> learned;
+        OnsetNet::Features learnedFeatures;
+        std::vector<float> learnedAct;   // probabilidad por trama y familia
+        std::array<float, OnsetNet::numFamilies> learnedThresholds {};
+        std::map<juce::int64, OnsetNet::Onset> learnedAdded;   // golpes que solo vio el detector (por su inicio)
+
+        // Pistas de la red
+        StemSeparator::Stems stems;
+        bool haveStems = false;
+        SeparationMode separation = SeparationMode::Off;
+        bool singleSource = false;   // un solo instrumento: nada que separar
+        std::vector<CoincidenceRepair::Hit> repairedHits;
+
+        // Golpes
+        std::vector<Slice> slices;
+        std::vector<HitFeatures> features;
+        std::vector<NeuralClassifier::Scores> scores;
+        std::vector<NeuralClassifier::Output> outputs;
+        std::vector<juce::int64> since;
+        std::vector<SliceTrace> trace;   // lo que pasa con cada golpe (diagnostico, ver AnalysisOptions::trace)
+
+        // Grupos de golpes iguales
+        std::vector<Cluster> clusters;
+        std::vector<Classification> decisions;
+        std::vector<RhythmProfile> rhythms;
+        std::vector<std::array<float, numDrumClasses>> means;
+        std::vector<float> kickLevel;
+        float maxPeak = 0.0f;
     };
+}
 
+bool Analysis::report (float progress, const juce::String& what)
+{
+    if (options.progress && ! options.progress (progress, what))
+    {
+        result.cancelled = true;
+        return false;
+    }
+    return true;
+}
+
+void Analysis::mixToMono()
+{
     const auto& audio = *recording.audio;
-    const int numSamples = audio.getNumSamples();
-    const int numChannels = audio.getNumChannels();
+    numSamples = audio.getNumSamples();
+    numChannels = audio.getNumChannels();
 
-    std::vector<float> mono ((size_t) numSamples, 0.0f);
+    mono.assign ((size_t) numSamples, 0.0f);
     for (int ch = 0; ch < numChannels; ++ch)
     {
         const float* src = audio.getReadPointer (ch);
         for (int i = 0; i < numSamples; ++i)
             mono[(size_t) i] += src[i] / (float) numChannels;
     }
+}
 
-    if (! report (0.02f, "Detectando golpes"))
-        return result;
+/** La probabilidad mas alta de una familia en +-30 ms (0 sin detector). */
+float Analysis::learnedNear (juce::int64 at, int family) const
+{
+    if (learnedAct.empty())
+        return 0.0f;
+    const auto reach = (juce::int64) (0.03 * recording.sampleRate);
+    const int f0 = (int) juce::jmax ((juce::int64) 0, (at - reach) / learnedFeatures.hop);
+    const int f1 = (int) juce::jmin ((juce::int64) learnedFeatures.frames - 1, (at + reach) / learnedFeatures.hop);
+    float p = 0.0f;
+    for (int f = f0; f <= f1; ++f)
+        p = juce::jmax (p, learnedAct[(size_t) f * OnsetNet::numFamilies + (size_t) family]);
+    return p;
+}
 
-    const auto& model = options.model != nullptr ? *options.model : NeuralClassifier::builtIn();
-    const bool neural = options.neural && model.isValid();
-    auto onsets = OnsetDetector::detect (mono, recording.sampleRate, neural ? detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
-    const float falseHit = falseHitThreshold (options);
+/** Rasgos, salida de la red y puntuaciones de un trozo. */
+void Analysis::score (const Slice& s, juce::int64 sincePrevious, HitFeatures& f, NeuralClassifier::Output& out, NeuralClassifier::Scores& sc) const
+{
+    f = classifier.extract (mono, s.start, s.length, sincePrevious);
+    sc = classifier.classify (f).scores;
+    if (! neural)
+        return;
+
+    out = NeuralClassifier::analyse (model, f);
+    sc = NeuralClassifier::fuse (out.classes, sc, model.ruleWeight);
+
+    // Los samples mas parecidos de la biblioteca votan (si el entrenamiento
+    // demostro que mejora el acierto).
+    if (model.knnWeight > 0.0f && references.isLoaded())
+    {
+        const auto v = references.vote (out.embedding);
+        for (size_t c = 0; c < sc.size(); ++c)
+            sc[c] = (1.0f - model.knnWeight) * sc[c] + model.knnWeight * v[c];
+    }
+
+    // Las pistas de la red no cambian la clasificacion: con ellas (la parte de la pista
+    // del kick al inicio del golpe), muchos kicks de maquina que la red no pone en su
+    // pista pasaban a caja o crash y desaparecian del carril del kick (ver
+    // docs/AUDITORIA_RONDA4.md). HQ las usa solo para separar capas (paso 4).
+
+    if (options.learning != nullptr)
+        options.learning->adjust (f, sc);
+}
+
+double Analysis::lowEnergy (const Slice& s) const
+{
+    double after = 0.0, before = 0.0;
+    const auto len = juce::jmin (lowWindow, s.length);
+    for (auto j = s.start; j < juce::jmin ((juce::int64) numSamples, s.start + len); ++j)
+        after += (double) low[(size_t) j] * low[(size_t) j];
+    for (auto j = juce::jmax ((juce::int64) 0, s.start - len); j < s.start; ++j)
+        before += (double) low[(size_t) j] * low[(size_t) j];
+    return juce::jmax (0.0, after - before);
+}
+
+double Analysis::medianLow (const std::vector<int>& members) const
+{
+    std::vector<double> v;
+    for (int i : members) v.push_back (lowEnergy (slices[(size_t) i]));
+    if (v.empty()) return 0.0;
+    std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) (v.size() / 2), v.end());
+    return v[v.size() / 2];
+}
+
+int Analysis::velocityFor (float peak) const
+{
+    const float db = juce::Decibels::gainToDecibels (peak / juce::jmax (1.0e-6f, maxPeak), -48.0f);
+    return juce::jlimit (1, 127, (int) std::round (127.0f * (1.0f + db / 48.0f)));
+}
+
+void Analysis::findOnsets()
+{
+    onsets = OnsetDetector::detect (mono, recording.sampleRate, neural ? DrumAnalyzer::detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
 
     // Detector por instrumento (red aprendida): ve golpes que suenan encima o justo despues
     // de otro (un hat bajo un kick, una caja fantasma tras un hat). La perilla de
     // sensibilidad mueve sus umbrales (0,5 = los elegidos al entrenar). En una pista de un
     // solo instrumento (STEM) no: no hay otros instrumentos que buscar (medido: en pistas de
     // tom o de caja solo anadia trozos falsos).
-    std::vector<OnsetNet::Onset> learned;
-    OnsetNet::Features learnedFeatures;
-    std::vector<float> learnedAct;   // probabilidad por trama y familia
-    auto learnedThresholds = OnsetNet::builtIn().thresholds;
+    learnedThresholds = OnsetNet::builtIn().thresholds;
     for (auto& t : learnedThresholds)
         t = juce::jlimit (0.05f, 0.95f, t * (1.5f - juce::jlimit (0.0f, 1.0f, options.sensitivity)));
     if (neural && OnsetNet::isAvailable() && options.separation != SeparationMode::Stem && (options.learnedOnsets || options.learnedLayers))
@@ -465,20 +614,6 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         learnedAct = OnsetNet::activations (OnsetNet::builtIn(), learnedFeatures);
         learned = OnsetNet::pick (learnedAct, learnedFeatures, learnedThresholds);
     }
-    // La probabilidad mas alta de una familia en +-30 ms (0 sin detector)
-    auto learnedNear = [&] (juce::int64 at, int family)
-    {
-        if (learnedAct.empty())
-            return 0.0f;
-        const auto reach = (juce::int64) (0.03 * recording.sampleRate);
-        const int f0 = (int) juce::jmax ((juce::int64) 0, (at - reach) / learnedFeatures.hop);
-        const int f1 = (int) juce::jmin ((juce::int64) learnedFeatures.frames - 1, (at + reach) / learnedFeatures.hop);
-        float p = 0.0f;
-        for (int f = f0; f <= f1; ++f)
-            p = juce::jmax (p, learnedAct[(size_t) f * OnsetNet::numFamilies + (size_t) family]);
-        return p;
-    };
-    std::map<juce::int64, OnsetNet::Onset> learnedAdded;   // golpes que solo vio el detector (por su inicio)
     if (options.learnedOnsets && ! learned.empty())
     {
         // Golpes que el detector de inicios no vio (a mas de 30 ms de todos los suyos)
@@ -501,12 +636,15 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         onsets.insert (onsets.end(), added.begin(), added.end());
         std::sort (onsets.begin(), onsets.end());
     }
+}
+
+bool Analysis::separateIntoStems()
+{
+    const auto& audio = *recording.audio;
 
     // --- 0. Pistas de la red (modo HQ) --------------------------------------------
-    StemSeparator::Stems stems;
-    bool haveStems = false;
-    auto separation = options.separation;
-    const bool singleSource = separation == SeparationMode::Stem;   // un solo instrumento: nada que separar
+    separation = options.separation;
+    singleSource = separation == SeparationMode::Stem;   // un solo instrumento: nada que separar
     if (singleSource)
         separation = SeparationMode::Off;
 
@@ -528,7 +666,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             haveStems = StemSeparator::separate (audio, recording.sampleRate, stems,
                                                  [&] (float p) { return report (0.05f + 0.8f * p, "Separando (HQ)"); }, &error);
             if (result.cancelled)
-                return result;
+                return false;
             if (haveStems)
                 result.stems = stems;
             if (! haveStems)
@@ -540,54 +678,18 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     }
 
     // Los golpes que la red esconde en otra pista cuando suenan a la vez
-    std::vector<CoincidenceRepair::Hit> repairedHits;
     if (haveStems && options.repairCoincidences)
         stems = CoincidenceRepair::repaired (stems, recording.sampleRate, recording.bpm, recording.quartersPerBar(), &repairedHits);
 
-    if (! report (0.86f, "Clasificando"))
-        return result;
+    return true;
+}
 
+void Analysis::measureHits()
+{
     // --- 1. Rasgos y probabilidades de cada golpe ----------------------------------
-    HitClassifier classifier (recording.sampleRate);
-
-    std::vector<Slice> slices;
-    std::vector<HitFeatures> features;
-    std::vector<NeuralClassifier::Scores> scores;
     slices.reserve (onsets.size());
 
-    std::vector<NeuralClassifier::Output> outputs;
-    std::vector<juce::int64> since;
-    const auto& references = ReferenceLibrary::get();
-    std::vector<SliceTrace> trace;   // lo que pasa con cada golpe (diagnostico, ver AnalysisOptions::trace)
 
-    // Rasgos, salida de la red y puntuaciones de un trozo.
-    auto score = [&] (const Slice& s, juce::int64 sincePrevious, HitFeatures& f, NeuralClassifier::Output& out, NeuralClassifier::Scores& sc)
-    {
-        f = classifier.extract (mono, s.start, s.length, sincePrevious);
-        sc = classifier.classify (f).scores;
-        if (! neural)
-            return;
-
-        out = NeuralClassifier::analyse (model, f);
-        sc = NeuralClassifier::fuse (out.classes, sc, model.ruleWeight);
-
-        // Los samples mas parecidos de la biblioteca votan (si el entrenamiento
-        // demostro que mejora el acierto).
-        if (model.knnWeight > 0.0f && references.isLoaded())
-        {
-            const auto v = references.vote (out.embedding);
-            for (size_t c = 0; c < sc.size(); ++c)
-                sc[c] = (1.0f - model.knnWeight) * sc[c] + model.knnWeight * v[c];
-        }
-
-        // Las pistas de la red no cambian la clasificacion: con ellas (la parte de la pista
-        // del kick al inicio del golpe), muchos kicks de maquina que la red no pone en su
-        // pista pasaban a caja o crash y desaparecian del carril del kick (ver
-        // docs/AUDITORIA_RONDA4.md). HQ las usa solo para separar capas (paso 4).
-
-        if (options.learning != nullptr)
-            options.learning->adjust (f, sc);
-    };
 
     for (size_t i = 0; i < onsets.size(); ++i)
     {
@@ -628,6 +730,10 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         since.push_back (sincePrevious);
         slices.push_back (s);
     }
+}
+
+void Analysis::decideByGroups()
+{
     // --- 2. Decidir por grupos de golpes iguales ---------------------------------
     // En un loop el mismo sonido se repite: se promedian las puntuaciones de
     // todo el grupo (los golpes tapados por otros quedan corregidos por los
@@ -636,36 +742,18 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     // filtro ya quita 24 dB) y el grave NUEVO de un golpe: lo que hay en los 40 ms tras el
     // inicio menos lo que ya sonaba en los 40 ms de antes (la cola del kick anterior no
     // cuenta). Lo usan la decision de los grupos y el paso 2c.
-    std::vector<float> low = mono;
+    low = mono;
     for (int pass = 0; pass < 2; ++pass)
     {
         juce::IIRFilter lp;
         lp.setCoefficients (juce::IIRCoefficients::makeLowPass (recording.sampleRate, 90.0, 0.7071));
         lp.processSamples (low.data(), (int) low.size());
     }
-    const auto lowWindow = (juce::int64) (0.04 * recording.sampleRate);
-    auto lowEnergy = [&] (const Slice& s)
-    {
-        double after = 0.0, before = 0.0;
-        const auto len = juce::jmin (lowWindow, s.length);
-        for (auto j = s.start; j < juce::jmin ((juce::int64) numSamples, s.start + len); ++j)
-            after += (double) low[(size_t) j] * low[(size_t) j];
-        for (auto j = juce::jmax ((juce::int64) 0, s.start - len); j < s.start; ++j)
-            before += (double) low[(size_t) j] * low[(size_t) j];
-        return juce::jmax (0.0, after - before);
-    };
-    auto medianLow = [&] (const std::vector<int>& members)
-    {
-        std::vector<double> v;
-        for (int i : members) v.push_back (lowEnergy (slices[(size_t) i]));
-        if (v.empty()) return 0.0;
-        std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) (v.size() / 2), v.end());
-        return v[v.size() / 2];
-    };
 
-    const auto clusters = clusterHits (features);    std::vector<Classification> decisions (clusters.size());
-    std::vector<RhythmProfile> rhythms (clusters.size());
-    std::vector<std::array<float, numDrumClasses>> means (clusters.size());
+    clusters = clusterHits (features);
+    decisions.resize (clusters.size());
+    rhythms.resize (clusters.size());
+    means.resize (clusters.size());
     for (int g = 0; g < (int) clusters.size(); ++g)
     {
         const auto& cluster = clusters[(size_t) g];
@@ -801,7 +889,10 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
     }
+}
 
+void Analysis::keepSingleFamily()
+{
     // --- 2a. Stem: una sola familia --------------------------------------------------
     // En la pista de un solo instrumento la red se confunde con lo que en una mezcla
     // seria logico (un tom grave parece un kick, un aro parece un hat). Se elige la
@@ -867,6 +958,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
     }
+}
+
+void Analysis::handleGhostNotes()
+{
+    const auto& audio = *recording.audio;
 
     // --- 2b. Notas fantasma ---------------------------------------------------------
     // Las notas fantasma (caja muy suave entre golpes) son parte del groove, pero el
@@ -1126,7 +1222,10 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
     }
+}
 
+void Analysis::checkKicks()
+{
     // --- 2c. Hay kick de verdad? -----------------------------------------------------
     // Una caja con mucho cuerpo, o una caja sola dentro de un grupo de kick + caja,
     // puede salir como kick (y luego partirse en kick + caja, con el cuerpo de la caja en
@@ -1135,7 +1234,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
     // energia en los primeros 40 ms y se compara con la de los kicks limpios de la
     // propia grabacion. No decide por el rango de frecuencias en general: solo si a un
     // golpe que tambien suena a caja le falta el kick que tienen los kicks de verdad.
-    std::vector<float> kickLevel (slices.size(), -1.0f);
+    kickLevel.assign (slices.size(), -1.0f);
     if (neural && ! slices.empty())
     {
         auto snareScore = [&] (size_t i)
@@ -1238,23 +1337,22 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
     }
+}
 
+void Analysis::setVelocities()
+{
     // --- 3. Velocidad MIDI relativa al golpe mas fuerte (curva suave en dB) -----
-    float maxPeak = 0.0f;
+    maxPeak = 0.0f;
     for (const auto& f : features)
         maxPeak = juce::jmax (maxPeak, f.peak);
 
-    auto velocityFor = [maxPeak] (float peak)
-    {
-        const float db = juce::Decibels::gainToDecibels (peak / juce::jmax (1.0e-6f, maxPeak), -48.0f);
-        return juce::jlimit (1, 127, (int) std::round (127.0f * (1.0f + db / 48.0f)));
-    };
 
     for (size_t i = 0; i < slices.size(); ++i)
         slices[i].velocity = velocityFor (features[i].peak);
+}
 
-
-
+void Analysis::setAttackMargins()
+{
     // --- 3b. Margen antes del ataque ------------------------------------------------
     // El detector deja el inicio 1 ms antes del ataque (donde el golpe llega al 15 %
     // de su subida), pero muchos golpes empiezan a subir antes: ataques suaves,
@@ -1329,6 +1427,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         trace[i].cls = slices[i].cls;
         trace[i].scores = scores[i];
     }
+}
+
+void Analysis::separateLayers()
+{
+    const auto& audio = *recording.audio;
 
     // --- 4. Separar los golpes con capas -------------------------------------------
     if (separation != SeparationMode::Off && neural)
@@ -1997,6 +2100,283 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             result.layers = layers;
         }
     }
+}
+
+/** HQ: una familia que suena en su pista pero no tiene golpes, y los golpes que se escondian en otra pista
+    (CoincidenceRepair), pasan a ser golpes. */
+void Analysis::addHitsFromStems()
+{
+    const double sr = recording.sampleRate;
+    auto samples = [sr] (double msec) { return (juce::int64) std::lround (msec * 0.001 * sr); };
+    double mixEnergy = 0.0;
+    for (float v : mono) mixEnergy += (double) v * v;
+
+    std::set<int> present;
+    int nextGroup = 0;
+    for (const auto& s : slices)
+    {
+        if (stemOf (s.cls) >= 0) present.insert (stemOf (s.cls));
+        nextGroup = juce::jmax (nextGroup, s.group + 1);
+    }
+
+    std::vector<Slice> added;
+    for (int f = 0; f < StemSeparator::NumStems; ++f)
+    {
+        if (present.count (f) != 0 || stems[(size_t) f] == nullptr)
+            continue;
+
+        const auto& st = *stems[(size_t) f];
+        std::vector<float> sm ((size_t) numSamples, 0.0f);
+        for (int ch = 0; ch < st.getNumChannels(); ++ch)
+            for (int i = 0; i < numSamples && i < st.getNumSamples(); ++i)
+                sm[(size_t) i] += st.getSample (ch, i) / (float) st.getNumChannels();
+        double energy = 0.0;
+        float stemPeak = 0.0f;
+        for (float v : sm)
+        {
+            energy += (double) v * v;
+            stemPeak = juce::jmax (stemPeak, std::abs (v));
+        }
+        // A -20 dB de la mezcla o menos: restos, no una familia que suene. En IDMT (sin toms ni
+        // platos) la red pone en esas dos pistas unos -25 dB; los hats de IDMT, unos -8 dB
+        // (estimado con sus niveles: hat 6 dB por debajo del kick, igual que la caja).
+        // Pendiente de ajustar con las auditorias (golpes fantasma frente a golpes perdidos).
+        if (energy < mixEnergy * 1.0e-2)
+            continue;
+
+        const auto found = OnsetDetector::detect (sm, sr, neural ? DrumAnalyzer::detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
+        const auto window = samples (30.0), near = samples (25.0);
+        std::set<juce::int64> layeredOn;
+        juce::int64 previous = -1;
+        for (const auto o : found)
+        {
+            float local = 0.0f;
+            for (auto k = o; k < juce::jmin ((juce::int64) numSamples, o + window); ++k)
+                local = juce::jmax (local, std::abs (sm[(size_t) k]));
+            if (local < 0.063f * stemPeak)   // a -24 dB del golpe mas fuerte de la pista: restos
+                continue;
+
+            const auto attackAt = o + samples (1.0);
+            const Slice* host = nullptr;
+            auto best = near;
+            for (const auto& x : slices)
+                if (const auto d = std::abs (x.start + x.attack - attackAt); d < best)
+                {
+                    best = d;
+                    host = &x;
+                }
+
+            Slice s;
+            if (host != nullptr)
+            {
+                if (! layeredOn.insert (host->start).second)
+                    continue;   // ya tiene una capa de esta familia
+                s = *host;
+            }
+            else
+            {
+                s.start = juce::jmax ((juce::int64) 0, o - samples (5.0));
+                s.attack = (int) (attackAt - s.start);
+            }
+            s.length = juce::jmin ((juce::int64) numSamples - s.start, samples (250.0));
+
+            // Tipo dentro de la familia, con los rasgos de la pista limpia
+            const auto features1 = classifier.extract (sm, s.start, s.length, previous >= 0 ? s.start - previous : 0);
+            auto sc = classifier.classify (features1).scores;
+            if (neural)
+                sc = NeuralClassifier::fuse (NeuralClassifier::analyse (model, features1).classes, sc, model.ruleWeight);
+            DrumClass cls = DrumClass::Count, heard = DrumClass::Count;
+            float bestScore = -1.0f, heardScore = -1.0f;
+            for (int c = 0; c < numDrumClasses; ++c)
+            {
+                if (stemOf ((DrumClass) c) == f && sc[(size_t) c] > bestScore)
+                {
+                    bestScore = sc[(size_t) c];
+                    cls = (DrumClass) c;
+                }
+                if (sc[(size_t) c] > heardScore)
+                {
+                    heardScore = sc[(size_t) c];
+                    heard = (DrumClass) c;
+                }
+            }
+            if (cls == DrumClass::Count)
+                continue;
+            // La red a veces pone un sonido entero en la pista de otra familia (un kick de
+            // maquina en la de platos): si el clasificador oye en esta pista lo mismo que el
+            // golpe que ya hay ahi, es ese golpe y no otro (crearlo le quitaba su sonido). Un
+            // golpe suelto, sin nada cerca, tiene que sonar a su familia. (Los platos reales
+            // sobre un kick suelen sonarle a hat: esos si se quedan.)
+            if (host != nullptr ? stemOf (heard) == stemOf (host->cls) : stemOf (heard) != f)
+                continue;
+
+            s.cls = cls;
+            s.confidence = juce::jlimit (0.0f, 1.0f, bestScore);
+            s.midiNote = HitClassifier::midiNoteFor (cls, features1);
+            s.velocity = velocityFor (local);
+            s.userLabelled = false;
+            s.variant = DrumVariant::None;
+            s.reference = -1;
+            s.pitchHz = 0.0f;
+            s.electronic = -1.0f;
+            s.layerStart = host != nullptr ? 0 : -1;   // capa (su sitio en el buffer lo pone el paso de stems)
+            s.group = nextGroup + (int) cls;
+            added.push_back (s);
+            previous = s.start;
+        }
+    }
+
+    // Los golpes recolocados: una capa del golpe con el que coinciden, del tipo de sus vecinos.
+    // Si su pista no lo tiene, suena con el golpe limpio que ha elegido la reparacion
+    for (const auto& hit : repairedHits)
+    {
+        const Slice* neighbour = nullptr;
+        const Slice* host = nullptr;
+        const Slice* clean = nullptr;
+        Slice* there = nullptr;
+        juce::int64 toNeighbour = std::numeric_limits<juce::int64>::max(), toHost = samples (25.0), toClean = samples (25.0);
+        for (auto& x : slices)
+        {
+            const auto d = std::abs (x.start + x.attack - hit.at);
+            if (stemOf (x.cls) == hit.stem)
+            {
+                if (d < samples (25.0))
+                    there = &x;
+                if (d < toNeighbour)
+                {
+                    toNeighbour = d;
+                    neighbour = &x;
+                }
+                const auto dc = std::abs (x.start + x.attack - hit.cleanAt);
+                if (options.rebuildCoincidences && hit.cleanAt >= 0 && dc < toClean)
+                {
+                    toClean = dc;
+                    clean = &x;
+                }
+            }
+            else if (d < toHost)
+            {
+                toHost = d;
+                host = &x;
+            }
+        }
+        // El otro lado de la pareja ya lo ha creado (un hat bajo kick y caja se avisa dos veces)
+        for (auto& x : added)
+            if (stemOf (x.cls) == hit.stem && std::abs (x.start + x.attack - hit.at) < samples (25.0))
+                there = &x;
+
+        if (there != nullptr)
+        {
+            if (clean != nullptr && clean->cls == there->cls && there->rebuiltFrom < 0)
+            {
+                there->rebuiltFrom = hit.cleanAt;
+                there->rebuiltLength = hit.cleanLength;
+            }
+            continue;
+        }
+        if (host == nullptr || neighbour == nullptr)
+            continue;
+        if (clean != nullptr)
+            neighbour = clean;
+
+        Slice s = *host;
+        s.cls = neighbour->cls;
+        s.group = neighbour->group;
+        s.midiNote = neighbour->midiNote;
+        s.velocity = neighbour->velocity;
+        s.confidence = neighbour->confidence;
+        s.variant = neighbour->variant;
+        s.reference = neighbour->reference;
+        s.electronic = neighbour->electronic;
+        s.pitchHz = neighbour->pitchHz;
+        s.userLabelled = false;
+        s.layerStart = 0;
+        if (clean != nullptr)
+        {
+            s.rebuiltFrom = hit.cleanAt;
+            s.rebuiltLength = hit.cleanLength;
+        }
+        added.push_back (s);
+    }
+
+    if (! added.empty())
+    {
+        slices.insert (slices.end(), added.begin(), added.end());
+        std::stable_sort (slices.begin(), slices.end(), [] (const Slice& a, const Slice& b) { return a.start < b.start; });
+    }
+}
+
+/** Cada tipo, su stem seguido en el buffer de capas, y cada golpe apuntando a el. */
+void Analysis::writeLayers (const std::map<DrumClass, juce::AudioBuffer<float>>& separated)
+{
+    // Cada tipo: su stem seguido en el buffer de capas, desde el principio del loop y lo que
+    // haga falta despues para los golpes del final: su cola sigue al dar la vuelta. El loop dura
+    // compases por muestras por negra redondeado (como al exportar; la grabacion puede tener una
+    // muestra menos): con la longitud de la grabacion, esa cola iba una muestra desplazada y los
+    // stems exportados ya no sumaban la grabacion en esa zona.
+    const int fade = crossfadeSamples (recording.sampleRate);
+    const auto period = recording.bpm > 0.0 && recording.bars > 0 ? (juce::int64) std::llround (recording.lengthInQuarters() * recording.samplesPerQuarter())
+                                                                   : (juce::int64) numSamples;
+    std::map<DrumClass, std::vector<size_t>> byClass;
+    for (size_t i = 0; i < slices.size(); ++i)
+        byClass[slices[i].cls].push_back (i);
+    auto wrapped = [&] (juce::int64 x) { return (x % numSamples + numSamples) % numSamples; };
+    std::map<DrumClass, juce::int64> base, size;
+    juce::int64 total = 0;
+    const auto cleanAudioOf = [] (const Slice& s) { return juce::jmax ((juce::int64) 0, s.rebuiltFrom - s.attack); };
+    for (auto& [c, idx] : byClass)
+    {
+        std::sort (idx.begin(), idx.end(), [&] (size_t a, size_t b) { return slices[a].start < slices[b].start; });
+        juce::int64 need = numSamples;
+        for (size_t k = 0; k < idx.size(); ++k)
+        {
+            auto& s = slices[idx[k]];
+            const auto next = k + 1 < idx.size() ? slices[idx[k + 1]].start : slices[idx[0]].start + period;
+            s.length = juce::jmax ((juce::int64) 1, next - s.start);
+            need = juce::jmax (need, wrapped (s.start) + s.length + fade + 1);
+            if (s.rebuiltFrom >= 0)
+            {
+                // Sin llegar al golpe que sigue al limpio
+                s.cleanLength = juce::jmin (s.length, s.attack + s.rebuiltLength);
+                need = juce::jmax (need, wrapped (cleanAudioOf (s)) + s.cleanLength + fade + 1);
+            }
+        }
+        base[c] = total;
+        size[c] = need;
+        total += need;
+    }
+    auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, (int) total);
+    buffer->clear();
+    for (const auto& [c, idx] : byClass)
+    {
+        const auto it = separated.find (c);
+        if (it == separated.end())
+            continue;
+        const auto need = (int) size[c];
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            float* dst = buffer->getWritePointer (ch, (int) base[c]);
+            const float* src = it->second.getReadPointer (ch);
+            const int whole = (int) juce::jmin ((juce::int64) need, juce::jmin ((juce::int64) numSamples, period));
+            for (int i = 0; i < whole; ++i)
+                dst[i] = src[i];
+            for (int i = whole; i < need; ++i)
+                dst[i] = src[wrapped ((juce::int64) i - period)];
+        }
+        for (auto i : idx)
+        {
+            slices[i].layerStart = base[c] + wrapped (slices[i].start);
+            if (slices[i].rebuiltFrom >= 0)
+                slices[i].cleanStart = base[c] + wrapped (cleanAudioOf (slices[i]));
+        }
+    }
+    result.layers = buffer;
+    result.continuousStems = true;
+}
+
+bool Analysis::buildContinuousStems()
+{
+    const auto& audio = *recording.audio;
 
     // Stems continuos (FAST y HQ): cada tipo de sonido en todo el loop, con su cola entera (ver
     // ContinuousSeparator). Cada golpe suena desde el stem de su tipo hasta el golpe siguiente de
@@ -2009,7 +2389,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         && neural && slices.size() >= 2 && numSamples > 0)
     {
         if (! report (0.96f, "Separando cada instrumento"))
-            return result;
+            return false;
 
         // HQ con nuestra red: una familia que suena en su pista (kick, caja, hats, toms o platos) pero
         // sin ningun golpe suyo (p. ej. hats que el detector no separo de la caja) recibe golpes
@@ -2018,217 +2398,18 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         // con un golpe que ya hay, es una capa suya (mismo inicio), como las del paso 4.
         const auto slicesBefore = slices;   // si al final no hay stem para todos, se quitan
         if (haveStems)
-        {
-            const double sr = recording.sampleRate;
-            auto samples = [sr] (double msec) { return (juce::int64) std::lround (msec * 0.001 * sr); };
-            double mixEnergy = 0.0;
-            for (float v : mono) mixEnergy += (double) v * v;
-
-            std::set<int> present;
-            int nextGroup = 0;
-            for (const auto& s : slices)
-            {
-                if (stemOf (s.cls) >= 0) present.insert (stemOf (s.cls));
-                nextGroup = juce::jmax (nextGroup, s.group + 1);
-            }
-
-            std::vector<Slice> added;
-            for (int f = 0; f < StemSeparator::NumStems; ++f)
-            {
-                if (present.count (f) != 0 || stems[(size_t) f] == nullptr)
-                    continue;
-
-                const auto& st = *stems[(size_t) f];
-                std::vector<float> sm ((size_t) numSamples, 0.0f);
-                for (int ch = 0; ch < st.getNumChannels(); ++ch)
-                    for (int i = 0; i < numSamples && i < st.getNumSamples(); ++i)
-                        sm[(size_t) i] += st.getSample (ch, i) / (float) st.getNumChannels();
-                double energy = 0.0;
-                float stemPeak = 0.0f;
-                for (float v : sm)
-                {
-                    energy += (double) v * v;
-                    stemPeak = juce::jmax (stemPeak, std::abs (v));
-                }
-                // A -20 dB de la mezcla o menos: restos, no una familia que suene. En IDMT (sin toms ni
-                // platos) la red pone en esas dos pistas unos -25 dB; los hats de IDMT, unos -8 dB
-                // (estimado con sus niveles: hat 6 dB por debajo del kick, igual que la caja).
-                // Pendiente de ajustar con las auditorias (golpes fantasma frente a golpes perdidos).
-                if (energy < mixEnergy * 1.0e-2)
-                    continue;
-
-                const auto found = OnsetDetector::detect (sm, sr, neural ? detectorSensitivity (options) : juce::jlimit (0.0f, 1.0f, options.sensitivity));
-                const auto window = samples (30.0), near = samples (25.0);
-                std::set<juce::int64> layeredOn;
-                juce::int64 previous = -1;
-                for (const auto o : found)
-                {
-                    float local = 0.0f;
-                    for (auto k = o; k < juce::jmin ((juce::int64) numSamples, o + window); ++k)
-                        local = juce::jmax (local, std::abs (sm[(size_t) k]));
-                    if (local < 0.063f * stemPeak)   // a -24 dB del golpe mas fuerte de la pista: restos
-                        continue;
-
-                    const auto attackAt = o + samples (1.0);
-                    const Slice* host = nullptr;
-                    auto best = near;
-                    for (const auto& x : slices)
-                        if (const auto d = std::abs (x.start + x.attack - attackAt); d < best)
-                        {
-                            best = d;
-                            host = &x;
-                        }
-
-                    Slice s;
-                    if (host != nullptr)
-                    {
-                        if (! layeredOn.insert (host->start).second)
-                            continue;   // ya tiene una capa de esta familia
-                        s = *host;
-                    }
-                    else
-                    {
-                        s.start = juce::jmax ((juce::int64) 0, o - samples (5.0));
-                        s.attack = (int) (attackAt - s.start);
-                    }
-                    s.length = juce::jmin ((juce::int64) numSamples - s.start, samples (250.0));
-
-                    // Tipo dentro de la familia, con los rasgos de la pista limpia
-                    const auto features1 = classifier.extract (sm, s.start, s.length, previous >= 0 ? s.start - previous : 0);
-                    auto sc = classifier.classify (features1).scores;
-                    if (neural)
-                        sc = NeuralClassifier::fuse (NeuralClassifier::analyse (model, features1).classes, sc, model.ruleWeight);
-                    DrumClass cls = DrumClass::Count, heard = DrumClass::Count;
-                    float bestScore = -1.0f, heardScore = -1.0f;
-                    for (int c = 0; c < numDrumClasses; ++c)
-                    {
-                        if (stemOf ((DrumClass) c) == f && sc[(size_t) c] > bestScore)
-                        {
-                            bestScore = sc[(size_t) c];
-                            cls = (DrumClass) c;
-                        }
-                        if (sc[(size_t) c] > heardScore)
-                        {
-                            heardScore = sc[(size_t) c];
-                            heard = (DrumClass) c;
-                        }
-                    }
-                    if (cls == DrumClass::Count)
-                        continue;
-                    // La red a veces pone un sonido entero en la pista de otra familia (un kick de
-                    // maquina en la de platos): si el clasificador oye en esta pista lo mismo que el
-                    // golpe que ya hay ahi, es ese golpe y no otro (crearlo le quitaba su sonido). Un
-                    // golpe suelto, sin nada cerca, tiene que sonar a su familia. (Los platos reales
-                    // sobre un kick suelen sonarle a hat: esos si se quedan.)
-                    if (host != nullptr ? stemOf (heard) == stemOf (host->cls) : stemOf (heard) != f)
-                        continue;
-
-                    s.cls = cls;
-                    s.confidence = juce::jlimit (0.0f, 1.0f, bestScore);
-                    s.midiNote = HitClassifier::midiNoteFor (cls, features1);
-                    s.velocity = velocityFor (local);
-                    s.userLabelled = false;
-                    s.variant = DrumVariant::None;
-                    s.reference = -1;
-                    s.pitchHz = 0.0f;
-                    s.electronic = -1.0f;
-                    s.layerStart = host != nullptr ? 0 : -1;   // capa (su sitio en el buffer lo pone el paso de stems)
-                    s.group = nextGroup + (int) cls;
-                    added.push_back (s);
-                    previous = s.start;
-                }
-            }
-
-            // Los golpes recolocados: una capa del golpe con el que coinciden, del tipo de sus vecinos.
-            // Si su pista no lo tiene, suena con el golpe limpio que ha elegido la reparacion
-            for (const auto& hit : repairedHits)
-            {
-                const Slice* neighbour = nullptr;
-                const Slice* host = nullptr;
-                const Slice* clean = nullptr;
-                Slice* there = nullptr;
-                juce::int64 toNeighbour = std::numeric_limits<juce::int64>::max(), toHost = samples (25.0), toClean = samples (25.0);
-                for (auto& x : slices)
-                {
-                    const auto d = std::abs (x.start + x.attack - hit.at);
-                    if (stemOf (x.cls) == hit.stem)
-                    {
-                        if (d < samples (25.0))
-                            there = &x;
-                        if (d < toNeighbour)
-                        {
-                            toNeighbour = d;
-                            neighbour = &x;
-                        }
-                        const auto dc = std::abs (x.start + x.attack - hit.cleanAt);
-                        if (options.rebuildCoincidences && hit.cleanAt >= 0 && dc < toClean)
-                        {
-                            toClean = dc;
-                            clean = &x;
-                        }
-                    }
-                    else if (d < toHost)
-                    {
-                        toHost = d;
-                        host = &x;
-                    }
-                }
-                // El otro lado de la pareja ya lo ha creado (un hat bajo kick y caja se avisa dos veces)
-                for (auto& x : added)
-                    if (stemOf (x.cls) == hit.stem && std::abs (x.start + x.attack - hit.at) < samples (25.0))
-                        there = &x;
-
-                if (there != nullptr)
-                {
-                    if (clean != nullptr && clean->cls == there->cls && there->rebuiltFrom < 0)
-                    {
-                        there->rebuiltFrom = hit.cleanAt;
-                        there->rebuiltLength = hit.cleanLength;
-                    }
-                    continue;
-                }
-                if (host == nullptr || neighbour == nullptr)
-                    continue;
-                if (clean != nullptr)
-                    neighbour = clean;
-
-                Slice s = *host;
-                s.cls = neighbour->cls;
-                s.group = neighbour->group;
-                s.midiNote = neighbour->midiNote;
-                s.velocity = neighbour->velocity;
-                s.confidence = neighbour->confidence;
-                s.variant = neighbour->variant;
-                s.reference = neighbour->reference;
-                s.electronic = neighbour->electronic;
-                s.pitchHz = neighbour->pitchHz;
-                s.userLabelled = false;
-                s.layerStart = 0;
-                if (clean != nullptr)
-                {
-                    s.rebuiltFrom = hit.cleanAt;
-                    s.rebuiltLength = hit.cleanLength;
-                }
-                added.push_back (s);
-            }
-
-            if (! added.empty())
-            {
-                slices.insert (slices.end(), added.begin(), added.end());
-                std::stable_sort (slices.begin(), slices.end(), [] (const Slice& a, const Slice& b) { return a.start < b.start; });
-            }
-        }
+            addHitsFromStems();
 
         // Una percusion que solo repite lo que ya tocan otros (el hat de una maquina que ademas sale como
         // triangulo, encima del kick) no tiene sonido propio: en su carril seria un golpe mudo
         if (haveStems)
         {
-            StemAttacks own;
+            DrumAnalyzer::StemAttacks own;
             for (const auto& s : slices)
                 if (const int f = stemOf (s.cls); f >= 0)
                     own[(size_t) f].push_back (s.start + s.attack);
             slices.erase (std::remove_if (slices.begin(), slices.end(), [&] (const Slice& s)
-                                          { return stemOf (s.cls) < 0 && stemForPercussion (stems, own, s.start + s.attack, recording.sampleRate) < 0; }),
+                                          { return stemOf (s.cls) < 0 && DrumAnalyzer::stemForPercussion (stems, own, s.start + s.attack, recording.sampleRate) < 0; }),
                           slices.end());
         }
 
@@ -2299,85 +2480,54 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         if (separated.empty())
             separated = ContinuousSeparator::separate (audio, recording.sampleRate, hits, options.stemOptions);
         if (! report (0.99f, "Separando cada instrumento"))
-            return result;
+            return false;
         // Sin un stem para cada tipo (grabacion demasiado corta) se queda todo como estaba: los golpes
         // no pueden leer de un buffer a medias.
         const bool complete = std::all_of (slices.begin(), slices.end(), [&] (const Slice& s) { return separated.count (s.cls) != 0; });
         if (! complete)
             slices = slicesBefore;
         if (complete)
-        {
-            // Cada tipo: su stem seguido en el buffer de capas, desde el principio del loop y lo que
-            // haga falta despues para los golpes del final: su cola sigue al dar la vuelta. El loop dura
-            // compases por muestras por negra redondeado (como al exportar; la grabacion puede tener una
-            // muestra menos): con la longitud de la grabacion, esa cola iba una muestra desplazada y los
-            // stems exportados ya no sumaban la grabacion en esa zona.
-            const int fade = crossfadeSamples (recording.sampleRate);
-            const auto period = recording.bpm > 0.0 && recording.bars > 0 ? (juce::int64) std::llround (recording.lengthInQuarters() * recording.samplesPerQuarter())
-                                                                           : (juce::int64) numSamples;
-            std::map<DrumClass, std::vector<size_t>> byClass;
-            for (size_t i = 0; i < slices.size(); ++i)
-                byClass[slices[i].cls].push_back (i);
-            auto wrapped = [&] (juce::int64 x) { return (x % numSamples + numSamples) % numSamples; };
-            std::map<DrumClass, juce::int64> base, size;
-            juce::int64 total = 0;
-            const auto cleanAudioOf = [] (const Slice& s) { return juce::jmax ((juce::int64) 0, s.rebuiltFrom - s.attack); };
-            for (auto& [c, idx] : byClass)
-            {
-                std::sort (idx.begin(), idx.end(), [&] (size_t a, size_t b) { return slices[a].start < slices[b].start; });
-                juce::int64 need = numSamples;
-                for (size_t k = 0; k < idx.size(); ++k)
-                {
-                    auto& s = slices[idx[k]];
-                    const auto next = k + 1 < idx.size() ? slices[idx[k + 1]].start : slices[idx[0]].start + period;
-                    s.length = juce::jmax ((juce::int64) 1, next - s.start);
-                    need = juce::jmax (need, wrapped (s.start) + s.length + fade + 1);
-                    if (s.rebuiltFrom >= 0)
-                    {
-                        // Sin llegar al golpe que sigue al limpio
-                        s.cleanLength = juce::jmin (s.length, s.attack + s.rebuiltLength);
-                        need = juce::jmax (need, wrapped (cleanAudioOf (s)) + s.cleanLength + fade + 1);
-                    }
-                }
-                base[c] = total;
-                size[c] = need;
-                total += need;
-            }
-            auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, (int) total);
-            buffer->clear();
-            for (const auto& [c, idx] : byClass)
-            {
-                const auto it = separated.find (c);
-                if (it == separated.end())
-                    continue;
-                const auto need = (int) size[c];
-                for (int ch = 0; ch < numChannels; ++ch)
-                {
-                    float* dst = buffer->getWritePointer (ch, (int) base[c]);
-                    const float* src = it->second.getReadPointer (ch);
-                    const int whole = (int) juce::jmin ((juce::int64) need, juce::jmin ((juce::int64) numSamples, period));
-                    for (int i = 0; i < whole; ++i)
-                        dst[i] = src[i];
-                    for (int i = whole; i < need; ++i)
-                        dst[i] = src[wrapped ((juce::int64) i - period)];
-                }
-                for (auto i : idx)
-                {
-                    slices[i].layerStart = base[c] + wrapped (slices[i].start);
-                    if (slices[i].rebuiltFrom >= 0)
-                        slices[i].cleanStart = base[c] + wrapped (cleanAudioOf (slices[i]));
-                }
-            }
-            result.layers = buffer;
-            result.continuousStems = true;
-        }
+            writeLayers (separated);
     }
+
+    return true;
+}
+
+AnalysisResult Analysis::run()
+{
+    if (! recording.isValid())
+        return std::move (result);
+
+    mixToMono();
+    if (! report (0.02f, "Detectando golpes"))
+        return std::move (result);
+
+    findOnsets();
+    if (! separateIntoStems() || ! report (0.86f, "Clasificando"))
+        return std::move (result);
+
+    measureHits();
+    decideByGroups();
+    keepSingleFamily();
+    handleGhostNotes();
+    checkKicks();
+    setVelocities();
+    setAttackMargins();
+    separateLayers();
+    if (! buildContinuousStems())
+        return std::move (result);
 
     report (1.0f, "Listo");
     if (options.trace != nullptr)
         options.trace->slices = std::move (trace);
     result.slices = std::move (slices);
-    return result;
+    return std::move (result);
 }
+
+AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const AnalysisOptions& options)
+{
+    return Analysis (recording, options).run();
+}
+
 
 } // namespace bs

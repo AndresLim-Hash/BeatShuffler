@@ -1,4 +1,4 @@
-﻿#include "export/Exporter.h"
+#include "export/Exporter.h"
 #include "dsp/PatternPlayer.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <set>

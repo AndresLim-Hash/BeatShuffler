@@ -2299,13 +2299,9 @@ namespace
               "intensidad 30/60/90 % y " << kitRolls << " tiradas. Referencia: fills reales de evaluacion (GMD y biblioteca MIDI, que el plugin no lleva) "
               "tocados solo con los instrumentos de ese kit (hat abierto y ride cuentan como hat; palmas como caja).\n\n"
               "| Kit | Fills | Percusion por fill | Duplicados por fill | Golpes por tiempo (reales) | Hueco mayor, semicorcheas (reales) | Caja (reales) | Parece real | Se distingue de los reales |"
-#if BS_FILL_NOTES
               " Notas sin instrumento (no suenan) | Notas juntadas | En otro de su familia |"
-#endif
               "\n|---|---|---|---|---|---|---|---|---|"
-#if BS_FILL_NOTES
               "---|---|---|"
-#endif
               "\n";
 
         for (const auto& kit : kits)
@@ -2391,9 +2387,7 @@ namespace
                         GenerationReport rep;
                         const auto p = PatternGenerator::generate (s, s.pattern, set, 0, 0, seed, &rep);
                         juce::ignoreUnused (recent);
-#if BS_FILL_NOTES
                         for (const auto& f : rep.fills) { notes += f.notes; dropped += f.dropped; merged += f.merged; other += f.otherInstrument; }
-#endif
                         std::vector<const PatternHit*> zone;
                         for (const auto& h : p.hits)
                             if (h.ppq >= 12.0 - 1.0e-6 && juce::isPositiveAndBelow (h.sliceIndex, (int) s.slices.size()))
@@ -2426,9 +2420,7 @@ namespace
             row << "| " << kit.name << " | " << fills << " | " << num (foreign / nf, 2) << " | " << num (dups / nf, 2) << " | " << num (gD / nf, 2) << " (" << num (rD / nr, 2) << ") | "
                 << num (gG / nf, 1) << " (" << num (rG / nr, 1) << ") | " << num (100.0 * gS / nf) << " % (" << num (100.0 * rS / nr) << " %) | "
                 << num (100.0 * like / nf) << " % | " << num (twoS) << " % (" << (int) real.size() << " reales) |";
-#if BS_FILL_NOTES
             row << " " << num (DetStats::pct (dropped, notes)) << " % | " << num (DetStats::pct (merged, notes)) << " % | " << num (DetStats::pct (other, notes)) << " % |";
-#endif
             std::cout << "  " << row << std::endl;
             md << row << "\n";
         }
@@ -2995,25 +2987,19 @@ int main (int argc, char** argv)
         else if (k == "--demos") demoDir = juce::File (v);
         else if (k == "--escenarios") onlyScenarios = juce::StringArray::fromTokens (v, ",", "");
         else if (k == "--midieval") midiEval = juce::File (v);
-#ifndef BS_AUDIT_R1
         else if (k == "--kickgrave") opts.kickPresence = (float) v.getDoubleValue();
         else if (k == "--kickcapa") opts.kickLayer = (float) v.getDoubleValue();
-#endif
         else if (k == "--modos") { kickSnareModes.clear(); for (auto m : juce::StringArray::fromTokens (v, ",", "")) kickSnareModes.push_back (m == "off" ? SeparationMode::Off : m == "hq" ? SeparationMode::HQ : SeparationMode::Fast); }
-#ifndef BS_AUDIT_R1   // opcion que la version 88d0f41 no tenia
         else if (k == "--fillsreales") PatternGenerator::setRealFillShare ((float) v.getDoubleValue());
-#endif
         else if (k == "--sensibilidad") opts.sensitivity = (float) v.getDoubleValue();
         else if (k == "--crudo") useDistinct = v != "1";
         else if (k == "--stem") stemMode = v == "1";
         else if (k == "--descartar") opts.notHitThreshold = (float) v.getDoubleValue();
-#ifndef BS_AUDIT_LEGACY   // opciones que la version anterior no tenia
         else if (k == "--presencia") opts.layerPresence = (float) v.getDoubleValue();
         else if (k == "--golpes-red") opts.learnedOnsets = v.getIntValue() != 0;
         else if (k == "--capas-red") opts.learnedLayers = v.getIntValue() != 0;
         else if (k == "--parecido") opts.layerMatch = (float) v.getDoubleValue();
         else if (k == "--fantasma") { opts.ghostDistance = (float) v.getDoubleValue(); opts.ghostNotes = opts.ghostDistance > 0.0f; }
-#endif
         else if (k == "--separacion") opts.separation = v == "off" ? SeparationMode::Off : v == "hq" ? SeparationMode::HQ : SeparationMode::Fast;
     }
 
@@ -3075,10 +3061,8 @@ int main (int argc, char** argv)
                 continue;   // los loops se crean igual: los demas escenarios no cambian
             DetStats st;
             auto scenarioOpts = opts;
-#ifndef BS_AUDIT_LEGACY
             if (stemMode && juce::String (sc).startsWith ("stem"))
                 scenarioOpts.separation = SeparationMode::Stem;   // el usuario elige STEM para una pista de un instrumento
-#endif
             for (const auto& loop : loops)
             {
                 if (juce::SystemStats::getEnvironmentVariable ("BS_LAYER_DEBUG", {}).isNotEmpty())
@@ -3230,11 +3214,7 @@ int main (int argc, char** argv)
     };
     auto detectorSensOf = [] (const AnalysisOptions& o)   // la que recibe el detector dentro de DrumAnalyzer
     {
-#ifdef BS_AUDIT_R1
-        return juce::jmin (1.0f, o.sensitivity + 0.2f);
-#else
         return DrumAnalyzer::detectorSensitivity (o);
-#endif
     };
     const float detectorSens = detectorSensOf (opts);
 

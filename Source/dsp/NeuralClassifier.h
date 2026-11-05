@@ -56,7 +56,6 @@ public:
         float knnWeight = 0.0f;                    // peso del voto de la biblioteca de referencias
 
         bool isValid() const   { return sizes.size() >= 2 && sizes.front() == numInputs && sizes.back() == numOutputs; }
-        int embeddingSize() const { return sizes.size() >= 3 ? sizes[sizes.size() - 2] : 0; }
     };
 
     /** La red integrada en el plugin (vacia si aun no se ha entrenado). */

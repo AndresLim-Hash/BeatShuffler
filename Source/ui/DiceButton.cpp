@@ -1,4 +1,4 @@
-﻿#include "ui/DiceButton.h"
+#include "ui/DiceButton.h"
 #include "ui/BeatShufflerLookAndFeel.h"
 
 namespace bs

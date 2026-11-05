@@ -28,8 +28,6 @@ juce::String getModeName (GenMode m);
 juce::String getFillLengthName (FillLength f);
 
 /** Lo que hizo una tirada (para las pruebas y para depurar). */
-#define BS_FILL_NOTES 1   // GenerationReport::Fill cuenta las notas de los fills reales
-
 struct GenerationReport
 {
     struct Bar

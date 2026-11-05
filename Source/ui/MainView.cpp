@@ -199,7 +199,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     for (int t = 0; t < (int) bs::TomSource::Count; ++t)
         tomBox.addItem (bs::getTomSourceName ((bs::TomSource) t), t + 1);
-    tomBox.setTooltip ("Toms de los fills si tu loop no tiene: Creados suena a tu caja y tu kick; los demas son baterias sampleadas");
+    tomBox.setTooltip ("Toms de los fills si tu loop no tiene: Creados suena a tu caja y tu kick; los demas son baterias sampleadas. Si tu loop ya tiene toms, se usan los tuyos");
     tomBox.onChange = [this] { processor.setTomSource ((bs::TomSource) (tomBox.getSelectedId() - 1)); };
     addAndMakeVisible (tomBox);
     styleCaption (tomLabel, "TOMS");
@@ -589,7 +589,7 @@ void BeatShufflerMainView::updateGeneratorControls()
     fillBox.setSelectedId ((int) s.fillLength + 1, juce::dontSendNotification);
     fillBox.setEnabled (s.mode == bs::GenMode::Fill);
     tomBox.setSelectedId ((int) processor.getTomSource() + 1, juce::dontSendNotification);
-    tomBox.setEnabled (s.mode == bs::GenMode::Fill && ! processor.hasRecordedToms());
+    tomBox.setEnabled (s.mode != bs::GenMode::Chaos && ! processor.hasRecordedToms());   // las variaciones tambien llevan fills
     evolveBox.setSelectedId (s.evolveBars, juce::dontSendNotification);
     evolveButton.setToggleState (s.evolve, juce::dontSendNotification);
 
@@ -758,7 +758,7 @@ void BeatShufflerMainView::refreshFromProcessor()
                     if (processor.getSeparatedHits() > 0)
                         newStatus << "  |  " << processor.getSeparatedHits() << " con capas separadas";
                     if (processor.getFalseHitsRemoved() > 0)
-                        newStatus << "  |  " << processor.getFalseHitsRemoved() << " falsos descartados";
+                        newStatus << "  |  " << processor.getFalseHitsRemoved() << " golpes falsos quitados";
                     if (processor.getAnalysisNote().isNotEmpty())
                         newStatus << "  |  " << processor.getAnalysisNote();
                     newColour = bs::Palette::text;

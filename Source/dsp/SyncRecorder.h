@@ -31,7 +31,6 @@ public:
 
     State getState() const noexcept                { return state.load (std::memory_order_acquire); }
     Error getLastError() const noexcept            { return lastError.load(); }
-    void clearError() noexcept                     { lastError = Error::None; }
 
     /** Muestras ya escritas. Leer solo indices menores que esto es seguro. */
     juce::int64 getNumRecorded() const noexcept    { return numRecorded.load (std::memory_order_acquire); }

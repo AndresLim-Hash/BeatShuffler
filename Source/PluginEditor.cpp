@@ -1,4 +1,4 @@
-﻿#include "PluginEditor.h"
+#include "PluginEditor.h"
 #include "ui/UserSettings.h"
 
 BeatShufflerEditor::BeatShufflerEditor (BeatShufflerProcessor& p)

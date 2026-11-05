@@ -3,6 +3,7 @@ out/
 dist/
 .vs/
 *.user
+__pycache__/
 .DS_Store
 
 # JUCE se descarga en la compilacion de GitHub (version fijada en .github/workflows/build.yml)

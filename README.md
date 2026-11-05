@@ -57,12 +57,12 @@ Clic derecho en un golpe → elige el tipo. Con **Todos los iguales (N golpes)**
 |---|---|
 | **NO** | Cada golpe tal cual |
 | **FAST** | Aprende el sonido de cada instrumento de sus golpes limpios en tu propia grabación y separa los golpes con capas (NMF con plantillas + máscaras de Wiener). Rápido |
-| **HQ** | Separa toda la grabación con **nuestra red** (HTDemucs entrenada para batería e implementada en C++ dentro del plugin) en kick, caja, toms, hi-hat y platos, y saca los stems de esas pistas. Es el modo de mejor calidad y funciona a cualquier frecuencia de muestreo (el plugin convierte a 44,1 kHz para la red y vuelve, sin que los stems dejen de sumar la grabación). Corre en segundo plano con la mitad de los hilos del procesador, para dejar los demás al DAW; se puede cancelar y tarda menos de lo que dura la grabación. Si no encuentra el modelo usa **LarsNet** |
+| **HQ** | Separa toda la grabación con **nuestra red** (HTDemucs entrenada para batería e implementada en C++ dentro del plugin) en kick, caja, toms, hi-hat y platos, y saca los stems de esas pistas. Es el modo de mejor calidad y funciona a cualquier frecuencia de muestreo (el plugin convierte a 44,1 kHz para la red y vuelve, sin que los stems dejen de sumar la grabación). Corre en segundo plano con la mitad de los hilos del procesador, para dejar los demás al DAW; se puede cancelar y tarda menos de lo que dura la grabación. Si no encuentra el modelo usa **FAST** |
 | **STEM** | La grabación es **un solo instrumento** (una pista de caja, de toms, de hats...): no se separan capas y todos los golpes quedan en la misma familia (la de la mayoría). Evita, por ejemplo, que un tom grave salga como kick |
 
 **Cambiar de modo sin esperar:** lo generado con cada modo se queda en memoria, con tus ediciones, y volver a ese modo es instantáneo. Se vuelve a generar si cambias la sensibilidad o reabres el proyecto, porque en el proyecto solo se guarda el modo activo. Al cambiar la sensibilidad en HQ la separación de la red tampoco se repite: solo la detección de golpes (32 s de audio: de 22,3 a 2,7 s, con un resultado idéntico). Una grabación o un clip nuevos empiezan de cero. El historial de deshacer se vacía al cambiar de modo, y con audios muy largos se guardan menos modos (1 GB como máximo).
 
-Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) y las capas suman exactamente el golpe original. Con LarsNet como respaldo, caja y hat cerrado se separan con el método FAST (LarsNet los mezcla).
+Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) y las capas suman exactamente el golpe original. 
 
 El hat que suena **a la vez que el kick** se busca también cuando la red no lo ve: se mide en los agudos (5-16 kHz, a partir de ~10 ms, donde el kick ya casi no suena) contra los hats limpios de la grabación. Así funciona aunque **todos** los kicks lleven un hat encima. Las **notas fantasma** de caja se buscan con un pase más sensible y solo se aceptan si tienen el timbre de la caja grabada; los golpes suaves que la red llamaba tom o timbal y suenan como la caja pasan a ser caja.
 
@@ -96,8 +96,6 @@ La percusión no tiene pista en la red y toma la que más suena en su ataque, pe
 Límite conocido: en batería tocada alrededor del 63 % del hat que coincide con caja sigue en la pista de la caja y no se puede quitar de ahí (SDR del hat bajo la caja: 1-2 dB). Si todas las cajas del loop llevan hat encima no hay golpe limpio con el que reconstruir.
 
 Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`).
-
-LarsNet (respaldo): A. I. Mezza et al., Politecnico di Milano (2023). Sus pesos tienen licencia **CC BY-NC 4.0: solo uso no comercial**. Van dentro del plugin (`BeatShuffler.vst3/Contents/Resources/larsnet.bsnn`, convertidos con `tools/convert_larsnet.py`).
 
 ## Interfaz
 
@@ -261,6 +259,10 @@ Medido solo con el ritmo del audio, sin nombre y sin que encaje con el proyecto 
 
 **Resampling:** si usas una pista con entrada *Resampling*, pon su salida en *Sends Only* (o silencia lo demás) para que el patrón del plugin no vuelva a entrar en la grabación.
 
+## Calidad del plugin
+
+Pasa el validador de Steinberg y pluginval en su nivel más estricto. No añade latencia ni cambia fase, polaridad o imagen estéreo: ver [docs/AUDITORIA_CODIGO.md](docs/AUDITORIA_CODIGO.md). Los siguientes pasos están en [docs/HOJA_DE_RUTA.md](docs/HOJA_DE_RUTA.md).
+
 ## Estructura
 
 ```
@@ -277,6 +279,8 @@ tests/
   EngineTest.cpp         prueba del motor con un loop sintético (grabar, detectar, clasificar, reproducir, guardar)
   UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz
   PluginLoadCheck.cpp    carga el .vst3 compilado como lo haría un DAW
+  AudioCheck.cpp         latencia, fase, polaridad y estéreo del plugin real; con --rendimiento, CPU y memoria
+  GoldenCheck.cpp        huella exacta de golpes, capas, patrones y audio: una limpieza no puede cambiarla
 ```
 
 Herramientas: JUCE 8.0.16 (en `external/JUCE`), CMake, Visual Studio Build Tools 2026.

@@ -1,0 +1,72 @@
+# Hoja de ruta
+
+Noviembre de 2026, tras la auditoría de código. El orden importa: cada fase da lo que necesita la siguiente.
+
+## Dónde estamos
+
+| Medida | Ahora | Techo o meta |
+|---|---|---|
+| Stems HQ en IDMT (kick / caja / hat, SDR dB) | 21,2 / 8,5 / 8,7 | Techo de máscara ideal: 24,0 / 12,5 / 13,0 |
+| Stems HQ en StemGMD (kick / caja / hat / tom) | 27,2 / 23,7 / 5,2 / 15,7 | Techo: 27,8 / 24,5 / 6,6 / 15,7 |
+| Hat encontrado bajo la caja, batería tocada | 66 % | Meta: 85 % |
+| Hat que se queda en la pista de la caja, batería tocada | 63 % | Meta: menos de 35 % |
+| Detección GMD (F1 kick / caja / hat / tom / platos) | 88,7 / 83,5 / 86,9 / 84,7 / 50,9 | Meta en platos: 65 |
+| Fills que "parecen reales" (auditoría automática, K+S+H) | 59 % | Meta: 75 %, y tu nota al escuchar |
+
+El mayor hueco está en **caja y hat con batería real**. StemGMD casi toca su techo, pero son kits sampleados: no enseñan lo que pasa con micros reales y sangrado. Por eso lo más valioso ahora no es más código, sino material real.
+
+## Fase 1: escuchar lo que hay (tú, una o dos sesiones)
+
+Sin esto todo lo demás va a ciegas: hasta hoy nada se ha escuchado.
+
+1. Instala la versión limpia y prueba en Ableton con loops que conoces. Comprueba también arrastrar un clip desde Ableton, que aún no se ha probado allí.
+2. **Fills:** con un loop de kick, caja y hat, tira 10 fills por género en 5 géneros que uses, con cada opción de TOMS. Apunta para cada género una nota de 1 a 5 y qué falla.
+3. **Golpes a la vez:** elige 3 loops con kick + caja + hat juntos. Apunta si el kick se oye limpio, si el hat se distingue y si al mover un golpe reconstruido suena natural.
+4. Mándame qué sonó peor. Tus notas deciden el orden de la fase 4.
+
+## Fase 2: material real (tú, a tu ritmo)
+
+Va en `D:\BeatShufflerData\nuevo`, que hoy está vacío. Por orden de valor:
+
+1. **`9_PRUEBA_no_entrenar`: de 10 a 20 loops multipista.** Es lo primero, aunque no haya nada más. Son la primera vara de medir real que tendremos, y nunca entran en el entrenamiento.
+2. **`1_acustico_multipista`:** batería grabada con una pista por micro, cuanto más variada mejor. Una hora ya cambiaría el resultado; lo ideal son 3 horas o más, en varias salas, baterías y baterías tocando distinto.
+3. **`2_maquina_multipista`:** patrones con cada instrumento en su pista, sobre todo con golpes coincidentes.
+4. **`4_midi_electronico`:** MIDI de trap, house, techno, drum & bass y reggaeton.
+5. **`3_oneshots`:** solo de lo que falte; ya hay mucho.
+
+Lo que más ayuda es que **hat y caja suenen juntos a menudo**, porque es justo lo que falla. Sigue el `LEEME.txt` de esa carpeta: mismas duraciones, sin normalizar pista a pista y sin fundidos.
+
+## Fase 3: entrenar con lo real (yo, con tu sí para usar la GPU)
+
+1. Auditar lo que entregues con `ingerir.py --informe` y decirte qué falta.
+2. Medir la red actual sobre `9_PRUEBA_no_entrenar`: la línea base real antes de tocar nada.
+3. Reentrenar con mezcla de datos reales y sintéticos, sin copiar kits ni canciones entre entrenamiento y prueba.
+4. Reparar la coincidencia hat-kick: con la red actual, en acústico baja de 61 a 55 % el hat que se queda en su pista. Hay que recuperarlo.
+5. Auditar los kicks sueltos de máquina, que siguen sin revisar en la red nueva (última medida: 11,4 dB frente a los 22,4 dB de LarsNet).
+6. Cerrar el entrenamiento solo si mejora en la prueba real y no empeora en IDMT ni en StemGMD. Te paso antes y después por instrumento.
+
+Si el hat bajo la caja sigue sin moverse, el siguiente paso es probar una red más grande o una etapa específica para hat. Antes no compensa: con 12 GB de GPU y datos sintéticos el techo lo pone el material.
+
+## Fase 4: resultados musicales (yo, guiado por tus notas)
+
+1. **Fills:** corregir por género lo que hayas marcado. Empezar por cumbia, con un 51 % de redobles sin fill, y por el aumento de notas juntadas (de 0,6 a 5,1 %).
+2. **Detección de platos:** bajar los falsos positivos (186) y subir el F1 de 50,9.
+3. **Hats:** bajar los falsos positivos, que subieron de 586 a 760 con la red nueva.
+4. **Palmas, shakers y percusión:** se quedan como están por ahora. Se decide después de escuchar, y una pista propia exigiría reentrenar.
+
+## Fase 5: plugin (yo, en paralelo cuando la GPU trabaje)
+
+1. **Mac:** el push lanza la compilación de macOS. Tras esta limpieza conviene hacerlo cuando digas, para comprobar VST3 y AU. Sigue sin probarse en un Mac real.
+2. **Parámetros automatizables:** ahora el DAW no ve ninguno. Intensidad, mute por carril y tirar el dado podrían automatizarse o mapearse a MIDI.
+3. **Salidas múltiples:** cada carril a su propia pista en el DAW, sin exportar stems.
+4. **Deuda de código que queda:** `separateLayers` (unas 670 líneas), `HitClassifier::extract` (585) y `PatternGenerator.cpp` (2.900) siguen siendo grandes. Se parten con las huellas de `GoldenCheck` como red, cuando toque cambiarlas.
+5. **Compilación:** cada herramienta recompila el motor entero. Una biblioteca común lo acortaría mucho y evitaría sobrecargar el equipo.
+
+## Qué necesito de ti, en resumen
+
+| Cuándo | Qué |
+|---|---|
+| Ahora | Probar la versión limpia y mandarme tus notas |
+| A tu ritmo | De 10 a 20 multipistas de prueba y luego el resto del material |
+| Cuando haya material | Tu sí para usar la GPU, con el equipo libre esas horas |
+| Cuando quieras | Tu sí para hacer push y probar la compilación de Mac |

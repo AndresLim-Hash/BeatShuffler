@@ -137,12 +137,4 @@ inline const DrumVariantInfo& getVariantInfo (DrumVariant v)
     return infos[juce::jlimit (0, (int) DrumVariant::Count - 1, (int) v)];
 }
 
-/** Origen del sonido segun la IA. */
-enum class DrumOrigin : int { Unknown, Acoustic, Electronic };
-
-inline juce::String getOriginName (DrumOrigin o)
-{
-    return o == DrumOrigin::Acoustic ? "acustico" : o == DrumOrigin::Electronic ? "electronico" : "";
-}
-
 } // namespace bs
