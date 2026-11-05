@@ -91,6 +91,8 @@ Límite conocido: con kicks sueltos de máquina la red mete algunos enteros en l
 
 `BeatShufflerCoincideEval` lo mide por combinación (`--reparar 0|1`, `--reconstruir 0|1`). Hat encontrado en su carril bajo la caja, sin y con reparación: StemGMD 46 → 80 %, IDMT 36 → 48 %, máquinas 36 → 74 %, batería tocada 19 → 66 %.
 
+La percusión no tiene pista en la red y toma la que más suena en su ataque, pero nunca una que tenga su propio golpe en ese momento. Si ninguna pista libre suena de verdad (20 dB por debajo de la más fuerte), ese golpe se quita: no era un sonido aparte, solo lo que ya tocaban los demás.
+
 Límite conocido: en batería tocada alrededor del 63 % del hat que coincide con caja sigue en la pista de la caja y no se puede quitar de ahí (SDR del hat bajo la caja: 1-2 dB). Si todas las cajas del loop llevan hat encima no hay golpe limpio con el que reconstruir.
 
 Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`).

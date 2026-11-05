@@ -254,32 +254,20 @@ namespace
         // La percusion no tiene pista en la red: cada golpe se queda con la que mas suena en su ataque
         // (un timbal suele caer en la de toms). Sin esto, un solo golpe de percusion en todo el loop
         // dejaba toda la grabacion sin las pistas de la red.
+        DrumAnalyzer::StemAttacks own;
+        for (const auto& h : hits)
+            if (const int f = stemOf (h.cls); f >= 0)
+                own[(size_t) f].push_back (h.attack);
+        const bool anyStem = std::any_of (stems.begin(), stems.end(), [] (const auto& s) { return s != nullptr; });
+
         std::vector<int> family;
         family.reserve (hits.size());
         for (const auto& h : hits)
         {
-            int best = stemOf (h.cls);
-            if (best < 0)
-            {
-                const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, h.attack);
-                const int count = juce::jmin (numSamples - from, (int) (0.05 * sampleRate));
-                float loudest = -1.0f;
-                for (int f = 0; f < StemSeparator::NumStems; ++f)
-                    if (stems[(size_t) f] != nullptr && count > 0)
-                    {
-                        float energy = 0.0f;
-                        for (int ch = 0; ch < stems[(size_t) f]->getNumChannels(); ++ch)
-                            energy += stems[(size_t) f]->getRMSLevel (ch, from, juce::jmin (count, stems[(size_t) f]->getNumSamples() - from));
-                        if (energy > loudest)
-                        {
-                            loudest = energy;
-                            best = f;
-                        }
-                    }
-            }
-            if (best < 0)
+            const int native = stemOf (h.cls);
+            if (native < 0 && ! anyStem)
                 return out;
-            family.push_back (best);
+            family.push_back (native >= 0 ? native : DrumAnalyzer::stemForPercussion (stems, own, h.attack, sampleRate));
         }
 
         for (const auto& h : hits)
@@ -377,6 +365,36 @@ namespace
             p = juce::jmax (p, b.getMagnitude (ch, start, juce::jmin (length, b.getNumSamples() - start)));
         return p;
     }
+}
+
+int DrumAnalyzer::stemForPercussion (const StemSeparator::Stems& stems, const StemAttacks& own, juce::int64 attack, double sampleRate)
+{
+    const auto sameMoment = (juce::int64) (0.03 * sampleRate);
+    const int span = (int) (0.05 * sampleRate);
+    int best = -1;
+    float loudest = 0.0f, loudestFree = -1.0f;
+    for (int f = 0; f < StemSeparator::NumStems; ++f)
+    {
+        const auto& stem = stems[(size_t) f];
+        if (stem == nullptr || stem->getNumSamples() <= 0)
+            continue;
+
+        const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) stem->getNumSamples() - 1, attack);
+        const int count = juce::jmin (stem->getNumSamples() - from, span);
+        float energy = 0.0f;
+        for (int ch = 0; ch < stem->getNumChannels(); ++ch)
+            energy += stem->getRMSLevel (ch, from, count);
+
+        loudest = juce::jmax (loudest, energy);
+        const auto& hits = own[(size_t) f];
+        const bool taken = std::any_of (hits.begin(), hits.end(), [&] (juce::int64 at) { return std::abs (at - attack) < sameMoment; });
+        if (! taken && energy > loudestFree)
+        {
+            loudestFree = energy;
+            best = f;
+        }
+    }
+    return best >= 0 && loudestFree >= 0.1f * loudest ? best : -1;   // 20 dB por debajo ya es lo que se cuela de otra pista
 }
 
 float DrumAnalyzer::detectorSensitivity (const AnalysisOptions& options)
@@ -2199,6 +2217,19 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 slices.insert (slices.end(), added.begin(), added.end());
                 std::stable_sort (slices.begin(), slices.end(), [] (const Slice& a, const Slice& b) { return a.start < b.start; });
             }
+        }
+
+        // Una percusion que solo repite lo que ya tocan otros (el hat de una maquina que ademas sale como
+        // triangulo, encima del kick) no tiene sonido propio: en su carril seria un golpe mudo
+        if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+        {
+            StemAttacks own;
+            for (const auto& s : slices)
+                if (const int f = stemOf (s.cls); f >= 0)
+                    own[(size_t) f].push_back (s.start + s.attack);
+            slices.erase (std::remove_if (slices.begin(), slices.end(), [&] (const Slice& s)
+                                          { return stemOf (s.cls) < 0 && stemForPercussion (stems, own, s.start + s.attack, recording.sampleRate) < 0; }),
+                          slices.end());
         }
 
         std::set<juce::int64> layered;

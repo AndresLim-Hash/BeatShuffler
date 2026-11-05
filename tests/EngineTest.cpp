@@ -1298,6 +1298,39 @@ int main()
                    "el golpe limpio se guarda con el proyecto");
         }
 
+        // La percusion no tiene pista en la red: no puede quitarle la suya a un golpe que suena a la vez
+        {
+            const double rate = 44100.0;
+            const int at = 22050;
+            const auto stemAt = [&] (float level)
+            {
+                auto b = std::make_shared<juce::AudioBuffer<float>> (1, 44100);
+                b->clear();
+                for (int i = at; i < at + 2000; ++i)
+                    b->setSample (0, i, level * (i % 2 == 0 ? 1.0f : -1.0f));
+                return b;
+            };
+            StemSeparator::Stems st;
+            for (auto& s : st)
+                s = stemAt (0.0f);
+            st[StemSeparator::Kick] = stemAt (0.8f);
+            st[StemSeparator::HiHat] = stemAt (0.2f);
+            st[StemSeparator::Toms] = stemAt (0.01f);
+
+            DrumAnalyzer::StemAttacks own;
+            check (DrumAnalyzer::stemForPercussion (st, own, at, rate) == StemSeparator::Kick,
+                   "percusion sola: se queda la pista que mas suena");
+            own[StemSeparator::Kick].push_back (at + 100);
+            check (DrumAnalyzer::stemForPercussion (st, own, at, rate) == StemSeparator::HiHat,
+                   "percusion sobre un kick: el kick conserva su pista y ella toma la siguiente");
+            own[StemSeparator::HiHat].push_back (at);
+            check (DrumAnalyzer::stemForPercussion (st, own, at, rate) < 0,
+                   "percusion sobre kick y hat sin sonido propio: no se queda ninguna pista");
+            own[StemSeparator::Kick] = { at + 44000 };
+            check (DrumAnalyzer::stemForPercussion (st, own, at, rate) == StemSeparator::Kick,
+                   "un golpe lejano no reserva su pista");
+        }
+
         // Aprendizaje: tras corregir un golpe, uno igual sale con el tipo corregido.
         {
             const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bs_learning_test.bin");
