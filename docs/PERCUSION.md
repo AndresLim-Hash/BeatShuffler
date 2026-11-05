@@ -26,7 +26,7 @@ Si tu loop ya tiene ese instrumento se usa el tuyo. Si no, suena el kit elegido 
 
 Cada kit tiene 16 sonidos en el orden de `percSlots` (`Source/dsp/AddedKit.cpp`), y cada sonido 6 tomas. Sin tomas reales, el plugin las crea variando la principal.
 
-- **Acústica:** `models/perc_acoustic.flac`, de la librería del usuario: 13 de sus 16 sonidos tienen 6 golpes reales de un mismo loop, para que sea el mismo tambor.
+- **Acústica:** `models/perc_acoustic.flac`, de la librería del usuario: 12 de sus 16 sonidos tienen 6 golpes reales de un mismo loop, para que sea el mismo tambor.
 - **Máquina:** `models/perc_machine.flac`, de la colección del usuario (TR-727, TR-808, TR-626).
 - **Creada:** sintetizada con los sonidos del loop. No necesita archivos.
 
