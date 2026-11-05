@@ -14,7 +14,7 @@
 #include "ui/QuickGuide.h"
 
 /**
-    Toda la interfaz del plugin, dibujada a un tamano fijo (1060 x 816). El
+    Toda la interfaz del plugin, dibujada a un tamano fijo (1150 x 816). El
     editor la escala entera, asi todo crece o encoge en proporcion.
 */
 class BeatShufflerMainView : public juce::Component,
@@ -23,7 +23,7 @@ class BeatShufflerMainView : public juce::Component,
                              private juce::Timer
 {
 public:
-    static constexpr int baseWidth = 1060;
+    static constexpr int baseWidth = 1150;
     static constexpr int baseHeight = 816;
 
     explicit BeatShufflerMainView (BeatShufflerProcessor&);
@@ -88,6 +88,9 @@ private:
     static constexpr std::array<int, 4> barOptions { 2, 4, 8, 16 };
     juce::Slider sensitivity;
     juce::Label sensitivityLabel;
+    juce::Slider outputKnob;
+    juce::Label outputLabel;
+    std::unique_ptr<juce::SliderParameterAttachment> outputAttachment;
     juce::TextButton listenPattern { "NUEVO" }, listenInput { "ENTRADA" };
     juce::Label listenLabel, barsLabel;
     std::array<juce::TextButton, (size_t) bs::SeparationMode::Count> separationButtons;
@@ -97,7 +100,8 @@ private:
     bs::DiceButton dice;
     std::array<juce::TextButton, 3> modeButtons;
     juce::Label modeLabel, styleLabel, intensityLabel, fillLabel, tomLabel, evolveLabel;
-    juce::ComboBox styleBox, fillBox, tomBox, evolveBox;
+    juce::Label percLabel;
+    juce::ComboBox styleBox, fillBox, tomBox, percBox, evolveBox;
     juce::Slider intensity;
     juce::TextButton evolveButton { "EVOLUCIONAR" };
     bs::CandidatesBar candidatesBar;

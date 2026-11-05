@@ -158,6 +158,11 @@ namespace
             { "conga16",    { { 'P', "h.h.m.m.hhmml.lL" } } },
             { "reggaeton16",{ { 'K', "X...X...X...X..." }, { 'S', "...X..X.x.xxxxxx" } } },
             { "merengue16", { { 'Z', "x.xxx.xxx.xxx.xx" }, { 'P', "..x...x.rrrrX..." } } },
+            { "alegre16",   { { 'P', "h.hh.lh.hhl.h.hL" } } },                                  // el tambor grave improvisa
+            { "mambo16",    { { 'P', "x.hl..hlx.hlrrxL" }, { 'W', "x...x...x...x..." } } },     // conga, tambora y cencerro
+            { "majao16",    { { 'B', "H.h.h.hhm.m.lll." } } },                                  // el bongo se suelta
+            { "timbal16",   { { 'T', "....h.h.hhm.mllL" } } },                                  // remate de frase en el timbal
+            { "timbalDembow16", { { 'K', "X...X...X...X..." }, { 'A', "x..x..x.x..x.xxx" } } }, // linea de timbal que recuerda a la clave
             { "bolero16",   { { 'P', "x.x.x.x.xxxxxxxX" } } },
 
             // Redobles de Pocket Operations ("Drum Roll"), un compas
@@ -507,7 +512,7 @@ namespace
                 { "Reggaeton 3", { { 'K', "X.......X......." }, { 'S', "x..x..x.x..x..x." }, { 'H', "x..x..x.x..x..x." } }, 0.7f, "r3" },
             },
             F { { fill ("reggaeton16"), 3.0f }, { fill ("dembow8"), 3.0f }, { fill ("dembow4"), 2.0f }, { fill ("snare8b"), 1.0f },
-                { fill ("tom4"), 1.0f } }
+                { fill ("tom4"), 1.0f }, { fill ("timbalDembow16"), 2.0f } }
         };
 
         libs[(size_t) S::Dembow] = {
@@ -613,7 +618,7 @@ namespace
                 { "Merengue Calle",   { { 'K', K4 }, { 'Z', H16 }, { 'P', "..x.x.xx..x.x.xX" }, { 'W', "x...x...x...x..." } } },
                 { "Apambichao",       { { 'K', "X.......X......." }, { 'Z', "x.xxx.xxx.xxx.xx" }, { 'P', "..xx..xx..xx..xL" } }, 1.0f, "pambiche" },
             },
-            F { { fill ("merengue16"), 3.0f }, { fill ("tambora8"), 3.0f }, { fill ("perc4"), 2.0f }, { fill ("perc8"), 1.0f } }
+            F { { fill ("merengue16"), 3.0f }, { fill ("mambo16"), 3.0f }, { fill ("tambora8"), 3.0f }, { fill ("perc4"), 2.0f }, { fill ("perc8"), 1.0f } }
         };
 
         // Bachata: derecho (bongo con acentos en 1 y 3, grave en 4; guira 1, 2, 2&, 3, 4, 4&)
@@ -624,7 +629,7 @@ namespace
                 { "Derecho 2", { { 'B', "h.m.h.L.h.m.h.L." }, { 'Z', "X...x.x.X...x.x." }, { 'K', "X.......X......." } }, 1.0f, "derecho" },
                 { "Mambo",     { { 'W', "X.x.X.x.X.x.X.x." }, { 'Z', "x.xxx.xxx.xxx.xx" }, { 'K', K4 } }, 1.0f, "mambo" },
             },
-            F { { fill ("bongo8"), 3.0f }, { fill ("bongo4"), 2.0f }, { fill ("perc8"), 1.0f } }
+            F { { fill ("bongo8"), 3.0f }, { fill ("majao16"), 3.0f }, { fill ("bongo4"), 2.0f }, { fill ("perc8"), 1.0f } }
         };
 
         libs[(size_t) S::Cumbia] = {
@@ -632,7 +637,7 @@ namespace
                 { "Cumbia",          { { 'K', "X.......X......." }, { 'I', OFF }, { 'Z', "x.xxx.xxx.xxx.xx" }, { 'P', "h.hh..h.h.hh..hl" } }, 2.0f },
                 { "Cumbia a negras", { { 'K', K4 }, { 'I', OFF }, { 'Z', "x.xxx.xxx.xxx.xx" } } },
             },
-            F { { fill ("alegre8"), 3.0f }, { fill ("perc8"), 2.0f }, { fill ("perc4"), 2.0f }, { fill ("tambora8"), 1.0f } }
+            F { { fill ("alegre8"), 3.0f }, { fill ("alegre16"), 3.0f }, { fill ("timbal16"), 2.0f }, { fill ("perc8"), 2.0f }, { fill ("perc4"), 2.0f }, { fill ("tambora8"), 1.0f } }
         };
 
         libs[(size_t) S::BossaNova] = {

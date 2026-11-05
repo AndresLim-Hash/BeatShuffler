@@ -1,4 +1,5 @@
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/TailCleaner.h"
 #include "dsp/CoincidenceRepair.h"
 #include "dsp/OnsetDetector.h"
 #include "dsp/HitClassifier.h"
@@ -2470,7 +2471,7 @@ bool Analysis::buildContinuousStems()
             const bool covered = std::any_of (slices.begin(), slices.end(), [&] (const Slice& s)
                                               { return familyOf (s.cls) == o.family && std::abs (s.start + s.attack - at) < reach; });
             if (! covered)
-                hits.push_back ({ at, cls, false, spread });
+                hits.push_back ({ at, cls, false, spread, false });
         }
 
         // HQ: las pistas de la red. Sin ellas, las plantillas de siempre.
@@ -2487,7 +2488,11 @@ bool Analysis::buildContinuousStems()
         if (! complete)
             slices = slicesBefore;
         if (complete)
+        {
+            if (options.cleanTails)
+                TailCleaner::clean (separated, hits, recording.sampleRate);
             writeLayers (separated);
+        }
     }
 
     return true;

@@ -68,6 +68,8 @@ El hat que suena **a la vez que el kick** se busca también cuando la red no lo 
 
 **Fills:** van a la rejilla y toman la sensación del groove que suena, y se eligen para que no dejen tiempos vacíos ni se apaguen antes de llegar al 1. Si tu loop no tiene toms, el selector **TOMS** decide con qué se tocan: **Creados** (un tambor afinado con el ataque de tu caja y tu kick) o una batería sampleada (**Estudio**, **Grandes** o **Vintage**, de StemGMD, CC BY 4.0). Esos toms solo suenan en los fills y se guardan con el proyecto.
 
+**Percusión:** los géneros que la llevan (salsa, cumbia, samba, merengue, afro, dembow...) usan sus instrumentos en el groove y en los fills aunque tu loop no los tenga. El selector **PERCUSIÓN** decide de dónde salen: **Acústica** y **Máquina** son samples, **Creada** sale de tus sonidos y **Apagada** la quita. Cada género usa solo los suyos: ver [docs/PERCUSION.md](docs/PERCUSION.md).
+
 **Fills reales:** *Groove MIDI Dataset*, J. Gillick, A. Roberts, J. Engel, D. Eck y D. Bamman, «Learning to Groove with Inverse Sequence Transformations» (ICML 2019), Google LLC, licencia **CC BY 4.0** (https://magenta.tensorflow.org/datasets/groove). Los 517 fills de entrenamiento van dentro del plugin como datos (`Source/gen/FillMotifs.inc`, generado con `tools/FillCorpus.cpp`).
 
 **Grooves y fills de la biblioteca MIDI de EZdrummer** (ronda 3): 1.632 grooves y 2.438 fills tocados, elegidos de los 175.603 MIDI de la carpeta de EZdrummer del usuario (Toontrack, Groove Monkee, Platinum Samples, Ugritone...), van dentro del plugin como datos (`Source/gen/LibraryGrooves.inc` y `LibraryFills.inc`, generados con `tools/midilib/`). Son contenido comercial con licencia del usuario: **solo uso privado; no distribuir el plugin compilado ni el repositorio**. Ver `docs/BIBLIOTECA_MIDI_RONDA3.md`.
@@ -92,6 +94,8 @@ Límite conocido: con kicks sueltos de máquina la red mete algunos enteros en l
 `BeatShufflerCoincideEval` lo mide por combinación (`--reparar 0|1`, `--reconstruir 0|1`). Hat encontrado en su carril bajo la caja, sin y con reparación: StemGMD 46 → 80 %, IDMT 36 → 48 %, máquinas 36 → 74 %, batería tocada 19 → 66 %.
 
 La percusión no tiene pista en la red y toma la que más suena en su ataque, pero nunca una que tenga su propio golpe en ese momento. Si ninguna pista libre suena de verdad (20 dB por debajo de la más fuerte), ese golpe se quita: no era un sonido aparte, solo lo que ya tocaban los demás.
+
+**Colas limpias:** ni la red ni las máscaras separan del todo un ataque, y en la cola de un kick o una caja quedaba un chasquido del instrumento siguiente. `TailCleaner` lo quita de esa pista y lo pasa a la del instrumento que atacó, así que los stems siguen sumando la grabación. `BeatShufflerTailCheck --loops` lo mide en loops reales.
 
 Límite conocido: en batería tocada alrededor del 63 % del hat que coincide con caja sigue en la pista de la caja y no se puede quitar de ahí (SDR del hat bajo la caja: 1-2 dB). Si todas las cajas del loop llevan hat encima no hay golpe limpio con el que reconstruir.
 
@@ -258,6 +262,10 @@ Medido solo con el ritmo del audio, sin nombre y sin que encaje con el proyecto 
 6. **Sensibilidad**: súbela si faltan golpes suaves, bájala si corta de más.
 
 **Resampling:** si usas una pista con entrada *Resampling*, pon su salida en *Sends Only* (o silencia lo demás) para que el patrón del plugin no vuelva a entrar en la grabación.
+
+## Volumen de salida
+
+La perilla **SALIDA** ajusta lo que sale del plugin y lo que exportas, de silencio a +6 dB. Se puede automatizar en el DAW y se guarda con el proyecto. Fuera de 0 dB los stems exportados dejan de sumar la grabación. El MIDI no cambia.
 
 ## Calidad del plugin
 

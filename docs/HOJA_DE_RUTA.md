@@ -52,12 +52,13 @@ Si el hat bajo la caja sigue sin moverse, el siguiente paso es probar una red m�
 1. **Fills:** corregir por género lo que hayas marcado. Empezar por cumbia, con un 51 % de redobles sin fill, y por el aumento de notas juntadas (de 0,6 a 5,1 %).
 2. **Detección de platos:** bajar los falsos positivos (186) y subir el F1 de 50,9.
 3. **Hats:** bajar los falsos positivos, que subieron de 586 a 760 con la red nueva.
-4. **Palmas, shakers y percusión:** se quedan como están por ahora. Se decide después de escuchar, y una pista propia exigiría reentrenar.
+4. **Percusión:** ya suena en los géneros que la llevan (ver [PERCUSION.md](PERCUSION.md)). Falta corregir de oído los fills escritos de cumbia, merengue, bachata y dancehall, y aprovechar los 608 loops de tu librería como patrones reales y para que el clasificador reconozca mejor la percusión.
+5. **Pista propia de percusión en HQ:** palmas, shakers y percusión grabados siguen yendo a las pistas actuales. Una pista propia exigiría reentrenar.
 
 ## Fase 5: plugin (yo, en paralelo cuando la GPU trabaje)
 
 1. **Mac:** el push lanza la compilación de macOS. Tras esta limpieza conviene hacerlo cuando digas, para comprobar VST3 y AU. Sigue sin probarse en un Mac real.
-2. **Parámetros automatizables:** ahora el DAW no ve ninguno. Intensidad, mute por carril y tirar el dado podrían automatizarse o mapearse a MIDI.
+2. **Más parámetros automatizables:** el DAW ya ve la perilla SALIDA. Intensidad, mute por carril y tirar el dado podrían automatizarse o mapearse a MIDI.
 3. **Salidas múltiples:** cada carril a su propia pista en el DAW, sin exportar stems.
 4. **Deuda de código que queda:** `separateLayers` (unas 670 líneas), `HitClassifier::extract` (585) y `PatternGenerator.cpp` (2.900) siguen siendo grandes. Se parten con las huellas de `GoldenCheck` como red, cuando toque cambiarlas.
 5. **Compilación:** cada herramienta recompila el motor entero. Una biblioteca común lo acortaría mucho y evitaría sobrecargar el equipo.

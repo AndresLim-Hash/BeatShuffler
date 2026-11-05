@@ -104,6 +104,20 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     styleCaption (sensitivityLabel, "SENSIBILIDAD");
     addAndMakeVisible (sensitivityLabel);
 
+    outputKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    outputKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    outputAttachment = std::make_unique<juce::SliderParameterAttachment> (processor.getOutputParameter(), outputKnob);
+    outputKnob.setDoubleClickReturnValue (true, 0.0);
+    outputKnob.setTooltip ("Salida: volumen de lo que sale del plugin y de lo que exportas. Doble clic: 0 dB.\n"
+                           "Fuera de 0 dB los stems exportados dejan de sumar la grabacion.");
+    outputKnob.onValueChange = [this]
+    {
+        outputLabel.setText ("SALIDA " + processor.getOutputParameter().getCurrentValueAsText(), juce::dontSendNotification);
+    };
+    addAndMakeVisible (outputKnob);
+    styleCaption (outputLabel, "SALIDA " + processor.getOutputParameter().getCurrentValueAsText());
+    addAndMakeVisible (outputLabel);
+
     listenPattern.setTooltip ("NUEVO: escuchar tu patron editado, a tempo con el DAW");
     listenInput.setTooltip ("ENTRADA: escuchar la pista original, sin cambios");
     listenPattern.onClick = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Pattern); updateListenButtons(); };
@@ -202,6 +216,16 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     tomBox.setTooltip ("Toms de los fills si tu loop no tiene: Creados suena a tu caja y tu kick; los demas son baterias sampleadas. Si tu loop ya tiene toms, se usan los tuyos");
     tomBox.onChange = [this] { processor.setTomSource ((bs::TomSource) (tomBox.getSelectedId() - 1)); };
     addAndMakeVisible (tomBox);
+
+    for (int source = 0; source < (int) bs::PercSource::Count; ++source)
+        if (bs::isPercSourceAvailable ((bs::PercSource) source))
+            percBox.addItem (bs::getPercSourceName ((bs::PercSource) source), source + 1);
+    percBox.setTooltip ("Percusion de los generos que la llevan (salsa, cumbia, samba, afro...) si tu loop no tiene: suena en el groove y en los fills.\n"
+                        "Acustica y Maquina son samples; Creada sale de tus sonidos; Apagada la quita");
+    percBox.onChange = [this] { processor.setPercSource ((bs::PercSource) (percBox.getSelectedId() - 1)); };
+    addAndMakeVisible (percBox);
+    styleCaption (percLabel, "PERCUSION");
+    addAndMakeVisible (percLabel);
     styleCaption (tomLabel, "TOMS");
     addAndMakeVisible (tomLabel);
 
@@ -329,6 +353,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     updateGeneratorControls();
     updateEditButtons();
 
+    setOpaque (true);   // pinta todo su fondo: asi mover el cursor no recompone la ventana entera
     setSize (baseWidth, baseHeight);
 
     refreshFromProcessor();
@@ -477,7 +502,7 @@ juce::StringArray BeatShufflerMainView::exportForDrag (int what)
 
     // Se guardan en Documentos/BeatShuffler/Exports para que Ableton siempre
     // los encuentre (con "Recopilar todo y guardar" se copian al proyecto).
-    const auto files = bs::Exporter::exportTo (session, processor.getGroove(), bs::Exporter::defaultFolder(), what, processor.getMixState());
+    const auto files = bs::Exporter::exportTo (session, processor.getGroove(), bs::Exporter::defaultFolder(), what, processor.getExportMix());
 
     for (const auto& f : { files.audio, files.midi, files.midiOriginal })
         if (f.existsAsFile())
@@ -507,7 +532,7 @@ void BeatShufflerMainView::exportAllTo()
 
                               const auto folder = fc.getResult();
                               const auto files = bs::Exporter::exportTo (safe->processor.getSession(), safe->processor.getGroove(),
-                                                                         folder, bs::Exporter::All, safe->processor.getMixState());
+                                                                         folder, bs::Exporter::All, safe->processor.getExportMix());
                               const int count = (files.audio.existsAsFile() ? 1 : 0) + (files.midi.existsAsFile() ? 1 : 0)
                                               + (files.midiOriginal.existsAsFile() ? 1 : 0) + files.stems.size();
                               safe->flash ("Exportados " + juce::String (count) + " archivos en " + folder.getFileName());
@@ -590,6 +615,8 @@ void BeatShufflerMainView::updateGeneratorControls()
     fillBox.setEnabled (s.mode == bs::GenMode::Fill);
     tomBox.setSelectedId ((int) processor.getTomSource() + 1, juce::dontSendNotification);
     tomBox.setEnabled (s.mode != bs::GenMode::Chaos && ! processor.hasRecordedToms());   // las variaciones tambien llevan fills
+    percBox.setSelectedId ((int) processor.getPercSource() + 1, juce::dontSendNotification);
+    percBox.setEnabled (s.mode != bs::GenMode::Chaos);
     evolveBox.setSelectedId (s.evolveBars, juce::dontSendNotification);
     evolveButton.setToggleState (s.evolve, juce::dontSendNotification);
 
@@ -964,6 +991,10 @@ void BeatShufflerMainView::resized()
     for (auto& b : separationButtons)
         b.setBounds (sepArea.removeFromLeft (50).reduced (2, 0));
 
+    auto outputArea = controls.removeFromRight (100);
+    outputLabel.setBounds (outputArea.removeFromBottom (14));
+    outputKnob.setBounds (outputArea);
+
     // Generador
     area.removeFromTop (panelGap);
     auto gen = area.removeFromTop (generatorHeight).reduced (22, 8);
@@ -995,8 +1026,9 @@ void BeatShufflerMainView::resized()
     }
     gen.removeFromLeft (8);
 
-    fillBox.setBounds (captioned (gen, 96, fillLabel).reduced (2, 2));
-    tomBox.setBounds (captioned (gen, 84, tomLabel).reduced (2, 2));
+    fillBox.setBounds (captioned (gen, 98, fillLabel).reduced (2, 2));
+    tomBox.setBounds (captioned (gen, 88, tomLabel).reduced (2, 2));
+    percBox.setBounds (captioned (gen, 92, percLabel).reduced (2, 2));
     gen.removeFromLeft (8);
 
     auto live = captioned (gen, gen.getWidth(), evolveLabel);

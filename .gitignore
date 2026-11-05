@@ -8,3 +8,8 @@ __pycache__/
 
 # JUCE se descarga en la compilacion de GitHub (version fijada en .github/workflows/build.yml)
 external/JUCE/
+
+# Material del usuario: no entra en el repositorio
+LOOPS ACUSTICOS/
+sample library/
+models/perc_*.flac

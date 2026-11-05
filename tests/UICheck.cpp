@@ -108,7 +108,7 @@ public:
         settings.setGuideShown (true);   // que la guia no tape las capturas (se prueba aparte)
 
         editor.reset (processor->createEditor());
-        editor->setSize (1060, 816);
+        editor->setSize (1150, 816);
 
         snapshot ("1-vacio.png");
         knobSheet();
@@ -209,7 +209,8 @@ private:
         const float y = laneY (cls);
         std::set<int> present;
         for (const auto& s : processor->getSession().slices)
-            present.insert ((int) s.cls);
+            if (! s.generated)
+                present.insert ((int) s.cls);
         const float rowH = contentArea (true).getHeight() / (float) present.size();
         const float h = juce::jlimit (10.0f, 18.0f, rowH - 6.0f);
         const float lockX = labels.getRight() - 6.0f - h - 2.0f;
@@ -228,7 +229,8 @@ private:
     {
         std::set<int> present;
         for (const auto& s : processor->getSession().slices)
-            present.insert ((int) s.cls);
+            if (! s.generated)
+                present.insert ((int) s.cls);
         const int index = (int) std::distance (present.begin(), present.find ((int) cls));
         const auto c = contentArea (true);
         return c.getY() + c.getHeight() * ((float) index + 0.5f) / (float) present.size();
@@ -752,7 +754,7 @@ private:
 
             case 21:
                 snapshot ("12-escala-75.png");
-                editor->setSize (1060, 816);
+                editor->setSize (1150, 816);
                 root()->showGuide();
                 break;
 
@@ -863,12 +865,15 @@ private:
         {
             int n = 0;
             for (const auto& h : plugin->getPattern().hits)
-                n += session.slices[(size_t) h.sliceIndex].generated ? 1 : 0;
+            {
+                const auto& sl = session.slices[(size_t) h.sliceIndex];
+                n += sl.generated && sl.cls == bs::DrumClass::Tom ? 1 : 0;
+            }
             return n;
         };
         int added = 0;
         for (const auto& s : session.slices)
-            added += s.generated ? 1 : 0;
+            added += s.generated && s.cls == bs::DrumClass::Tom ? 1 : 0;
         report (! plugin->hasRecordedToms() && added == 3 && tomsPlaying() == 0, "sin toms grabados hay tres toms anadidos, y no suenan en el patron original");
 
         auto settings = plugin->getGeneratorSettings();
@@ -898,6 +903,61 @@ private:
             best = tomsPlaying();
         }
         report (best > 0, "los fills de rock los usan: " + juce::String (best) + " golpes de tom");
+
+        // Percusion anadida: solo en los generos que la llevan, en groove y fills, y se puede apagar
+        const auto addedPercussion = [&] (const bs::Pattern& pattern)
+        {
+            int n = 0;
+            for (const auto& h : pattern.hits)
+            {
+                const auto& sl = session.slices[(size_t) h.sliceIndex];
+                n += sl.generated && sl.cls != bs::DrumClass::Tom ? 1 : 0;
+            }
+            return n;
+        };
+        const auto rolledPercussion = [&] (const char* style, bs::GenMode mode, bool enabled)
+        {
+            auto rolled = plugin->getGeneratorSettings();
+            rolled.style = bs::findStyle (style);
+            rolled.mode = mode;
+            rolled.addedPercussion = enabled;
+            int n = 0;
+            for (juce::uint32 seed = 1; seed <= 20; ++seed)
+                n += addedPercussion (bs::PatternGenerator::generate (session, plugin->getPattern(), rolled, 0.0, 0.0, seed));
+            return n;
+        };
+        plugin->resetToOriginal();
+        report (addedPercussion (plugin->getPattern()) == 0, "el patron original no lleva percusion anadida");
+        for (const char* style : { "rock", "pop", "funk", "house", "techno", "hiphop", "trap", "none" })
+            report (rolledPercussion (style, bs::GenMode::Variation, true) + rolledPercussion (style, bs::GenMode::Fill, true) == 0,
+                    juce::String (style) + ": sin percusion anadida");
+        for (const char* style : { "salsa", "cumbia", "samba", "merengue", "bachata" })
+            report (rolledPercussion (style, bs::GenMode::Variation, true) > 0 && rolledPercussion (style, bs::GenMode::Fill, true) > 0,
+                    juce::String (style) + ": percusion en el groove y en los fills");
+        report (rolledPercussion ("salsa", bs::GenMode::Variation, false) == 0, "apagada, la salsa no la usa");
+        report (rolledPercussion ("salsa", bs::GenMode::Chaos, true) == 0, "CAOS no la usa");
+
+        auto salsa = plugin->getGeneratorSettings();
+        salsa.style = bs::findStyle ("salsa");
+        salsa.mode = bs::GenMode::Variation;
+        plugin->setGeneratorSettings (salsa);
+        plugin->rollDice();
+        const int beforeOff = addedPercussion (plugin->getPattern());
+        plugin->setPercSource (bs::PercSource::Off);
+        report (beforeOff > 0 && addedPercussion (plugin->getPattern()) == 0, "al apagarla deja de sonar lo que ya tocaba");
+        plugin->setPercSource (bs::PercSource::Made);
+        settings.mode = bs::GenMode::Fill;
+        plugin->setGeneratorSettings (settings);
+        for (int i = 0; i < 30 && tomsPlaying() == 0; ++i)
+            plugin->rollDice();
+        best = tomsPlaying();
+        for (const auto& sl : session.slices)
+            if (sl.generated && sl.cls != bs::DrumClass::Tom)
+            {
+                const auto* audio = session.recording.layers.get();
+                report (audio != nullptr && audio->getMagnitude ((int) sl.audioStart(), (int) sl.length) > 0.001f,
+                        juce::String (bs::getClassName (sl.cls)) + " creada: tiene sonido");
+            }
 
         const auto layersBefore = session.recording.layers;
         const auto hitsBefore = plugin->getPattern().hits.size();
@@ -941,7 +1001,10 @@ private:
         reloaded.setStateInformation (state.getData(), (int) state.getSize());
         int saved = 0;
         for (const auto& h : reloaded.getPattern().hits)
-            saved += reloaded.getSession().slices[(size_t) h.sliceIndex].generated ? 1 : 0;
+        {
+            const auto& sl = reloaded.getSession().slices[(size_t) h.sliceIndex];
+            saved += sl.generated && sl.cls == bs::DrumClass::Tom ? 1 : 0;
+        }
         report (saved == best && reloaded.getTomSource() == plugin->getTomSource(), "los toms y su eleccion se guardan con el proyecto");
 
         plugin = nullptr;

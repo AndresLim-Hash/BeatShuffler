@@ -7,7 +7,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/AudioFileLoader.h"
 #include "dsp/DrumAnalyzer.h"
-#include "dsp/TomKit.h"
+#include "dsp/AddedKit.h"
 #include "gen/PatternGenerator.h"
 #include "model/Pattern.h"
 #include <iostream>
@@ -114,7 +114,7 @@ int main (int argc, char* argv[])
     session.recording.layers = result.layers;
     session.pattern = PatternOps::makeOriginal (session.recording, session.slices);
     if (withToms)
-        TomKit::attach (session, TomSource::Made);
+        AddedKit::attach (session, TomSource::Made, PercSource::Made);
 
     std::map<char, int> kit;
     for (const auto& s : session.slices)

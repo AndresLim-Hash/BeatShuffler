@@ -75,6 +75,8 @@ struct AnalysisOptions
     bool repairCoincidences = true;
     /** Si su pista no tiene el golpe (bateria tocada), suena con un golpe limpio de su mismo acento. */
     bool rebuildCoincidences = true;
+    /** Quita de la cola de cada stem los restos del ataque de otros instrumentos (TailCleaner). */
+    bool cleanTails = true;
     /** Descarte de golpes falsos de la red. < 0: segun la sensibilidad (0,5 a 0,9; en el
         centro 0,7, el elegido con BeatShufflerValidate). >= 1: nunca descartar. */
     float notHitThreshold = -1.0f;

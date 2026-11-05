@@ -63,6 +63,7 @@ juce::AudioBuffer<float> render (const Session& session, const Groove& groove, i
         }
     }
 
+    out.applyGain (mix.outputGain);
     return out;
 }
 

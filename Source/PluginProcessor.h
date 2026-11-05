@@ -8,7 +8,7 @@
 #include "gen/PatternGenerator.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/AudioFileLoader.h"
-#include "dsp/TomKit.h"
+#include "dsp/AddedKit.h"
 #include <map>
 
 class BeatShufflerProcessor : public juce::AudioProcessor,
@@ -104,6 +104,10 @@ public:
 
     // --- Mute / solo por carril ----------------------------------------------
     const bs::MixState& getMixState() const noexcept     { return mix; }
+    /** Lo que se exporta: la mezcla de los carriles con el volumen de salida. */
+    bs::MixState getExportMix() const;
+    /** Perilla de salida (dB): el unico parametro que ve el DAW, y se puede automatizar. */
+    juce::RangedAudioParameter& getOutputParameter() noexcept   { return *outputLevel; }
     void toggleMute (bs::DrumClass);
     /** additive = Ctrl / Cmd + clic (ver MixState::clickSolo). */
     void toggleSolo (bs::DrumClass, bool additive = false);
@@ -121,7 +125,9 @@ public:
     /** Toms de los fills cuando la grabacion no tiene. */
     bs::TomSource getTomSource() const noexcept          { return tomSource; }
     void setTomSource (bs::TomSource);
-    bool hasRecordedToms() const                         { return bs::TomKit::hasRecordedToms (session); }
+    bs::PercSource getPercSource() const noexcept        { return percSource; }
+    void setPercSource (bs::PercSource);
+    bool hasRecordedToms() const                         { return bs::AddedKit::hasRecordedToms (session); }
 
     /** Tira el dado y aplica el resultado (se puede deshacer). */
     void rollDice();
@@ -189,6 +195,7 @@ private:
 
     bs::GeneratorSettings genSettings;
     bs::TomSource tomSource = bs::TomSource::Made;
+    bs::PercSource percSource = bs::PercSource::Acoustic;
     juce::Random seedSource;
     std::vector<bs::Pattern> recentRolls;   // ultimas tiradas (para no repetirse); se vacia con cada analisis
 
@@ -206,6 +213,8 @@ private:
     std::atomic<double> lastBpm { 120.0 };
     std::atomic<int> lastNumerator { 4 }, lastDenominator { 4 };
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
+    juce::AudioParameterFloat* outputLevel = nullptr;
+    juce::SmoothedValue<float> outputGain { 1.0f };
 
     juce::ThreadPool analysisPool { juce::ThreadPoolOptions{}.withThreadName ("BeatShuffler analysis").withNumberOfThreads (1) };
     juce::CriticalSection analysisLock;
@@ -229,6 +238,7 @@ private:
         juce::String note;
         int separatedHits = 0, falseHitsRemoved = 0;
         bs::TomSource toms = bs::TomSource::Made;
+        bs::PercSource perc = bs::PercSource::Acoustic;
     };
     std::map<bs::SeparationMode, ModeResult> modeResults;
 

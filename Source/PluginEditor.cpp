@@ -5,6 +5,7 @@ BeatShufflerEditor::BeatShufflerEditor (BeatShufflerProcessor& p)
     : AudioProcessorEditor (&p), view (p)
 {
     setWantsKeyboardFocus (true);
+    setOpaque (true);   // la vista lo cubre todo
     addAndMakeVisible (view);
 
     view.onScaleRequest = [this] (float s) { setScale (s); };

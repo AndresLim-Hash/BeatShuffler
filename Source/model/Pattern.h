@@ -53,6 +53,7 @@ struct MixState
 {
     juce::uint32 muted = 0;
     juce::uint32 solo = 0;
+    float outputGain = 1.0f;    // al exportar, el volumen de la perilla de salida
 
     bool isMuted (DrumClass c) const noexcept   { return (muted >> (int) c) & 1u; }
     bool isSolo (DrumClass c) const noexcept    { return (solo >> (int) c) & 1u; }

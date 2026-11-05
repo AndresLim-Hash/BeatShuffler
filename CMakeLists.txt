@@ -43,11 +43,12 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/ReferenceLibrary.cpp
     Source/dsp/StemSeparator.cpp
     Source/dsp/AudioFileLoader.cpp
-    Source/dsp/TomKit.cpp
+    Source/dsp/AddedKit.cpp
     Source/dsp/CoincidenceRepair.cpp
     Source/dsp/DemucsNet.cpp
     Source/dsp/LayerSeparator.cpp
     Source/dsp/ContinuousSeparator.cpp
+    Source/dsp/TailCleaner.cpp
     Source/dsp/DrumAnalyzer.cpp
     Source/dsp/PatternPlayer.cpp
     Source/model/SessionState.cpp
@@ -99,7 +100,7 @@ target_link_libraries(BeatShuffler
 # Recursos que van dentro del plugin (Contents/Resources): nuestra red de separacion HQ,
 # los toms sampleados y la biblioteca de referencias de la IA.
 set(BEATSHUFFLER_RESOURCES)
-foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt)
+foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt perc_machine.flac perc_acoustic.flac)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
         list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
     endif()
@@ -169,6 +170,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
     beatshuffler_tool(BeatShufflerStemEval tests/StemEval.cpp ENGINE)       # stems frente a sus pistas reales
     beatshuffler_tool(BeatShufflerGmdEval tests/GmdEval.cpp ENGINE)         # deteccion con el Groove MIDI Dataset
     beatshuffler_tool(BeatShufflerCoincideEval tests/CoincideEval.cpp ENGINE)   # golpes que suenan a la vez
+    beatshuffler_tool(BeatShufflerTailCheck tests/TailCheck.cpp ENGINE)     # lo que suena en la cola de un golpe y no es suyo
     beatshuffler_tool(BeatShufflerFillDump tests/FillDump.cpp ENGINE)       # fills de un genero, nota a nota
 
     # Generadores de datos del plugin

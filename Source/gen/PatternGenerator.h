@@ -20,6 +20,7 @@ struct GeneratorSettings
     bool evolve = false;
     int evolveBars = 4;                 // 2, 4, 8 o 16
     juce::uint32 lockedClasses = 0;     // bit (1 << DrumClass) = fila bloqueada
+    bool addedPercussion = true;        // los generos que la llevan usan la percusion anadida (AddedKit)
 
     bool isLocked (DrumClass c) const noexcept   { return (lockedClasses >> (int) c) & 1u; }
 };

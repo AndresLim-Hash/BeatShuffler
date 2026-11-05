@@ -28,6 +28,7 @@ namespace ContinuousSeparator
         DrumClass cls = DrumClass::Kick;
         bool clean = false;                // suena solo: sirve para empezar su plantilla
         int spread = 1;                    // tramas (~6 ms) de margen alrededor del ataque
+        bool confirmed = true;             // false: lo vio solo el detector y no llego a ser golpe
     };
 
     struct Options

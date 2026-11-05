@@ -6,7 +6,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/AudioFileLoader.h"
 #include "dsp/DrumAnalyzer.h"
-#include "dsp/TomKit.h"
+#include "dsp/AddedKit.h"
 #include "export/Exporter.h"
 #include "gen/PatternGenerator.h"
 #include "gen/Styles.h"
@@ -120,7 +120,7 @@ int main (int argc, char* argv[])
                 session.recording.layers = result.layers;
                 session.slices = std::move (result.slices);
                 session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
-                bs::TomKit::attach (session, bs::TomSource::Made);
+                bs::AddedKit::attach (session, bs::TomSource::Made, bs::PercSource::Made);
 
                 Hash original;
                 original.audio (bs::Exporter::render (session, {}));

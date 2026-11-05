@@ -147,6 +147,55 @@ namespace
 
     bool isPitchedLine (char c)   { return c == 'T' || c == 'P' || c == 'B'; }
 
+    /** La percusion que lleva cada genero (ver docs/PERCUSION.md): si la grabacion no la tiene, la ponen los
+        sonidos anadidos. Un instrumento que no es de ese genero no suena aunque su linea lo pida. */
+    std::set<DrumClass> percussionOf (StyleId s)
+    {
+        using S = StyleId;
+        using D = DrumClass;
+        switch (s)
+        {
+            case S::Salsa: case S::ChaChaCha: case S::NeoMambo:
+                return { D::Conga, D::Bongo, D::Timbale, D::Cowbell, D::Wood, D::Scraper, D::Shaker };
+            case S::Bolero:
+                return { D::Conga, D::Bongo, D::Wood, D::Scraper, D::Shaker };
+            case S::Merengue:
+                return { D::Conga, D::Scraper, D::Cowbell, D::Shaker };
+            case S::Bachata:
+                return { D::Bongo, D::Scraper, D::Cowbell };
+            case S::Cumbia:
+                return { D::Conga, D::Scraper, D::Shaker, D::Timbale, D::Wood };
+            case S::BossaNova:
+                return { D::Shaker, D::Tambourine, D::Agogo, D::Triangle };
+            case S::Samba:
+                return { D::Tambourine, D::Agogo, D::Scraper, D::Shaker, D::Conga, D::Triangle };
+            case S::Reggaeton:
+                return { D::Conga, D::Timbale, D::Shaker };
+            case S::Dembow:
+                return { D::Conga, D::Timbale, D::Scraper, D::Cowbell };
+            case S::Soca:
+                return { D::Cowbell, D::Conga, D::Tambourine, D::Shaker };
+            case S::Afrobeat: case S::Afrobeats: case S::AfroHouse: case S::Amapiano: case S::Gqom: case S::AfroTraditional:
+                return { D::WorldDrum, D::Conga, D::Cowbell, D::Agogo, D::Shaker, D::Wood };
+            // Bateria con algo de percusion: solo suena si el groove la pide
+            case S::Reggae:
+                return { D::Wood, D::Cowbell, D::Shaker, D::Conga };
+            case S::Indie:
+                return { D::Tambourine, D::Shaker };
+            case S::Synthwave:
+                return { D::Cowbell, D::Shaker, D::Tambourine };
+            default:
+                return {};
+        }
+    }
+
+    /** En estos, lo que en otro genero es un tom lo toca el timbalero. */
+    bool timbalesForToms (StyleId s)
+    {
+        using S = StyleId;
+        return s == S::Salsa || s == S::ChaChaCha || s == S::Merengue || s == S::Cumbia || s == S::NeoMambo;
+    }
+
     bool isHandDrum (DrumClass c) { return c == DrumClass::Conga || c == DrumClass::Bongo || c == DrumClass::Perc || c == DrumClass::WorldDrum; }
 
     /** Letra de linea para un tipo de sonido (para pasar lo grabado a un groove). */
@@ -203,12 +252,24 @@ namespace
                 {
                     if (slices[(size_t) i].generated)
                     {
-                        addedToms.push_back (i);    // solo para los fills: el resto no los ve
+                        if (slices[(size_t) i].cls == DrumClass::Tom)
+                            addedToms.push_back (i);    // solo para los fills: el resto no los ve
                         continue;
                     }
                     roleSlices[(size_t) getRole (slices[(size_t) i].cls)].push_back (i);
                     classSlices[(size_t) slices[(size_t) i].cls].push_back (i);
                 }
+
+            // La percusion anadida entra solo en los generos que la llevan, y solo la que no se ha grabado
+            if (settings.addedPercussion && settings.mode != GenMode::Chaos)
+            {
+                const auto recorded = classSlices;
+                const auto allowed = percussionOf (settings.style);
+                for (int i = 0; i < (int) slices.size(); ++i)
+                    if (const auto c = slices[(size_t) i].cls; slices[(size_t) i].generated && allowed.count (c) != 0
+                                                                 && recorded[(size_t) c].empty() && ! settings.isLocked (c))
+                        classSlices[(size_t) c].push_back (i);
+            }
         }
 
         const Session& session;
@@ -252,7 +313,8 @@ namespace
             const auto& chain = inFill ? fillChainFor (line) : chainFor (line);
 
             // Sin toms grabados, los de un fill suenan en los toms anadidos
-            if (inFill && line == 'T' && ! has (DrumClass::Tom) && ! addedToms.empty())
+            if (inFill && line == 'T' && ! has (DrumClass::Tom) && ! addedToms.empty()
+                && ! (has (DrumClass::Timbale) && timbalesForToms (settings.style)))
             {
                 v.cls = DrumClass::Tom;
                 v.classes.insert (DrumClass::Tom);
@@ -1313,6 +1375,8 @@ namespace
             return cache[family] = range;
         };
 
+        const bool percussive = ctx.settings.addedPercussion && ! percussionOf (style).empty();
+
         struct Scored { int index; double score; };
         std::vector<Scored> scored;
         for (int m = 0; m < getNumFillMotifs(); ++m)
@@ -1326,7 +1390,7 @@ namespace
                 continue;
 
             // Solo cuenta lo que va a sonar (las notas sin su instrumento grabado no se tocan).
-            int n = 0, all = 0, triplets = 0, first = 96, last = -1;
+            int n = 0, all = 0, triplets = 0, first = 96, last = -1, percussion = 0;
             std::array<int, 4> perBeat {};
             std::array<bool, 4> pulse {};
             for (int k = motif.first; k < motif.first + motif.count; ++k)
@@ -1338,6 +1402,7 @@ namespace
                 if (! playable (h.line))
                     continue;
                 ++n;
+                percussion += std::strchr ("PBWZVA", h.line) != nullptr ? 1 : 0;
                 triplets += (h.pos % 6 != 0 && h.pos % 4 == 0) ? 1 : 0;
                 ++perBeat[(size_t) juce::jlimit (0, 3, (h.pos + 2) / 24)];
                 pulse[(size_t) juce::jlimit (0, 3, (h.pos + 2) / 24)] = pulse[(size_t) juce::jlimit (0, 3, (h.pos + 2) / 24)] || h.line == 'H' || h.line == 'O' || h.line == 'R';
@@ -1356,6 +1421,7 @@ namespace
             s *= std::exp (-2.0 * std::abs (std::log (juce::jmax (40.0, (double) motif.bpm) / juce::jmax (40.0, recBpm))));   // tempo parecido
             s *= std::exp (-std::abs (density - targetDensity) / 1.5);                                                     // densidad de la intensidad
             s *= swingFeel (style) ? (tripletShare > 0.15 ? 1.0 : 0.4) : (tripletShare > 0.4 ? 0.4 : 1.0);               // sensacion ternaria o binaria
+            s *= percussive ? 1.0 + 6.0 * (double) percussion / n : 1.0;                                                     // en su genero, los que llevan percusion
             s *= std::pow (coverage, 4.0);                                                                                  // se toca casi entero con lo grabado
 
             // Tiene que sonar a frase que lleva al 1: un tiempo vacio, un arranque tardio o un final
@@ -1577,17 +1643,38 @@ namespace
             return {};
 
         // Lineas del groove que no paran durante el fill.
-        const auto keep = keepFor ([&] (char k) { return fill->find (k) != nullptr; });
-        const auto keepClasses = ctx.grooveClassesOf (keep);
+        auto keep = keepFor ([&] (char k) { return fill->find (k) != nullptr; });
+        auto keepClasses = ctx.grooveClassesOf (keep);
 
         // Las lineas del fill que caerian en un sonido protegido no se tocan.
-        auto lines = ctx.playable (*fill);
-        for (auto it = lines.begin(); it != lines.end();)
+        const auto withoutProtected = [&]
         {
-            bool clash = false;
-            for (auto c : ctx.voice (*it).classes)
-                clash = clash || keepClasses.count (c) != 0;
-            it = clash ? lines.erase (it) : std::next (it);
+            auto free = ctx.playable (*fill);
+            for (auto it = free.begin(); it != free.end();)
+            {
+                bool clash = false;
+                for (auto c : ctx.voice (*it).classes)
+                    clash = clash || keepClasses.count (c) != 0;
+                it = clash ? free.erase (it) : std::next (it);
+            }
+            return free;
+        };
+        auto lines = withoutProtected();
+
+        // En un genero de percusion tocado con una bateria, las lineas que no paran ocupan la caja y el hat y
+        // el fill se quedaba sin nada que tocar: cumbia salia sin fill la mitad de las veces. Manda el fill.
+        if (lines.empty())
+        {
+            const auto wanted = ctx.classesOf (ctx.playable (*fill));
+            for (auto it = keep.begin(); it != keep.end();)
+            {
+                bool clash = false;
+                for (auto c : ctx.grooveClassesOf ({ *it }))
+                    clash = clash || wanted.count (c) != 0;
+                it = clash ? keep.erase (it) : std::next (it);
+            }
+            keepClasses = ctx.grooveClassesOf (keep);
+            lines = withoutProtected();
         }
 
         if (lines.empty())
@@ -1596,13 +1683,6 @@ namespace
         const int len = fill->length();
         const double skip = len > needed ? (len - needed) * stepQ : 0.0;
         const double start = len > needed ? range.getStart() - skip : range.getEnd() - len * stepQ;
-        const juce::Range<double> used (juce::jmax (range.getStart(), start + skip), range.getEnd());
-
-        const auto fillClasses = ctx.classesOf (lines);
-        if (fill->replaceAll)
-            ctx.removeIf (out, used, [&] (const PatternHit& h) { return keepClasses.count (ctx.classOf (h)) == 0; });
-        else
-            ctx.removeIf (out, used, [&] (const PatternHit& h) { return fillClasses.count (ctx.classOf (h)) != 0; });
 
         // Intensidad baja: version sencilla (corcheas en vez de semicorcheas, sin fusas).
         Lines shaped = *fill;
@@ -1617,6 +1697,27 @@ namespace
                     if (steps[i] == '-')
                         steps[i] = '.';
                 }
+
+        // El groove sigue hasta la primera nota: una anacrusa de un tiempo vaciaba el compas entero y sonaba a
+        // que se habia parado todo. En una parada ese hueco es lo que se busca.
+        double firstNote = range.getEnd();
+        for (const auto& [line, steps] : shaped.lines)
+            if (lines.count (line) != 0)
+                for (size_t i = 0; i < steps.size(); ++i)
+                    if (steps[i] != '.' && steps[i] != '-')
+                    {
+                        firstNote = juce::jmin (firstNote, start + (double) i * stepQ);
+                        break;
+                    }
+        const double fillStart = juce::jmax (range.getStart(), start + skip);
+        const bool leavesGap = fill->name.endsWith (getFunctionName (FillFunction::Stop));
+        const juce::Range<double> used (leavesGap ? fillStart : juce::jmax (fillStart, firstNote), range.getEnd());
+
+        const auto fillClasses = ctx.classesOf (lines);
+        if (fill->replaceAll)
+            ctx.removeIf (out, used, [&] (const PatternHit& h) { return keepClasses.count (ctx.classOf (h)) == 0; });
+        else
+            ctx.removeIf (out, used, [&] (const PatternHit& h) { return fillClasses.count (ctx.classOf (h)) != 0; });
 
         ctx.placeFill (out, shaped, lines, start, used, fill->crescendo, skip);
 

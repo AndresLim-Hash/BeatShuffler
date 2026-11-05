@@ -5,6 +5,7 @@
 #include "PluginProcessor.h"
 #include "dsp/DrumAnalyzer.h"
 #include "export/Exporter.h"
+#include "ui/UserSettings.h"
 #include <iostream>
 #include <random>
 #include <thread>
@@ -368,8 +369,9 @@ namespace
         std::cout << "  analisis HQ de 4 s: " << juce::String ((juce::Time::getMillisecondCounterHiRes() - hqStart) / 1000.0, 2) << " s, memoria del proceso " << juce::String (workingSetMb(), 0) << " MB" << std::endl;
 
         // Interfaz abierta sin tocar nada: CPU del hilo principal
+        const float savedScale = bs::UserSettings::get().getScale();
         std::unique_ptr<juce::AudioProcessorEditor> editor (p->plugin->createEditor());
-        editor->setSize (1060, 816);
+        editor->setSize (1150, 816);
         editor->addToDesktop (0);
         editor->setVisible (true);
         const auto mainThreadLoad = [] (int milliseconds)
@@ -414,6 +416,7 @@ namespace
         juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
         whilePlaying ("patron original sonando");
         editor = nullptr;
+        bs::UserSettings::get().setScale (savedScale);
     }
 }
 
@@ -552,6 +555,43 @@ int main (int argc, char* argv[])
         }
         report (db (err / energy (down, 0, down.getNumSamples())) < -60.0,
                 "un proyecto estereo en una pista mono suena como su mezcla L+R: nulo " + juce::String (db (err / energy (down, 0, down.getNumSamples())), 1) + " dB");
+    }
+
+    std::cout << "\nPerilla de salida" << std::endl;
+    {
+        const double sr = 44100.0;
+        const auto loop = makeLoop (sr);
+        Player p (sr, 512);
+        p.record (loop, bs::SeparationMode::Fast);
+        const auto unity = p.playLoop();
+        auto& output = p.plugin->getOutputParameter();
+
+        output.setValueNotifyingHost (output.convertTo0to1 (-6.0f));
+        p.playLoop();                                   // la primera vuelta deja pasar la rampa
+        const auto quieter = p.playLoop();
+        const double expected = juce::Decibels::decibelsToGain (-6.0);
+        double worst = 0.0;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < unity.getNumSamples(); ++i)
+                worst = juce::jmax (worst, std::abs (unity.getSample (ch, i) * expected - quieter.getSample (ch, i)));
+        report (worst < 1.0e-5, "a -6 dB suena exactamente 6 dB mas bajo");
+
+        const auto exported = bs::Exporter::render (p.plugin->getSession(), p.plugin->getGroove(), -1, p.plugin->getExportMix());
+        const auto reference = bs::Exporter::render (p.plugin->getSession(), p.plugin->getGroove());
+        report (std::abs (exported.getMagnitude (0, exported.getNumSamples()) / reference.getMagnitude (0, reference.getNumSamples()) - expected) < 1.0e-4,
+                "lo exportado sale con el mismo volumen");
+
+        juce::MemoryBlock state;
+        p.plugin->getStateInformation (state);
+        Player reopened (sr, 512);
+        reopened.plugin->setStateInformation (state.getData(), (int) state.getSize());
+        report (std::abs (reopened.plugin->getOutputParameter().convertFrom0to1 (reopened.plugin->getOutputParameter().getValue()) + 6.0f) < 0.11f,
+                "el volumen se guarda con el proyecto");
+
+        output.setValueNotifyingHost (0.0f);
+        p.playLoop();
+        const auto silent = p.playLoop();
+        report (silent.getMagnitude (0, silent.getNumSamples()) == 0.0f, "al minimo no sale nada");
     }
 
     std::cout << std::endl << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLOS") << std::endl;
