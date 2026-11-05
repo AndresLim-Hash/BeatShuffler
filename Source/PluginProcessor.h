@@ -23,6 +23,7 @@ public:
     //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
+    void reset() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -39,7 +40,7 @@ public:
     int getNumPrograms() override                        { return 1; }
     int getCurrentProgram() override                     { return 0; }
     void setCurrentProgram (int) override                {}
-    const juce::String getProgramName (int) override     { return {}; }
+    const juce::String getProgramName (int) override     { return "Por defecto"; }
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;

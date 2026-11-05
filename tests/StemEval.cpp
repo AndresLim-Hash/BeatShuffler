@@ -9,10 +9,10 @@
     Para cada grabacion se separa como el plugin y se compara cada grupo (kick, caja, hat, tom,
     platos) con su pista real: SDR en toda la grabacion (dB, mas es mejor), sumando energias de
     todas las grabaciones. Metodos: recortes (antes de los stems continuos), stems continuos del
-    plugin en FAST y en HQ, y la red HQ (HTDemucs propia o LarsNet) con sus pistas tal cual.
+    plugin en FAST y en HQ, y la red HQ con sus pistas tal cual.
 
-    Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet] [--fs Hz]
-         BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet] [--fs Hz]
+    Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--fs Hz]
+         BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--fs Hz]
          BeatShufflerStemEval --carpeta <carpeta prueba5 de ingerir.py> <salida.md> [...]   (cada subcarpeta: kick, snare, hihat, toms, cymbals .flac)
          --fs: pasa todo el audio a esa frecuencia antes de analizarlo, como en una sesion del DAW a esa frecuencia.
 */
@@ -199,19 +199,18 @@ int main (int argc, char* argv[])
 {
     if (argc < 4)
     {
-        std::cout << "Uso: BeatShufflerStemEval --stemgmd|--idmt <carpeta> <salida.md> [--max N] [--larsnet 0|1] [--motor demucs|larsnet]\n";
+        std::cout << "Uso: BeatShufflerStemEval --stemgmd|--idmt <carpeta> <salida.md> [--max N]\n";
         return 1;
     }
     const juce::String mode (argv[1]);
     const juce::File folder { juce::String (argv[2]) }, out { juce::String (argv[3]) };
     int maxItems = 0;
-    bool withLarsNet = true;
+    bool withNetwork = true;
     for (int i = 4; i + 1 < argc; i += 2)
     {
         const juce::String k (argv[i]), v (argv[i + 1]);
         if (k == "--max") maxItems = v.getIntValue();
-        else if (k == "--larsnet") withLarsNet = v.getIntValue() != 0;
-        else if (k == "--motor") StemSeparator::setEngine (v == "larsnet" ? StemSeparator::Engine::LarsNet : StemSeparator::Engine::Demucs);
+        else if (k == "--red") withNetwork = v.getIntValue() != 0;
         else if (k == "--fs") forcedRate = v.getDoubleValue();
     }
 
@@ -228,7 +227,7 @@ int main (int argc, char* argv[])
 
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
-    Acc before, now, nowHq, larsnet;
+    Acc before, now, nowHq, network;
 
     for (const auto& it : items)
     {
@@ -321,16 +320,16 @@ int main (int argc, char* argv[])
         };
         pluginStems (false, before, SeparationMode::Fast);
         pluginStems (true, now, SeparationMode::Fast);
-        if (withLarsNet && StemSeparator::isModelAvailable())
+        if (withNetwork && StemSeparator::isModelAvailable())
             pluginStems (true, nowHq, SeparationMode::HQ);
 
-        if (withLarsNet)
+        if (withNetwork)
         {
             StemSeparator::Stems stems;
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             if (StemSeparator::separate (*mixBuf, sr, stems))
             {
-                larsnet.seconds += (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+                network.seconds += (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
                 const int groupOfStem[] = { 0, 1, 3, 2, 4 };   // Kick, Snare, Toms, HiHat, Cymbals
                 std::array<std::vector<float>, numGroups> est;
                 for (auto& e : est) e.assign ((size_t) n, 0.0f);
@@ -340,7 +339,7 @@ int main (int argc, char* argv[])
                         const auto m = monoOf (*stems[(size_t) k], n);
                         for (int i = 0; i < n; ++i) est[(size_t) groupOfStem[k]][(size_t) i] += m[(size_t) i];
                     }
-                evaluate (larsnet, est, truth, mix, std::vector<float> ((size_t) n, 0.0f));
+                evaluate (network, est, truth, mix, std::vector<float> ((size_t) n, 0.0f));
             }
         }
         std::cout << "  " << it.name << std::endl;
@@ -360,8 +359,8 @@ int main (int argc, char* argv[])
     };
     row ("Recortes (antes)", before);
     row ("Stems continuos (hoy, FAST)", now);
-    row (juce::String ("Stems continuos HQ (") + StemSeparator::getEngineName (StemSeparator::activeEngine()) + ")", nowHq);
-    row (juce::String ("Red HQ: ") + StemSeparator::getEngineName (StemSeparator::activeEngine()) + " (sus pistas tal cual)", larsnet);
+    row ("Stems continuos HQ", nowHq);
+    row ("Red HQ (sus pistas tal cual)", network);
     out.replaceWithText (md);
     std::cout << md;
     return 0;

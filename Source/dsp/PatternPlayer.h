@@ -3,6 +3,10 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "model/SessionState.h"
 #include <array>
+#include <atomic>
+#include <map>
+#include <memory>
+#include <vector>
 
 namespace bs
 {
@@ -36,6 +40,22 @@ struct PlaybackSnapshot
     double loopLengthQuarters = 16.0;
     double startPpq = 0.0;              // el loop se alinea con el inicio de la grabacion
     std::vector<PatternEvent> events;   // ordenados por ppq
+};
+
+/** Filtro para leer audio a otra frecuencia de muestreo (un proyecto abierto a otra frecuencia). Una sinc
+    con ventana de Kaiser, centrada en la posicion que se lee: no retrasa el audio ni cambia su fase. */
+class SincKernel
+{
+public:
+    /** sourceSamplesPerOutputSample > 1: se baja de frecuencia y el corte baja con ella. */
+    explicit SincKernel (double sourceSamplesPerOutputSample);
+
+    float sample (const float* data, int length, double position) const noexcept;
+
+private:
+    static constexpr int phases = 512;
+    int taps = 0;
+    std::vector<float> table;   // phases + 1 filas de taps
 };
 
 /**
@@ -77,7 +97,7 @@ public:
     void setSoloTag (int tag) noexcept                      { soloTag = tag; }
 
     // --- Hilo de audio -------------------------------------------------------
-    void prepare (double sampleRate) noexcept;
+    void prepare (double sampleRate);
     /** Suma lo que suena en el buffer. Con playPattern = false solo suenan las
         escuchas sueltas (el patron no se dispara). */
     void process (juce::AudioBuffer<float>& output,
@@ -115,11 +135,14 @@ private:
     };
 
     void startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
-                     int chokeGroup = 0, int tag = -1, int source = 0, int fadeIn = 0, int fadeOut = 0, int attack = 0) noexcept;
+                     int chokeGroup = 0, int tag = -1, int source = 0, int fadeIn = 0, int fadeOut = 0, int attack = 0,
+                     double between = 0.0) noexcept;
     void triggerRange (double from, double to, double hostSamplesPerQuarter) noexcept;
     void chase (double loopPos, double hostSamplesPerQuarter) noexcept;
     void killAllVoices() noexcept;
     void renderVoices (juce::AudioBuffer<float>& output) noexcept;
+    void renderVoice (Voice&, juce::AudioBuffer<float>& output) noexcept;
+    void chooseKernel (double sourceSampleRate);
 
     // Compartido entre hilos
     juce::SpinLock pendingLock;
@@ -135,6 +158,10 @@ private:
     std::atomic<double> loopPosition { -1.0 };
     std::atomic<juce::int64> auditionStart { 0 }, auditionLength { 0 };
     std::atomic<int> auditionSeq { 0 }, auditionSource { 0 };
+    juce::CriticalSection kernelLock;                                 // fuera del hilo de audio
+    std::map<juce::int64, std::unique_ptr<SincKernel>> kernels;       // viven tanto como el reproductor
+    std::atomic<const SincKernel*> kernel { nullptr };                // null: misma frecuencia
+    double lastSourceRate = 0.0;
 
     // Solo hilo de audio
     std::shared_ptr<const PlaybackSnapshot> current;

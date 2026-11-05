@@ -79,6 +79,12 @@ void BeatShufflerProcessor::prepareToPlay (double sampleRate, int)
     player.prepare (sampleRate);
 }
 
+void BeatShufflerProcessor::reset()
+{
+    if (getSampleRate() > 0.0)
+        player.prepare (getSampleRate());
+}
+
 void BeatShufflerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;

@@ -124,7 +124,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     separationButtons[1].setTooltip ("FAST: separa los instrumentos que suenan a la vez (kick + hat, caja + crash) usando los golpes limpios de tu grabacion. Al instante");
     separationButtons[2].setTooltip (bs::StemSeparator::isModelAvailable()
         ? "HQ: separa con nuestra red neuronal cada instrumento en su pista (kick, caja, toms, hat y platos) a lo largo de todo el loop. La mejor calidad; tarda menos de lo que dura la grabacion"
-        : "HQ: falta el archivo del modelo (htdemucs_drums.bsnn o larsnet.bsnn). Se usara FAST");
+        : "HQ: falta el archivo del modelo (htdemucs_drums.bsnn). Se usara FAST");
     separationButtons[3].setTooltip ("STEM: la pista es un solo instrumento (solo caja, solo toms, solo hats...). No separa y todos los golpes son de ese instrumento");
     styleCaption (separationLabel, "SEPARAR CAPAS");
     addAndMakeVisible (separationLabel);
@@ -332,7 +332,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     setSize (baseWidth, baseHeight);
 
     refreshFromProcessor();
-    startTimerHz (60);   // 60 fps: cursor, golpes que se iluminan y animaciones suaves
+    startTimerHz (framesPerSecond);   // cursor, golpes que se iluminan y medidores
 
     if (! bs::UserSettings::get().wasGuideShown())
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<BeatShufflerMainView> (this)]
@@ -624,9 +624,25 @@ juce::String BeatShufflerMainView::describeZone() const
 //==============================================================================
 void BeatShufflerMainView::timerCallback()
 {
-    refreshFromProcessor();
+    // El cursor y los medidores se mueven en cada fotograma. El resto (textos, botones, ayuda) cambia pocas
+    // veces: se repasa al momento si pasa algo y, si no, 10 veces por segundo.
+    using State = bs::SyncRecorder::State;
+    const auto state = processor.getRecorder().getState();
+    const bool active = state == State::Armed || state == State::Recording || processor.isAnalyzing()
+                     || lastSessionVersion != processor.getSessionVersion();
+
+    if (active || ++quietFrames >= framesPerQuietRefresh)
+    {
+        quietFrames = 0;
+        refreshFromProcessor();
+        updateHoverHelp();
+    }
+    else if (patternView.isVisible())
+    {
+        patternView.setPlayhead (processor.getLoopPosition());
+    }
+
     meter.setLevels (processor.takeInputPeak(), processor.takeOutputPeak());
-    updateHoverHelp();
 }
 
 void BeatShufflerMainView::refreshFromProcessor()

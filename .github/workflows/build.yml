@@ -32,7 +32,7 @@ jobs:
       - name: Codigo
         uses: actions/checkout@v4
 
-      # Los modelos (LarsNet y la biblioteca de referencias) van en Git LFS; se
+      # Los modelos (la red y la biblioteca de referencias) van en Git LFS; se
       # guardan en cache para no gastar la cuota de descarga en cada compilacion.
       - name: Lista de archivos LFS
         shell: bash

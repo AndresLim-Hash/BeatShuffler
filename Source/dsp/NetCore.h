@@ -22,7 +22,7 @@ namespace bs::netcore
 {
 
 /**
-    Piezas comunes de las redes de separacion en C++ (LarsNet y HTDemucs):
+    Piezas de la red de separacion en C++:
     lectura de pesos BSNN (float16), reparto en hilos y producto de matrices.
 */
 

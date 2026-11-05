@@ -51,6 +51,7 @@ public:
     const std::vector<int>& getSelectedHits() const { return selection; }
 
     void paint (juce::Graphics&) override;
+    void lookAndFeelChanged() override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -102,6 +103,12 @@ private:
     void setSelection (std::vector<int> ids);
     void showRelabelMenu (int sliceIndex);
 
+    /** Vuelve a dibujarlo todo; el cursor no pasa por aqui, solo pinta lo que cambia. */
+    void redraw();
+    void repaintLive();
+    double flashLength() const;
+    void paintStatic (juce::Graphics&);
+    void paintLive (juce::Graphics&);
     void paintGrid (juce::Graphics&) const;
     void paintRuler (juce::Graphics&) const;
     void paintLaneLabels (juce::Graphics&) const;
@@ -133,6 +140,8 @@ private:
 
     // Animacion al cambiar el patron: de donde viene cada golpe y los que se van.
     std::vector<HitGeometry> lastGeometry;
+    juce::Image staticLayer;            // todo menos el cursor y los destellos
+    bool staticLayerValid = false;
     std::map<int, juce::Rectangle<float>> animFrom;
     std::set<int> fadingIn;
     std::vector<HitGeometry> ghosts;

@@ -54,6 +54,9 @@ public:
 
 private:
     void timerCallback() override;
+    static constexpr int framesPerSecond = 30;       // a 60 la interfaz gastaba el doble de CPU mientras suena
+    static constexpr int framesPerQuietRefresh = 3;
+    int quietFrames = 0;
     void refreshFromProcessor();
     void updateBarButtons();
     void updateListenButtons();

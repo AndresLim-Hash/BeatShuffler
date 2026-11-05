@@ -489,7 +489,6 @@ int main (int argc, char* argv[])
         else if (k == "--cpu") onlyCpu = v.getIntValue() != 0;
     }
 
-    StemSeparator::setEngine (StemSeparator::Engine::Demucs);
     if (! StemSeparator::isModelAvailable())
     {
         std::cout << "No encuentro htdemucs_drums.bsnn\n";

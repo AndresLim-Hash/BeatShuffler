@@ -219,7 +219,7 @@ namespace
         return result;
     }
 
-    /** Pista de LarsNet que recoge cada tipo (o -1 si ninguna lo representa bien). */
+    /** Pista de la red que recoge cada tipo (o -1 si ninguna lo representa bien). */
     int stemOf (DrumClass c)
     {
         switch (c)
@@ -502,7 +502,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         std::sort (onsets.begin(), onsets.end());
     }
 
-    // --- 0. Pistas de LarsNet (modo HQ) -------------------------------------------
+    // --- 0. Pistas de la red (modo HQ) --------------------------------------------
     StemSeparator::Stems stems;
     bool haveStems = false;
     auto separation = options.separation;
@@ -541,7 +541,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
     // Los golpes que la red esconde en otra pista cuando suenan a la vez
     std::vector<CoincidenceRepair::Hit> repairedHits;
-    if (haveStems && options.repairCoincidences && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+    if (haveStems && options.repairCoincidences)
         stems = CoincidenceRepair::repaired (stems, recording.sampleRate, recording.bpm, recording.quartersPerBar(), &repairedHits);
 
     if (! report (0.86f, "Clasificando"))
@@ -580,8 +580,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 sc[c] = (1.0f - model.knnWeight) * sc[c] + model.knnWeight * v[c];
         }
 
-        // Las pistas de LarsNet no cambian la clasificacion: con ellas (la parte de la pista
-        // del kick al inicio del golpe), muchos kicks de maquina que LarsNet no pone en su
+        // Las pistas de la red no cambian la clasificacion: con ellas (la parte de la pista
+        // del kick al inicio del golpe), muchos kicks de maquina que la red no pone en su
         // pista pasaban a caja o crash y desaparecian del carril del kick (ver
         // docs/AUDITORIA_RONDA4.md). HQ las usa solo para separar capas (paso 4).
 
@@ -1769,8 +1769,8 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             const int span = (int) juce::jmin ((juce::int64) numSamples - s.start, s.length + crossfadeSamples (recording.sampleRate));
 
             // HQ: un kick con caja que no se puede separar con plantillas (los dos nunca suenan
-            // solos) sale de las pistas de LarsNet, si cada sonido tiene su pista y no hace
-            // falta separar caja de hat cerrado (LarsNet los mezcla).
+            // solos) sale de las pistas de la red, si cada sonido tiene su pista y no hace
+            // falta separar caja de hat cerrado (la red los mezcla).
             bool useStems = haveStems;
             std::set<int> used;
             for (auto c : classes)
@@ -1860,13 +1860,13 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             };
 
             // Primero con plantillas (los golpes limpios de la propia grabacion conocen el clic
-            // y el caracter de ese kick); las pistas de LarsNet se comian el clic del kick.
+            // y el caracter de ese kick); las pistas de la red se comian el clic del kick.
             const auto all = classes;
             bool viaStems = false;
             fromTemplates();
             if (useStems && parts.size() != classes.size())
             {
-                // Cada capa tiene que estar en su pista de LarsNet: en su banda y al principio
+                // Cada capa tiene que estar en su pista de la red: en su banda y al principio
                 // del golpe, su pista lleva al menos una parte de la mezcla (kick: 6 % del grave;
                 // caja: 10 %; el resto: 5 %; un kick debajo de una caja: 33 %) y empieza a sonar
                 // ahi. Si no, una capa dudosa de la red se convertia en un golpe inventado. En las
@@ -1905,7 +1905,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                         default: lo = 5000.0; break;   // hats, shaker, platos
                     }
                     // Un kick debajo de una caja: una caja muy grave tambien deja grave en la pista
-                    // del kick de LarsNet (hasta un 31 % en las pruebas; un kick real, 36 % o mas).
+                    // del kick de la red (hasta un 31 % en las pruebas; un kick real, 36 % o mas).
                     const auto main = all.front();
                     if (c == DrumClass::Kick && (main == DrumClass::Snare || main == DrumClass::Clap || main == DrumClass::Rim))
                         need = 0.33;
@@ -1915,7 +1915,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     // un golpe anterior de ese instrumento).
                     return mix > 1.0e-12 && mine >= need * mix && mine >= 2.0 * bandEnergy (stem, lo, hi, from - len);
                 };
-                // Solo kick con caja (o palmas, aro): es lo que LarsNet separa mejor que nada.
+                // Solo kick con caja (o palmas, aro): es lo que la red separa mejor que nada.
                 // Un hat o un plato sobre un kick no: su pista se queda con el clic del kick.
                 auto backbeat = [] (DrumClass c) { return c == DrumClass::Snare || c == DrumClass::Clap || c == DrumClass::Rim; };
                 const auto first = all.front();
@@ -1943,7 +1943,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 juce::String how = parts.size() == all.size() ? "" : " (solo parte)";
                 juce::String which;
                 for (const auto& p : parts) which << (which.isEmpty() ? "" : " + ") << getClassName (p.cls);
-                trace[i].separation += (trace[i].separation.isEmpty() ? "" : "; ") + which + (viaStems ? " con LarsNet" : " con plantillas") + how;
+                trace[i].separation += (trace[i].separation.isEmpty() ? "" : "; ") + which + (viaStems ? " con la red" : " con plantillas") + how;
             }
 
             ++result.separatedHits;
@@ -2017,7 +2017,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
         // sonido acababa en el carril de otro tipo (stemsFromNetwork: al golpe anterior). Si coincide
         // con un golpe que ya hay, es una capa suya (mismo inicio), como las del paso 4.
         const auto slicesBefore = slices;   // si al final no hay stem para todos, se quitan
-        if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+        if (haveStems)
         {
             const double sr = recording.sampleRate;
             auto samples = [sr] (double msec) { return (juce::int64) std::lround (msec * 0.001 * sr); };
@@ -2221,7 +2221,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
 
         // Una percusion que solo repite lo que ya tocan otros (el hat de una maquina que ademas sale como
         // triangulo, encima del kick) no tiene sonido propio: en su carril seria un golpe mudo
-        if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+        if (haveStems)
         {
             StemAttacks own;
             for (const auto& s : slices)
@@ -2292,10 +2292,9 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 hits.push_back ({ at, cls, false, spread });
         }
 
-        // HQ con nuestra red: sus pistas; con LarsNet, o si no se pueden usar, las
-        // plantillas de siempre.
+        // HQ: las pistas de la red. Sin ellas, las plantillas de siempre.
         std::map<DrumClass, juce::AudioBuffer<float>> separated;
-        if (haveStems && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+        if (haveStems)
             separated = stemsFromNetwork (stems, hits, numChannels, (int) numSamples, recording.sampleRate);
         if (separated.empty())
             separated = ContinuousSeparator::separate (audio, recording.sampleRate, hits, options.stemOptions);

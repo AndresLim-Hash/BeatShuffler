@@ -1,8 +1,7 @@
 """
 Convierte nuestro modelo HTDemucs de bateria (5 stems: kick, caja, hi-hat,
 toms, platos; entrenado en D:\\BeatShufflerData\\train) al formato BSNN que lee
-el plugin, sin necesitar PyTorch. Reutiliza el lector seguro de .pt de
-convert_larsnet.py.
+el plugin, sin necesitar PyTorch (lector seguro de .pt en pt_reader.py).
 
 Uso:  python -I convert_htdemucs.py <modelo_N.pt> <salida.bsnn>
 
@@ -15,7 +14,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from convert_larsnet import load_checkpoint, write_string  # noqa: E402
+from pt_reader import load_checkpoint, write_string  # noqa: E402
 
 
 def main():

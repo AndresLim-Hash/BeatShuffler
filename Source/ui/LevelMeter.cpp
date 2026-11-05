@@ -21,11 +21,11 @@ void LevelMeter::Channel::push (float peak)
 {
     const float target = toMeter (peak);
 
-    // Sube al instante, baja con suavidad (~20 dB por segundo a 60 fps).
-    level = target > level ? target : juce::jmax (target, level - 0.007f);
+    // Sube al instante, baja con suavidad (~20 dB por segundo a 30 fps).
+    level = target > level ? target : juce::jmax (target, level - 0.014f);
 
-    if (target >= hold) { hold = target; holdFrames = 45; }
-    else if (--holdFrames < 0) hold = juce::jmax (level, hold - 0.01f);
+    if (target >= hold) { hold = target; holdFrames = 23; }
+    else if (--holdFrames < 0) hold = juce::jmax (level, hold - 0.02f);
 
     if (peak >= 0.999f) clipped = true;
 }

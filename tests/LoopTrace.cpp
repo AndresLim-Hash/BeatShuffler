@@ -1,7 +1,7 @@
 /*
     Examina un loop real (sin pistas separadas ni MIDI) golpe a golpe: lo analiza como el
     plugin (con el registro por etapas), exporta los carriles de kick, caja y hat y los compara
-    con las pistas de LarsNet, que sirven de referencia de que kick y que caja suenan en cada
+    con las pistas de la red, que sirven de referencia de que kick y que caja suenan en cada
     golpe (en bateria acustica separa bien el grave de la caja; no es una verdad exacta: en
     loops de cinta saturados falla en los golpes kick + caja).
 
@@ -130,12 +130,12 @@ int main (int argc, char* argv[])
     const auto name = file.getFileNameWithoutExtension();
     const double spq = rec.samplesPerQuarter();
 
-    // Referencia: pistas de LarsNet
+    // Referencia: pistas de la red
     StemSeparator::Stems ref;
     juce::String error;
     if (! StemSeparator::separate (*audio, sr, ref, {}, &error))
     {
-        std::cout << "LarsNet no disponible: " << error << "\n";
+        std::cout << "Red HQ no disponible: " << error << "\n";
         return 1;
     }
     const auto refK = mono (*ref[StemSeparator::Kick]), refS = mono (*ref[StemSeparator::Snare]), refH = mono (*ref[StemSeparator::HiHat]);

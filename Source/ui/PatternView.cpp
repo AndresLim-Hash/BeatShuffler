@@ -15,6 +15,7 @@ namespace
 
 PatternView::PatternView (BeatShufflerProcessor& p) : processor (p)
 {
+    setOpaque (true);
     setWantsKeyboardFocus (true);
 }
 
@@ -70,20 +71,58 @@ void PatternView::sessionChanged()
     }
 
     suppressAnimation = false;
-    repaint();
+    redraw();
 }
 
 void PatternView::setPlayhead (double q)
 {
     if (std::abs (q - playhead) > 1.0e-4)
     {
+        // Solo lo que cambia: el cursor, donde estaba y donde esta, y los golpes que se iluminan
+        repaintLive();
         playhead = q;
 
         // Con zoom, la vista sigue al cursor pasando pagina.
         if (q >= 0.0 && isZoomed() && dragMode == DragMode::None && (q < visibleStart || q >= visibleStart + visibleLength()))
             setVisibleRange (q, visibleLength());
 
-        repaint();
+        repaintLive();
+    }
+}
+
+void PatternView::redraw()
+{
+    staticLayerValid = false;
+    repaint();
+}
+
+void PatternView::lookAndFeelChanged()
+{
+    redraw();
+}
+
+double PatternView::flashLength() const
+{
+    return 0.25 * juce::jmax (20.0, processor.getHostBpm()) / 60.0;   // negras: el destello dura ~0,25 s
+}
+
+void PatternView::repaintLive()
+{
+    if (playhead < 0.0)
+        return;
+
+    const auto content = getContentArea();
+    const int reach = 12;   // el brillo del cursor
+    repaint (juce::Rectangle<int> ((int) quarterToX (playhead) - reach, (int) content.getY() - 6, 2 * reach, (int) content.getHeight() + 8));
+
+    const double length = loopLength(), flash = flashLength();
+    for (const auto& hit : lastGeometry)
+    {
+        double age = playhead - hit.start;
+        if (age < 0.0)
+            age += length;
+        if (age < flash)
+            repaint (hit.rect.expanded (14.0f).getSmallestIntegerContainer());
     }
 }
 
@@ -133,7 +172,7 @@ void PatternView::setVisibleRange (double start, double length)
     length = juce::jlimit (juce::jmin (1.0, total), total, length);
     visibleLen = length >= total - 1.0e-6 ? 0.0 : length;
     visibleStart = juce::jlimit (0.0, total - length, start);
-    repaint();
+    redraw();
 }
 
 void PatternView::resetZoom()
@@ -282,7 +321,7 @@ void PatternView::timerCallback()
     if (transitionImage.isValid() && now - transitionStart >= 220)
         transitionImage = {};
 
-    repaint();
+    redraw();
 
     if (! animating && ! transitionImage.isValid())
         stopTimer();
@@ -322,7 +361,7 @@ bool PatternView::isSelected (int id) const
 void PatternView::setSelection (std::vector<int> ids)
 {
     selection = std::move (ids);
-    repaint();
+    redraw();
 
     if (onSelectionChanged)
         onSelectionChanged();
@@ -438,7 +477,46 @@ int PatternView::hitAt (juce::Point<float> p) const
 //==============================================================================
 void PatternView::paint (juce::Graphics& g)
 {
+    // Mientras algo se anima o se arrastra se dibuja todo; si no, el fondo ya dibujado y encima lo que se mueve.
+    // Antes, con el patron sonando, se redibujaba cada golpe 60 veces por segundo.
+    if (animating || transitionImage.isValid() || dragged)
+    {
+        staticLayerValid = false;
+        paintStatic (g);
+    }
+    else
+    {
+        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        const int width = juce::roundToInt ((float) getWidth() * scale), height = juce::roundToInt ((float) getHeight() * scale);
+
+        if (! staticLayerValid || staticLayer.getWidth() != width || staticLayer.getHeight() != height)
+        {
+            staticLayer = juce::Image (juce::Image::ARGB, juce::jmax (1, width), juce::jmax (1, height), true);
+            juce::Graphics layer (staticLayer);
+            layer.addTransform (juce::AffineTransform::scale (scale));
+            paintStatic (layer);
+            staticLayerValid = true;
+        }
+
+        g.drawImageTransformed (staticLayer, juce::AffineTransform::scale ((float) getWidth() / (float) staticLayer.getWidth(),
+                                                                           (float) getHeight() / (float) staticLayer.getHeight()));
+    }
+
+    paintLive (g);
+}
+
+void PatternView::paintStatic (juce::Graphics& g)
+{
     const auto bounds = getLocalBounds().toFloat();
+
+    // Es opaca, para que cada movimiento del cursor no repinte tambien la ventana de debajo: las esquinas
+    // llevan el mismo fondo que hay detras.
+    if (const auto* parent = getParentComponent())
+        g.setGradientFill (juce::ColourGradient (Palette::bgTop, 0.0f, (float) -getY(),
+                                                 Palette::bgBottom, 0.0f, (float) (parent->getHeight() - getY()), false));
+    else
+        g.setColour (Palette::bgBottom);
+    g.fillAll();
 
     g.setGradientFill (juce::ColourGradient (Palette::panel.brighter (0.05f), 0.0f, 0.0f,
                                              Palette::panel.darker (0.35f), 0.0f, bounds.getBottom(), false));
@@ -529,36 +607,6 @@ void PatternView::paint (juce::Graphics& g)
                 paintHit (g, hit, displayGain);
             }
         }
-
-        // Golpes que se iluminan al sonar: un destello que se apaga en ~0,25 s.
-        if (playhead >= 0.0)
-        {
-            const double bpm = juce::jmax (20.0, processor.getHostBpm());
-            const double flashQuarters = 0.25 * bpm / 60.0;
-            const auto& mix = processor.getMixState();
-
-            for (const auto& hit : geometry)
-            {
-                if (! mix.isAudible (hit.cls))
-                    continue;
-
-                double age = playhead - hit.start;
-                if (age < 0.0)
-                    age += length;
-
-                if (age >= flashQuarters)
-                    continue;
-
-                const float glow = (float) std::pow (1.0 - age / flashQuarters, 2.0);
-                const auto colour = classColour (hit.cls);
-                g.setColour (colour.withAlpha (0.35f * glow));
-                g.fillRoundedRectangle (hit.rect, 3.0f);
-
-                juce::Path outline;
-                outline.addRoundedRectangle (hit.rect.reduced (0.5f), 3.0f);
-                strokeWithGlow (g, outline, colour.brighter (0.4f).withAlpha (glow), 1.5f, 10.0f * glow);
-            }
-        }
     }
 
     if (! animating)
@@ -577,6 +625,48 @@ void PatternView::paint (juce::Graphics& g)
         g.fillRect (rubberBand);
         g.setColour (Palette::accent.withAlpha (0.7f));
         g.drawRect (rubberBand, 1.0f);
+    }
+}
+
+void PatternView::paintLive (juce::Graphics& g)
+{
+    if (! processor.getSession().recording.isValid())
+        return;
+
+    const auto content = getContentArea();
+
+    if (playhead >= 0.0)
+    {
+        juce::Graphics::ScopedSaveState clip (g);
+        g.reduceClipRegion (content.toNearestInt());
+
+        // Golpes que se iluminan al sonar: un destello que se apaga en ~0,25 s.
+        const double length = loopLength(), flash = flashLength();
+        const auto& mix = processor.getMixState();
+
+        for (const auto& hit : lastGeometry)
+        {
+            if (! mix.isAudible (hit.cls))
+                continue;
+
+            double age = playhead - hit.start;
+            if (age < 0.0)
+                age += length;
+
+            if (age >= flash)
+                continue;
+
+            const float glow = (float) std::pow (1.0 - age / flash, 2.0);
+            const auto colour = classColour (hit.cls);
+            g.setColour (colour.withAlpha (0.35f * glow));
+            g.fillRoundedRectangle (hit.rect, 3.0f);
+
+            // Dos trazos bastan: esto se dibuja en cada golpe que suena, 60 veces por segundo
+            g.setColour (colour.brighter (0.4f).withAlpha (0.25f * glow));
+            g.drawRoundedRectangle (hit.rect, 3.0f, 1.5f + 6.0f * glow);
+            g.setColour (colour.brighter (0.4f).withAlpha (glow));
+            g.drawRoundedRectangle (hit.rect.reduced (0.5f), 3.0f, 1.5f);
+        }
     }
 
     // Cursor
@@ -875,7 +965,7 @@ void PatternView::mouseMove (const juce::MouseEvent& e)
     if (id != hoveredId)
     {
         hoveredId = id;
-        repaint();
+        redraw();
     }
 
     setMouseCursor (getRulerArea().contains (e.position) ? juce::MouseCursor::IBeamCursor
@@ -888,7 +978,7 @@ void PatternView::mouseExit (const juce::MouseEvent&)
     if (hoveredId >= 0)
     {
         hoveredId = -1;
-        repaint();
+        redraw();
     }
 }
 
@@ -923,7 +1013,7 @@ void PatternView::mouseDown (const juce::MouseEvent& e)
             setSelection (std::move (ids));
         }
 
-        repaint();
+        redraw();
         return;
     }
 
@@ -1043,7 +1133,7 @@ void PatternView::mouseDrag (const juce::MouseEvent& e)
             break;
     }
 
-    repaint();
+    redraw();
 }
 
 void PatternView::mouseUp (const juce::MouseEvent& e)
@@ -1070,7 +1160,7 @@ void PatternView::mouseUp (const juce::MouseEvent& e)
     preview.reset();
     dragMode = DragMode::None;
     dragged = false;
-    repaint();
+    redraw();
 }
 
 void PatternView::mouseDoubleClick (const juce::MouseEvent& e)

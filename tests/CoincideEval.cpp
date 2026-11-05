@@ -193,7 +193,6 @@ int main (int argc, char* argv[])
             rebuild = juce::String (argv[i + 1]).getIntValue() != 0;
     }
 
-    StemSeparator::setEngine (StemSeparator::Engine::Demucs);
     auto all = mode == "--stemgmd" ? stemGmd (root) : mode == "--carpeta" ? folder (root) : idmt (root);
     juce::Array<Item> items;
     for (int i = 0; i < maxItems && i < all.size(); ++i)

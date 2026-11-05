@@ -16,7 +16,7 @@ enum class SeparationMode : int
 {
     Off,    // cada golpe tal cual
     Fast,   // plantillas de la propia grabacion (NMF): rapido
-    HQ,     // red LarsNet (kick, caja, toms, hats, platos) + plantillas: lento, mas limpio
+    HQ,     // nuestra red (kick, caja, toms, hats, platos): lento, mas limpio
     Stem,   // la grabacion es un solo instrumento (stem de caja, de toms...): sin capas y
             // todos los golpes de la misma familia
     Count

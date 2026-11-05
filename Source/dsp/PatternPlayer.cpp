@@ -3,6 +3,67 @@
 namespace bs
 {
 
+namespace
+{
+    /** Funcion de Bessel modificada de orden cero (ventana de Kaiser). */
+    double besselI0 (double x)
+    {
+        double sum = 1.0, term = 1.0;
+        for (int k = 1; k < 40; ++k)
+        {
+            term *= (x / (2.0 * k)) * (x / (2.0 * k));
+            sum += term;
+        }
+        return sum;
+    }
+}
+
+SincKernel::SincKernel (double sourceSamplesPerOutputSample)
+{
+    constexpr double beta = 9.0, passband = 0.97;
+    const double stretch = juce::jmax (1.0, sourceSamplesPerOutputSample);
+    const double cutoff = 0.5 * passband / stretch;   // ciclos por muestra de origen
+    const double pi = juce::MathConstants<double>::pi;
+    taps = 2 * (int) std::ceil (32.0 * stretch);
+    table.resize ((size_t) (phases + 1) * (size_t) taps);
+
+    for (int p = 0; p <= phases; ++p)
+    {
+        float* row = table.data() + (size_t) p * (size_t) taps;
+        double sum = 0.0;
+        std::vector<double> values ((size_t) taps);
+        for (int j = 0; j < taps; ++j)
+        {
+            const double x = (double) (j - (taps / 2 - 1)) - (double) p / phases;
+            const double w = x / (taps / 2);
+            const double window = std::abs (w) < 1.0 ? besselI0 (beta * std::sqrt (1.0 - w * w)) / besselI0 (beta) : 0.0;
+            const double sinc = std::abs (x) < 1.0e-12 ? 2.0 * cutoff : std::sin (2.0 * pi * cutoff * x) / (pi * x);
+            values[(size_t) j] = sinc * window;
+            sum += values[(size_t) j];
+        }
+        for (int j = 0; j < taps; ++j)
+            row[j] = (float) (values[(size_t) j] / sum);
+    }
+}
+
+float SincKernel::sample (const float* data, int length, double position) const noexcept
+{
+    const auto index = (int) std::floor (position);
+    const double phase = (position - index) * phases;
+    const auto row = (int) phase;
+    const auto mix = (float) (phase - row);
+    const float* a = table.data() + (size_t) row * (size_t) taps;
+    const float* b = a + taps;
+    const int first = index - (taps / 2 - 1);
+    const int from = juce::jmax (0, -first), to = juce::jmin (taps, length - first);
+
+    float sum = 0.0f;
+    for (int j = from; j < to; ++j)
+        sum += data[first + j] * (a[j] + mix * (b[j] - a[j]));
+    return sum;
+}
+
+//==============================================================================
 PatternPlayer::PatternPlayer()
 {
     keepAlive.reserve (64);
@@ -12,7 +73,10 @@ PatternPlayer::PatternPlayer()
 void PatternPlayer::setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot)
 {
     if (snapshot != nullptr)
+    {
         keepAlive.push_back (snapshot);
+        chooseKernel (snapshot->sourceSampleRate);
+    }
 
     hasSnapshot = snapshot != nullptr;
 
@@ -42,6 +106,24 @@ void PatternPlayer::queueSnapshot (std::shared_ptr<const PlaybackSnapshot> snaps
     collectGarbage();
 }
 
+void PatternPlayer::chooseKernel (double sourceSampleRate)
+{
+    const juce::ScopedLock lock (kernelLock);
+    lastSourceRate = sourceSampleRate;
+
+    if (sourceSampleRate <= 0.0 || hostSampleRate <= 0.0 || juce::exactlyEqual (sourceSampleRate, hostSampleRate))
+    {
+        kernel = nullptr;
+        return;
+    }
+
+    const double ratio = sourceSampleRate / hostSampleRate;
+    auto& made = kernels[(juce::int64) std::llround (ratio * 1.0e6)];
+    if (made == nullptr)
+        made = std::make_unique<SincKernel> (ratio);
+    kernel = made.get();
+}
+
 void PatternPlayer::collectGarbage()
 {
     // Un patron que solo sigue en keepAlive ya no lo usa nadie: se libera aqui,
@@ -60,9 +142,10 @@ void PatternPlayer::audition (juce::int64 srcStart, juce::int64 srcLength, int s
 }
 
 //==============================================================================
-void PatternPlayer::prepare (double sampleRate) noexcept
+void PatternPlayer::prepare (double sampleRate)
 {
     hostSampleRate = sampleRate;
+    chooseKernel (lastSourceRate);
     expectedPpq = -1.0e9;
     wasPlaying = false;
 
@@ -222,8 +305,13 @@ void PatternPlayer::triggerRange (double from, double to, double hostSamplesPerQ
 
         for (; it != events.end() && it->ppq < b; ++it)
         {
-            const int delay = (int) std::llround (delayBase + (it->ppq - a) * hostSamplesPerQuarter);
-            startVoice (it->srcStart, it->srcLength, 0.0, juce::jmax (0, delay), it->gain, it->chokeGroup, it->tag, it->source, it->fadeIn, it->fadeOut, it->attack);
+            // A otra frecuencia un golpe cae entre dos muestras: se empieza en la siguiente y se lee el audio
+            // desde donde toca. Si no, cada golpe se movia media muestra y sus cruces dejaban de sumar.
+            const double exact = delayBase + (it->ppq - a) * hostSamplesPerQuarter;
+            const bool resampling = kernel.load() != nullptr;
+            const int delay = (int) (resampling ? std::ceil (exact) : (double) std::llround (exact));
+            const double between = resampling ? ((double) delay - exact) * srcStep : 0.0;
+            startVoice (it->srcStart, it->srcLength, 0.0, juce::jmax (0, delay), it->gain, it->chokeGroup, it->tag, it->source, it->fadeIn, it->fadeOut, it->attack, between);
         }
     };
 
@@ -262,7 +350,7 @@ void PatternPlayer::chase (double loopPos, double hostSamplesPerQuarter) noexcep
 }
 
 void PatternPlayer::startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
-                                int chokeGroup, int tag, int source, int fadeIn, int fadeOut, int attack) noexcept
+                                int chokeGroup, int tag, int source, int fadeIn, int fadeOut, int attack, double between) noexcept
 {
     if (current == nullptr || srcLength <= 0)
         return;
@@ -271,7 +359,9 @@ void PatternPlayer::startVoice (juce::int64 srcStart, juce::int64 srcLength, dou
     if (audio == nullptr)
         return;
     const double srcEnd = (double) juce::jmin ((juce::int64) audio->getNumSamples(), srcStart + srcLength);
-    const double startPos = (double) srcStart + offsetIntoSlice;
+    // A la misma frecuencia se lee siempre en muestras enteras: el audio sale tal cual, sin interpolar
+    const double exactStart = (double) srcStart + offsetIntoSlice + between;
+    const double startPos = kernel.load() == nullptr ? std::round (exactStart) : exactStart;
 
     if (srcStart < 0 || startPos >= srcEnd)
         return;
@@ -363,10 +453,98 @@ namespace
     }
 }
 
-void PatternPlayer::renderVoices (juce::AudioBuffer<float>& output) noexcept
+void PatternPlayer::renderVoice (Voice& v, juce::AudioBuffer<float>& output) noexcept
 {
     const int numSamples = output.getNumSamples();
     const int numOut = output.getNumChannels();
+    const int srcChannels = v.src->getNumChannels();
+    const int srcLength = v.src->getNumSamples();
+    const int chokeSamples = (int) (0.005 * hostSampleRate);
+    const bool audible = soloTag < 0 || v.tag == soloTag;
+    const auto* resampler = kernel.load();
+
+    // Un proyecto estereo en una pista mono suena como la mezcla de sus dos canales
+    const bool downmix = numOut == 1 && srcChannels > 1;
+    const float channelGain = downmix ? 1.0f / (float) srcChannels : 1.0f;
+    const int reads = downmix ? srcChannels : 1;
+
+    int i = v.delay;
+    while (i < numSamples)
+    {
+        if (i == v.chokeAt)
+            v.startRelease (chokeSamples);
+
+        if (v.pos >= v.end || v.release == 0)
+        {
+            v.active = false;
+            break;
+        }
+
+        // Tramo sin fundidos a la misma frecuencia: una suma directa del audio, sin mirar muestra a muestra
+        if (resampler == nullptr && v.fadeIn == 0 && v.release < 0 && v.end - v.pos >= v.fadeLength)
+        {
+            int run = juce::jmin (numSamples - i, (int) std::floor (v.end - v.pos - v.fadeLength) + 1);
+            if (v.chokeAt > i)
+                run = juce::jmin (run, v.chokeAt - i);
+
+            if (audible)
+            {
+                const auto at = (int) v.pos;
+                for (int ch = 0; ch < numOut; ++ch)
+                    for (int read = 0; read < reads; ++read)
+                        juce::FloatVectorOperations::addWithMultiply (output.getWritePointer (ch, i),
+                                                                      v.src->getReadPointer (juce::jmin (ch + read, srcChannels - 1), at),
+                                                                      v.gain * channelGain, run);
+            }
+
+            v.pos += run;
+            i += run;
+            continue;
+        }
+
+        const double remaining = v.end - v.pos;
+        float g = v.gain * channelGain;
+
+        if (remaining < v.fadeLength)
+            g *= fadeCurve (remaining / v.fadeLength);
+
+        if (v.fadeIn > 0)
+        {
+            g *= fadeCurve (1.0 - (double) v.fadeIn / (double) v.fadeInTotal);
+            --v.fadeIn;
+        }
+
+        if (v.release > 0)
+        {
+            g *= fadeCurve ((double) v.release / (double) v.releaseTotal);
+            --v.release;
+        }
+
+        if (audible)
+        {
+            for (int ch = 0; ch < numOut; ++ch)
+                for (int read = 0; read < reads; ++read)
+                {
+                    const float* d = v.src->getReadPointer (juce::jmin (ch + read, srcChannels - 1));
+                    output.addSample (ch, i, g * (resampler != nullptr ? resampler->sample (d, srcLength, v.pos) : d[(int) v.pos]));
+                }
+        }
+
+        v.pos += srcStep;
+        ++i;
+    }
+
+    // Un corte previsto mas alla del final del bloque (voz que aun no habia
+    // empezado) se aplica al principio del siguiente.
+    if (v.active && v.chokeAt >= numSamples)
+        v.startRelease (chokeSamples);
+
+    v.delay = 0;
+    v.chokeAt = -1;
+}
+
+void PatternPlayer::renderVoices (juce::AudioBuffer<float>& output) noexcept
+{
     bool previousInUse = false;
 
     for (auto& v : voices)
@@ -374,64 +552,7 @@ void PatternPlayer::renderVoices (juce::AudioBuffer<float>& output) noexcept
         if (! v.active || v.src == nullptr)
             continue;
 
-        const int srcChannels = v.src->getNumChannels();
-        const int srcLength = v.src->getNumSamples();
-        const int chokeSamples = (int) (0.005 * hostSampleRate);
-        const bool audible = soloTag < 0 || v.tag == soloTag;
-
-        for (int i = v.delay; i < numSamples; ++i)
-        {
-            if (i == v.chokeAt)
-                v.startRelease (chokeSamples);
-
-            if (v.pos >= v.end || v.release == 0)
-            {
-                v.active = false;
-                break;
-            }
-
-            const auto idx = (int) v.pos;
-            const float frac = (float) (v.pos - idx);
-            const double remaining = v.end - v.pos;
-
-            float g = v.gain;
-
-            if (remaining < v.fadeLength)
-                g *= fadeCurve (remaining / v.fadeLength);
-
-            if (v.fadeIn > 0)
-            {
-                g *= fadeCurve (1.0 - (double) v.fadeIn / (double) v.fadeInTotal);
-                --v.fadeIn;
-            }
-
-            if (v.release > 0)
-            {
-                g *= fadeCurve ((double) v.release / (double) v.releaseTotal);
-                --v.release;
-            }
-
-            if (audible)
-            {
-                for (int ch = 0; ch < numOut; ++ch)
-                {
-                    const float* d = v.src->getReadPointer (juce::jmin (ch, srcChannels - 1));
-                    const float s0 = d[idx];
-                    const float s1 = idx + 1 < srcLength ? d[idx + 1] : 0.0f;
-                    output.addSample (ch, i, g * (s0 + frac * (s1 - s0)));
-                }
-            }
-
-            v.pos += srcStep;
-        }
-
-        // Un corte previsto mas alla del final del bloque (voz que aun no habia
-        // empezado) se aplica al principio del siguiente.
-        if (v.active && v.chokeAt >= numSamples)
-            v.startRelease (chokeSamples);
-
-        v.delay = 0;
-        v.chokeAt = -1;
+        renderVoice (v, output);
 
         if (v.active && previous != nullptr && (v.src == previous->audio.get() || (previous->layers != nullptr && v.src == previous->layers.get())))
             previousInUse = true;

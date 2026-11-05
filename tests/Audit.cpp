@@ -24,7 +24,7 @@
 //
 // Uso: BeatShufflerAudit <catalog.csv> <29kSamplesDrumsDataset> [--secciones deteccion,recorte,generador]
 //                        [--loops 40] [--md salida.md] [--etiqueta texto] [--modos fast,hq]
-//                        [--escenarios kick+hat,mezcla] [--semilla 0] [--tiradas 10] [--motor demucs|larsnet]
+//                        [--escenarios kick+hat,mezcla] [--semilla 0] [--tiradas 10]
 //   --semilla cambia los loops de cajakick y separacion (para validar con loops que no
 //   se usaron al ajustar); --tiradas, las tiradas por genero e intensidad de fillskit.
 
@@ -1501,7 +1501,7 @@ namespace
                 if (k && h)
                 {
                     juce::String how = t != nullptr ? t->separation : juce::String();
-                    outcome = how.contains ("LarsNet") ? "kick + hat separados (LarsNet)"
+                    outcome = how.contains ("con la red") ? "kick + hat separados (red)"
                             : how.contains ("con plantillas") ? "kick + hat separados (plantillas)" : "kick + hat (dos trozos)";
                 }
                 else if (k)
@@ -1681,7 +1681,7 @@ namespace
     //==============================================================================
     // Separacion con la respuesta correcta ("oraculo"): a cada golpe de kick + hat se le
     // dice que lleva kick y hat, y se separa con distintas plantillas del kick (o con
-    // LarsNet). Asi se mide la etapa de separacion sola, sin los errores de deteccion.
+    // la red HQ). Asi se mide la etapa de separacion sola, sin los errores de deteccion.
 
     struct OracleStats
     {
@@ -1728,7 +1728,7 @@ namespace
         return { tpr, fpr };
     }
 
-    void addOracle (OracleStats& st, const Loop& loop, bool withLarsNet)
+    void addOracle (OracleStats& st, const Loop& loop, bool withNetwork)
     {
         const auto itK = loop.tracks.find ((int) DrumClass::Kick);
         const auto itH = loop.tracks.find ((int) DrumClass::ClosedHat);
@@ -1775,7 +1775,7 @@ namespace
         robust.buildBodyTemplate (DrumClass::Kick);
 
         StemSeparator::Stems stems;
-        const bool haveStems = withLarsNet && StemSeparator::separate (mix, rate, stems);
+        const bool haveStems = withNetwork && StemSeparator::separate (mix, rate, stems);
 
         const int n = len0;
         for (size_t i = 0; i < loop.truth.size(); ++i)
@@ -1862,11 +1862,11 @@ namespace
             {
                 juce::AudioBuffer<float> kickStem (1, span);
                 kickStem.copyFrom (0, 0, *stems[StemSeparator::Kick], 0, (int) start, span);
-                measure ("LarsNet: pista de kick", kickStem, start);
+                measure ("Red: pista de kick", kickStem, start);
                 juce::AudioBuffer<float> minusHat (1, span);
                 for (int j = 0; j < span; ++j)
                     minusHat.setSample (0, j, mix.getSample (0, (int) start + j) - stems[StemSeparator::HiHat]->getSample (0, (int) start + j));
-                measure ("LarsNet: golpe menos pista de hat", minusHat, start);
+                measure ("Red: golpe menos pista de hat", minusHat, start);
             }
         }
     }
@@ -2989,7 +2989,6 @@ int main (int argc, char** argv)
         else if (k == "--loops") loopsPerScenario = v.getIntValue();
         else if (k == "--tiradas") kitRolls = v.getIntValue();
         else if (k == "--semilla") seedOffset = v.getIntValue();
-        else if (k == "--motor") StemSeparator::setEngine (v == "larsnet" ? StemSeparator::Engine::LarsNet : StemSeparator::Engine::Demucs);   // red del modo HQ
         else if (k == "--md") mdOut = juce::File (v);
         else if (k == "--etiqueta") tag = v;
         else if (k == "--gmd") gmdRoot = juce::File (v);
@@ -3428,7 +3427,7 @@ int main (int argc, char** argv)
         {
             if (! onlyScenarios.isEmpty() && ! onlyScenarios.contains (sc))
                 continue;
-            Acc bySlices, continuous, oracle, larsnet, plusDetector, detectorOnly, plugin;
+            Acc bySlices, continuous, oracle, network, plusDetector, detectorOnly, plugin;
             juce::Random rs (41 + seedOffset);
             for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
             {
@@ -3606,8 +3605,8 @@ int main (int argc, char** argv)
                     }
                     continuousStems (hits, oracle);
                 }
-                // LarsNet (red de separacion de bateria acustica), sus stems tal cual
-                if (juce::SystemStats::getEnvironmentVariable ("BS_CONT_LARSNET", "1").getIntValue() != 0)
+                // La red HQ, sus stems tal cual
+                if (juce::SystemStats::getEnvironmentVariable ("BS_CONT_RED", "1").getIntValue() != 0)
                 {
                     StemSeparator::Stems stems;
                     if (StemSeparator::separate (*loop.rec.audio, rate, stems))
@@ -3621,7 +3620,7 @@ int main (int argc, char** argv)
                                 const auto m = monoOf (*stems[(size_t) k], N);
                                 for (size_t i = 0; i < N; ++i) est[(size_t) groupOfStem[k]][i] += m[i];
                             }
-                        evaluate (larsnet, est, truth, mix);
+                        evaluate (network, est, truth, mix);
                     }
                 }
             }
@@ -3644,8 +3643,8 @@ int main (int argc, char** argv)
                 row ("continua, solo detector", detectorOnly);
             }
             row ("continua, golpes reales", oracle);
-            if (larsnet.loops > 0)
-                row ("LarsNet", larsnet);
+            if (network.loops > 0)
+                row ("Red HQ", network);
         }
         md << "\n";
     }
@@ -3661,7 +3660,7 @@ int main (int argc, char** argv)
             OracleStats st;
             juce::Random rs (31 + seedOffset);
             for (const auto& loop : makeScenario (sc, lib, acoustic, loopsPerScenario, rs))
-                addOracle (st, loop, juce::SystemStats::getEnvironmentVariable ("BS_ORACLE_LARSNET", "1").getIntValue() != 0);
+                addOracle (st, loop, juce::SystemStats::getEnvironmentVariable ("BS_ORACLE_RED", "1").getIntValue() != 0);
             const auto report = oracleReport (st, sc);
             std::cout << report << std::endl;
             md << report;

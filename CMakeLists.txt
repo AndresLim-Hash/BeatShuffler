@@ -96,10 +96,10 @@ target_link_libraries(BeatShuffler
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-# Recursos que van dentro del plugin (Contents/Resources): modelos de separacion HQ
-# (nuestra HTDemucs de bateria y LarsNet, CC BY-NC 4.0) y biblioteca de referencias de la IA.
+# Recursos que van dentro del plugin (Contents/Resources): nuestra red de separacion HQ,
+# los toms sampleados y la biblioteca de referencias de la IA.
 set(BEATSHUFFLER_RESOURCES)
-foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt larsnet.bsnn LARSNET_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt)
+foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
         list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
     endif()
@@ -240,7 +240,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
-    # Examina un loop real golpe a golpe (carriles exportados frente a las pistas de LarsNet).
+    # Examina un loop real golpe a golpe (carriles exportados frente a las pistas de la red).
     juce_add_console_app(BeatShufflerLoopTrace PRODUCT_NAME "BeatShufflerLoopTrace")
     target_sources(BeatShufflerLoopTrace PRIVATE tests/LoopTrace.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
     target_include_directories(BeatShufflerLoopTrace PRIVATE Source)
@@ -357,19 +357,6 @@ if(BEATSHUFFLER_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags)
 
-    # Comprueba la separacion HQ con mezclas de golpes reales.
-    juce_add_console_app(BeatShufflerSepCheck PRODUCT_NAME "BeatShufflerSepCheck")
-    target_sources(BeatShufflerSepCheck PRIVATE tests/SeparationCheck.cpp Source/dsp/StemSeparator.cpp Source/dsp/DemucsNet.cpp)
-    target_include_directories(BeatShufflerSepCheck PRIVATE Source)
-    target_compile_definitions(BeatShufflerSepCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-    target_link_libraries(BeatShufflerSepCheck
-        PRIVATE
-            juce::juce_audio_basics
-            juce::juce_audio_formats
-            juce::juce_dsp
-        PUBLIC
-            juce::juce_recommended_config_flags)
-
     # Procesador + interfaz reales con una sesion simulada; guarda capturas PNG.
     juce_add_console_app(BeatShufflerUICheck PRODUCT_NAME "BeatShufflerUICheck")
     target_sources(BeatShufflerUICheck PRIVATE
@@ -384,6 +371,42 @@ if(BEATSHUFFLER_BUILD_TESTS)
         JUCE_USE_CURL=0
         JUCE_USE_FLAC=1)
     target_link_libraries(BeatShufflerUICheck
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_audio_formats
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
+    # Huella exacta de los resultados del motor: una limpieza no puede cambiarla.
+    juce_add_console_app(BeatShufflerGoldenCheck PRODUCT_NAME "BeatShufflerGoldenCheck")
+    target_sources(BeatShufflerGoldenCheck PRIVATE tests/GoldenCheck.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerGoldenCheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerGoldenCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerGoldenCheck
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_audio_formats
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
+    # Latencia, fase y estereo del procesador real.
+    juce_add_console_app(BeatShufflerAudioCheck PRODUCT_NAME "BeatShufflerAudioCheck")
+    target_sources(BeatShufflerAudioCheck PRIVATE
+        tests/AudioCheck.cpp
+        ${BEATSHUFFLER_UI_SOURCES}
+        ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerAudioCheck PRIVATE Source)
+    target_compile_definitions(BeatShufflerAudioCheck PRIVATE
+        JucePlugin_Name="BeatShuffler"
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerAudioCheck
         PRIVATE
             juce::juce_audio_utils
             juce::juce_audio_formats
