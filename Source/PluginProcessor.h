@@ -8,6 +8,7 @@
 #include "gen/PatternGenerator.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/AudioFileLoader.h"
+#include "dsp/TomKit.h"
 #include <map>
 
 class BeatShufflerProcessor : public juce::AudioProcessor,
@@ -116,6 +117,11 @@ public:
     void setGeneratorSettings (const bs::GeneratorSettings&);
     void toggleLock (bs::DrumClass);
 
+    /** Toms de los fills cuando la grabacion no tiene. */
+    bs::TomSource getTomSource() const noexcept          { return tomSource; }
+    void setTomSource (bs::TomSource);
+    bool hasRecordedToms() const                         { return bs::TomKit::hasRecordedToms (session); }
+
     /** Tira el dado y aplica el resultado (se puede deshacer). */
     void rollDice();
 
@@ -181,6 +187,7 @@ private:
     juce::UndoManager undoManager { 0, 200 };
 
     bs::GeneratorSettings genSettings;
+    bs::TomSource tomSource = bs::TomSource::Made;
     juce::Random seedSource;
     std::vector<bs::Pattern> recentRolls;   // ultimas tiradas (para no repetirse); se vacia con cada analisis
 
@@ -220,6 +227,7 @@ private:
         bs::Pattern pattern;
         juce::String note;
         int separatedHits = 0, falseHitsRemoved = 0;
+        bs::TomSource toms = bs::TomSource::Made;
     };
     std::map<bs::SeparationMode, ModeResult> modeResults;
 

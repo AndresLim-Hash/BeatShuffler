@@ -71,6 +71,10 @@ struct AnalysisOptions
     /** Pistas de la red de esta misma grabacion, de un analisis anterior (AnalysisResult::stems):
         HQ se salta la separacion, que es casi todo su tiempo. Solo se leen. */
     StemSeparator::Stems knownStems;
+    /** HQ: recoloca los golpes que la red esconde en otra pista cuando suenan a la vez. */
+    bool repairCoincidences = true;
+    /** Si su pista no tiene el golpe (bateria tocada), suena con un golpe limpio de su mismo acento. */
+    bool rebuildCoincidences = true;
     /** Descarte de golpes falsos de la red. < 0: segun la sensibilidad (0,5 a 0,9; en el
         centro 0,7, el elegido con BeatShufflerValidate). >= 1: nunca descartar. */
     float notHitThreshold = -1.0f;

@@ -114,7 +114,8 @@ juce::MidiFile buildMidi (const Session& session, const Groove& groove, bool ori
     if (original)
     {
         for (const auto& s : session.slices)
-            addNote (rec.sampleToQuarter (s.start + s.attack), s, 1.0f);
+            if (! s.generated)
+                addNote (rec.sampleToQuarter (s.start + s.attack), s, 1.0f);
     }
     else
     {

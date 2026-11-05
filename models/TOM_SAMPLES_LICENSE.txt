@@ -1,0 +1,4 @@
+tom_samples.flac: toms de tres baterias de StemGMD (golpes sueltos), para los fills de grabaciones sin toms.
+
+StemGMD: A. I. Mezza et al., "Toward Deep Drum Source Separation" (2024), licencia CC BY 4.0.
+Creado con tools/make_tom_samples.py.

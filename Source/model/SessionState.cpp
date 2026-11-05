@@ -26,6 +26,7 @@ namespace ids
     static const juce::Identifier denominator{ "denominator" };
     static const juce::Identifier bars       { "bars" };
     static const juce::Identifier startPpq   { "startPpq" };
+    static const juce::Identifier generated  { "generated" };
     static const juce::Identifier encoding   { "encoding" };
     static const juce::Identifier channels   { "channels" };
     static const juce::Identifier numSamples { "numSamples" };
@@ -50,6 +51,8 @@ namespace ids
     static const juce::Identifier layers     { "layers" };
     static const juce::Identifier group      { "group" };
     static const juce::Identifier layerStart { "layerStart" };
+    static const juce::Identifier cleanStart { "cleanStart" };
+    static const juce::Identifier cleanLength { "cleanLength" };
     static const juce::Identifier variant    { "variant" };
     static const juce::Identifier electronic { "electronic" };
     static const juce::Identifier reference  { "reference" };
@@ -148,11 +151,15 @@ juce::ValueTree toValueTree (const Session& session)
          .setProperty (ids::pitch, sl.pitchHz, nullptr)
          .setProperty (ids::group, sl.group, nullptr)
          .setProperty (ids::variant, (int) sl.variant, nullptr)
+         .setProperty (ids::generated, sl.generated, nullptr)
          .setProperty (ids::electronic, sl.electronic, nullptr)
          .setProperty (ids::reference, sl.reference, nullptr)
          .setProperty (ids::attack, sl.attack, nullptr);
         if (sl.isLayer())
             t.setProperty (ids::layerStart, sl.layerStart, nullptr);
+        if (sl.cleanStart >= 0)
+            t.setProperty (ids::cleanStart, sl.cleanStart, nullptr)
+             .setProperty (ids::cleanLength, sl.cleanLength, nullptr);
         s.appendChild (t, nullptr);
     }
 
@@ -241,12 +248,17 @@ bool fromValueTree (const juce::ValueTree& tree, Session& session)
         sl.pitchHz      = t.getProperty (ids::pitch, 0.0f);
         sl.group        = t.getProperty (ids::group, -1);
         sl.layerStart   = (juce::int64) t.getProperty (ids::layerStart, -1);
+        sl.cleanStart   = (juce::int64) t.getProperty (ids::cleanStart, -1);
+        sl.cleanLength  = (juce::int64) t.getProperty (ids::cleanLength, 0);
+        sl.generated    = t.getProperty (ids::generated, false);
         sl.variant      = (DrumVariant) juce::jlimit (0, (int) DrumVariant::Count - 1, (int) t.getProperty (ids::variant, 0));
         sl.electronic   = t.getProperty (ids::electronic, -1.0f);
         sl.reference    = t.getProperty (ids::reference, -1);
         sl.attack       = juce::jmax (0, (int) t.getProperty (ids::attack, 0));
 
         const auto* src = rec.audioFor (sl);
+        if (src == nullptr || sl.cleanStart + sl.cleanLength > src->getNumSamples())
+            sl.cleanStart = -1;
         if (src != nullptr && sl.start >= 0 && sl.start < audio->getNumSamples() && sl.length > 0
             && sl.audioStart() + sl.length <= src->getNumSamples())
             result.slices.push_back (sl);

@@ -197,6 +197,14 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     styleCaption (fillLabel, "FILL");
     addAndMakeVisible (fillLabel);
 
+    for (int t = 0; t < (int) bs::TomSource::Count; ++t)
+        tomBox.addItem (bs::getTomSourceName ((bs::TomSource) t), t + 1);
+    tomBox.setTooltip ("Toms de los fills si tu loop no tiene: Creados suena a tu caja y tu kick; los demas son baterias sampleadas");
+    tomBox.onChange = [this] { processor.setTomSource ((bs::TomSource) (tomBox.getSelectedId() - 1)); };
+    addAndMakeVisible (tomBox);
+    styleCaption (tomLabel, "TOMS");
+    addAndMakeVisible (tomLabel);
+
     for (int bars : { 2, 4, 8, 16 })
         evolveBox.addItem (juce::String (bars) + " compases", bars);
     evolveBox.setTooltip ("Cada cuantos compases cambia el patron con EVOLUCIONAR");
@@ -580,6 +588,8 @@ void BeatShufflerMainView::updateGeneratorControls()
     intensityLabel.setText ("INTENSIDAD " + juce::String (juce::roundToInt (s.intensity * 100.0f)) + "%", juce::dontSendNotification);
     fillBox.setSelectedId ((int) s.fillLength + 1, juce::dontSendNotification);
     fillBox.setEnabled (s.mode == bs::GenMode::Fill);
+    tomBox.setSelectedId ((int) processor.getTomSource() + 1, juce::dontSendNotification);
+    tomBox.setEnabled (s.mode == bs::GenMode::Fill && ! processor.hasRecordedToms());
     evolveBox.setSelectedId (s.evolveBars, juce::dontSendNotification);
     evolveButton.setToggleState (s.evolve, juce::dontSendNotification);
 
@@ -952,26 +962,29 @@ void BeatShufflerMainView::resized()
         return col.withSizeKeepingCentre (col.getWidth(), 34);
     };
 
-    auto modes = captioned (gen, 3 * 88, modeLabel);
-    for (auto& b : modeButtons)
-        b.setBounds (modes.removeFromLeft (88).reduced (3, 0));
-    gen.removeFromLeft (16);
+    // Cada boton del ancho de su palabra: VARIACION no cabe en un tercio
+    auto modes = captioned (gen, 258, modeLabel);
+    constexpr int modeWidths[] = { 108, 70, 80 };
+    for (size_t m = 0; m < modeButtons.size(); ++m)
+        modeButtons[m].setBounds (modes.removeFromLeft (modeWidths[m]).reduced (3, 0));
+    gen.removeFromLeft (10);
 
-    styleBox.setBounds (captioned (gen, 150, styleLabel).reduced (2, 2));
-    gen.removeFromLeft (12);
+    styleBox.setBounds (captioned (gen, 122, styleLabel).reduced (2, 2));
+    gen.removeFromLeft (8);
 
     {
-        auto col = gen.removeFromLeft (104);
+        auto col = gen.removeFromLeft (84);
         intensityLabel.setBounds (col.removeFromBottom (14));
         intensity.setBounds (col);
     }
-    gen.removeFromLeft (12);
+    gen.removeFromLeft (8);
 
-    fillBox.setBounds (captioned (gen, 100, fillLabel).reduced (2, 2));
-    gen.removeFromLeft (14);
+    fillBox.setBounds (captioned (gen, 96, fillLabel).reduced (2, 2));
+    tomBox.setBounds (captioned (gen, 84, tomLabel).reduced (2, 2));
+    gen.removeFromLeft (8);
 
     auto live = captioned (gen, gen.getWidth(), evolveLabel);
-    evolveButton.setBounds (live.removeFromLeft (118).reduced (2, 0));
+    evolveButton.setBounds (live.removeFromLeft (112).reduced (2, 0));
     evolveBox.setBounds (live.reduced (2, 2));
 
     // Barra de edicion

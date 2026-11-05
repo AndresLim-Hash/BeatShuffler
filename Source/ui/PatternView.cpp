@@ -32,7 +32,11 @@ void PatternView::sessionChanged()
     // Filas: los tipos de sonido presentes, en orden fijo.
     std::set<int> present;
     for (const auto& s : session.slices)
-        present.insert ((int) s.cls);
+        if (! s.generated)
+            present.insert ((int) s.cls);
+    for (const auto& h : session.pattern.hits)    // los toms anadidos, si un fill los usa
+        if (juce::isPositiveAndBelow (h.sliceIndex, (int) session.slices.size()))
+            present.insert ((int) session.slices[(size_t) h.sliceIndex].cls);
 
     lanes.clear();
     for (int c : present)
@@ -372,7 +376,8 @@ std::vector<PatternView::HitGeometry> PatternView::layoutHits (const Pattern& pa
     // entre golpes de su fila (un clic ahi ya no empezaba la seleccion por recuadro).
     std::vector<juce::int64> starts;
     for (const auto& s : slices)
-        starts.push_back (s.start);
+        if (! s.generated)
+            starts.push_back (s.start);
     std::sort (starts.begin(), starts.end());
     auto drawnLength = [&] (const Slice& s)
     {

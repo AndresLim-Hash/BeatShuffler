@@ -146,6 +146,9 @@ Pattern makeOriginal (const Recording& rec, const std::vector<Slice>& slices)
 
     for (size_t i = 0; i < slices.size(); ++i)
     {
+        if (slices[i].generated)
+            continue;
+
         PatternHit h;
         h.id = p.nextId++;
         h.sliceIndex = (int) i;
@@ -373,6 +376,8 @@ std::shared_ptr<PlaybackSnapshot> buildSnapshot (const Recording& rec, const std
         if (s.hasAttack())
             fadeInAt[s.start] = fadeInOf (s);
 
+    constexpr double homeTolerance = 0.02;   // negras: lo que se puede mover un golpe sin dejar de estar en su sitio
+
     for (const auto& h : pattern.hits)
     {
         if (! juce::isPositiveAndBelow (h.sliceIndex, (int) slices.size()) || h.gain <= 0.0f)
@@ -401,10 +406,25 @@ std::shared_ptr<PlaybackSnapshot> buildSnapshot (const Recording& rec, const std
             }
             fadeOut = next != fadeInAt.end() ? next->second : fullFade;
         }
+        // Un golpe reconstruido fuera de su sitio suena con el golpe limpio; en su sitio, con lo grabado
+        auto audioStart = s.audioStart();
+        auto audioLength = s.length + fadeOut;
+        if (s.cleanStart >= 0)
+        {
+            const double length = rec.lengthInQuarters();
+            const double away = std::abs (h.ppq - wrap (rec.sampleToQuarter (s.start + s.attack), length));
+            if (juce::jmin (away, length - away) > homeTolerance)
+            {
+                fadeOut = fullFade;
+                audioStart = s.cleanStart;
+                audioLength = s.cleanLength + fadeOut;
+            }
+        }
+
         const double lead = (double) s.attack / snap->sourceSamplesPerQuarter;
         const int choke = fromStems && getInfo (s.cls).chokeGroup > 0 ? 100 + (int) s.cls : getInfo (s.cls).chokeGroup;
         snap->events.push_back ({ wrap (groove.warp (h.ppq) - lead, snap->loopLengthQuarters),
-                                  s.audioStart(), s.length + fadeOut, h.gain, choke, (int) s.cls, s.isLayer() ? 1 : 0,
+                                  audioStart, audioLength, h.gain, choke, (int) s.cls, s.isLayer() ? 1 : 0,
                                   fadeIn, fadeOut, s.attack });
     }
 

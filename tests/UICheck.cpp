@@ -787,6 +787,10 @@ private:
                 modeMemory();
                 break;
 
+            case 26:
+                addedToms();
+                break;
+
             default:
                 log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
                 outDir.getChildFile ("resumen.txt").replaceWithText (log);
@@ -805,6 +809,143 @@ private:
             juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
         }
         return true;
+    }
+
+    /** Fills con toms en una grabacion de kick, caja y hat. */
+    void addedToms()
+    {
+        const auto dir = outDir.getChildFile ("toms");
+        dir.deleteRecursively();
+        dir.createDirectory();
+
+        // 4 compases de kick, caja y hat
+        const int length = (int) std::llround (16 * spq);
+        juce::AudioBuffer<float> audio (2, length);
+        audio.clear();
+        std::mt19937 rng (3);
+        std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+        const auto hit = [&] (double q, double hz, float noisy, double decay, float level)
+        {
+            for (int i = 0; i < (int) (0.25 * sr) && (int) (q * spq) + i < length; ++i)
+            {
+                const double t = i / sr;
+                const float v = level * (float) std::exp (-t * decay) * ((1.0f - noisy) * (float) std::sin (juce::MathConstants<double>::twoPi * hz * t) + noisy * noise (rng));
+                for (int ch = 0; ch < 2; ++ch)
+                    audio.addSample (ch, (int) (q * spq) + i, v);
+            }
+        };
+        for (int q = 0; q < 16; ++q)
+        {
+            if (q % 2 == 0) hit (q, 55.0, 0.0f, 12.0, 0.9f);
+            else            hit (q, 190.0, 0.6f, 22.0, 0.7f);
+            hit (q + 0.5, 0.0, 1.0f, 70.0, 0.25f);
+        }
+        const auto file = dir.getChildFile ("Kit_" + juce::String (bpm, 0) + ".wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            const auto options = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24);
+            if (auto writer = wav.createWriterFor (stream, options))
+                writer->writeFromAudioSampleBuffer (audio, 0, length);
+        }
+
+        FakePlayHead head;
+        auto plugin = std::make_unique<BeatShufflerProcessor>();
+        plugin->setPlayHead (&head);
+        plugin->setPlayConfigDetails (2, 2, sr, blockSize);
+        plugin->prepareToPlay (sr, blockSize);
+        plugin->loadAudioFile (file);
+        waitFor ([&] { return plugin->isAnalyzing(); }, 2.0);
+        waitFor ([&] { return ! plugin->isAnalyzing(); }, 60.0);
+
+        const auto& session = plugin->getSession();
+        const auto tomsPlaying = [&]
+        {
+            int n = 0;
+            for (const auto& h : plugin->getPattern().hits)
+                n += session.slices[(size_t) h.sliceIndex].generated ? 1 : 0;
+            return n;
+        };
+        int added = 0;
+        for (const auto& s : session.slices)
+            added += s.generated ? 1 : 0;
+        report (! plugin->hasRecordedToms() && added == 3 && tomsPlaying() == 0, "sin toms grabados hay tres toms anadidos, y no suenan en el patron original");
+
+        auto settings = plugin->getGeneratorSettings();
+        settings.style = bs::findStyle ("rock");
+        settings.mode = bs::GenMode::Variation;
+        plugin->setGeneratorSettings (settings);
+        bool onlyInFills = true;
+        for (juce::uint32 seed = 1; seed <= 24; ++seed)
+        {
+            bs::GenerationReport generated;
+            const auto rolled = bs::PatternGenerator::generate (session, plugin->getPattern(), settings, 0.0, 0.0, seed, &generated);
+            for (const auto& h : rolled.hits)
+                if (session.slices[(size_t) h.sliceIndex].generated)
+                    onlyInFills = onlyInFills && std::any_of (generated.fills.begin(), generated.fills.end(),
+                                                              [&] (const auto& f) { return f.range.contains (h.ppq); });
+        }
+        report (onlyInFills, "en las variaciones solo suenan dentro de sus fills");
+
+        plugin->resetToOriginal();
+        settings.mode = bs::GenMode::Fill;
+        settings.fillLength = bs::FillLength::OneBar;
+        plugin->setGeneratorSettings (settings);
+        int best = 0;
+        for (int i = 0; i < 30 && best == 0; ++i)
+        {
+            plugin->rollDice();
+            best = tomsPlaying();
+        }
+        report (best > 0, "los fills de rock los usan: " + juce::String (best) + " golpes de tom");
+
+        const auto layersBefore = session.recording.layers;
+        const auto hitsBefore = plugin->getPattern().hits.size();
+        for (int t = 1; t < (int) bs::TomSource::Count; ++t)
+            plugin->setTomSource ((bs::TomSource) t);
+        report (session.recording.layers != layersBefore && plugin->getPattern().hits.size() == hitsBefore && tomsPlaying() == best,
+                "cambiar de toms cambia su sonido sin mover el patron");
+
+        float loudest = 0.0f;
+        head.samplePos = (juce::int64) (12.0 * spq);
+        for (int i = 0; i < 300; ++i)
+        {
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            buffer.clear();
+            juce::MidiBuffer midi;
+            plugin->processBlock (buffer, midi);
+            head.samplePos += blockSize;
+            loudest = juce::jmax (loudest, buffer.getMagnitude (0, blockSize));
+        }
+        report (loudest > 0.05f && loudest < 2.0f, "el fill con toms sampleados suena: pico " + juce::String (loudest, 2));
+
+        // Tres modos de toms por tres fuentes: todos tienen su audio
+        for (int t = 0; t < (int) bs::TomSource::Count; ++t)
+        {
+            plugin->setTomSource ((bs::TomSource) t);
+            bool sounds = true;
+            for (const auto& s : session.slices)
+                if (s.generated)
+                {
+                    const auto* src = session.recording.audioFor (s);
+                    sounds = sounds && src != nullptr && s.audioStart() + s.length <= src->getNumSamples()
+                          && src->getMagnitude ((int) s.audioStart(), (int) s.length) > 0.01f;
+                }
+            report (sounds, "toms " + bs::getTomSourceName ((bs::TomSource) t) + ": tienen sonido");
+        }
+
+        // Se guardan con el proyecto
+        juce::MemoryBlock state;
+        plugin->getStateInformation (state);
+        BeatShufflerProcessor reloaded;
+        reloaded.setStateInformation (state.getData(), (int) state.getSize());
+        int saved = 0;
+        for (const auto& h : reloaded.getPattern().hits)
+            saved += reloaded.getSession().slices[(size_t) h.sliceIndex].generated ? 1 : 0;
+        report (saved == best && reloaded.getTomSource() == plugin->getTomSource(), "los toms y su eleccion se guardan con el proyecto");
+
+        plugin = nullptr;
+        dir.deleteRecursively();
     }
 
     /** Volver a un modo de separacion ya generado no genera nada. */
@@ -1093,6 +1234,7 @@ private:
         info.position = { 400, 300 };
         report (peer->handleDragMove (info), "arrastrar un archivo por encima de la ventana lo admite");
         {
+            outDir.getChildFile ("15-soltar.png").deleteFile();
             juce::FileOutputStream out (outDir.getChildFile ("15-soltar.png"));
             juce::PNGImageFormat().writeImageToStream (window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f), out);
         }
@@ -1110,8 +1252,9 @@ private:
                     && plugin->getTempoSource() == "del nombre",
                 "el archivo se carga y se analiza: " + juce::String (hits (*plugin)) + " golpes, "
                     + juce::String (plugin->getSession().recording.bars) + " compases, " + plugin->getTempoSource());
-        waitFor ([] { return false; }, 0.2);
+        waitFor ([] { return false; }, 5.0);    // que pase el aviso de "cargando"
         {
+            outDir.getChildFile ("16-cargado.png").deleteFile();
             juce::FileOutputStream out (outDir.getChildFile ("16-cargado.png"));
             juce::PNGImageFormat().writeImageToStream (window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f), out);
         }
@@ -1149,11 +1292,19 @@ private:
         const auto refused = plugin->loadAudioFile (text);
         report (refused.isNotEmpty() && ! plugin->isAnalyzing() && hits (*plugin) == before, "un .txt se rechaza: " + refused);
 
-        const auto quiet = plugin->loadAudioFile (write ("silencio.wav", 2, true));
-        juce::String lateError;
-        waitFor ([&] { lateError = plugin->takeLoadError(); return lateError.isNotEmpty(); }, 20.0);
-        report (quiet.isEmpty() && lateError.isNotEmpty() && idle (*plugin) && hits (*plugin) == before,
-                "un archivo en silencio avisa y deja el loop anterior: " + lateError);
+        {
+            // Sin ventana: si no, el aviso se lo lleva ella
+            BeatShufflerProcessor alone;
+            alone.loadAudioFile (juce::File (info.files[0]));
+            waitFor ([&] { return alone.isAnalyzing(); }, 2.0);
+            idle (alone);
+            const int kept = hits (alone);
+            const auto quiet = alone.loadAudioFile (write ("silencio.wav", 2, true));
+            juce::String lateError;
+            waitFor ([&] { lateError = alone.takeLoadError(); return lateError.isNotEmpty(); }, 20.0);
+            report (quiet.isEmpty() && lateError.isNotEmpty() && idle (alone) && hits (alone) == kept && kept > 0,
+                    "un archivo en silencio avisa y deja el loop anterior: " + lateError);
+        }
 
         // Con la grabacion armada no se toca nada
         plugin->startRecording();

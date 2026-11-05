@@ -1,4 +1,5 @@
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/CoincidenceRepair.h"
 #include "dsp/OnsetDetector.h"
 #include "dsp/HitClassifier.h"
 #include "dsp/UserLearning.h"
@@ -519,6 +520,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             }
         }
     }
+
+    // Los golpes que la red esconde en otra pista cuando suenan a la vez
+    std::vector<CoincidenceRepair::Hit> repairedHits;
+    if (haveStems && options.repairCoincidences && StemSeparator::activeEngine() == StemSeparator::Engine::Demucs)
+        stems = CoincidenceRepair::repaired (stems, recording.sampleRate, recording.bpm, recording.quartersPerBar(), &repairedHits);
 
     if (! report (0.86f, "Clasificando"))
         return result;
@@ -2115,6 +2121,79 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                 }
             }
 
+            // Los golpes recolocados: una capa del golpe con el que coinciden, del tipo de sus vecinos.
+            // Si su pista no lo tiene, suena con el golpe limpio que ha elegido la reparacion
+            for (const auto& hit : repairedHits)
+            {
+                const Slice* neighbour = nullptr;
+                const Slice* host = nullptr;
+                const Slice* clean = nullptr;
+                Slice* there = nullptr;
+                juce::int64 toNeighbour = std::numeric_limits<juce::int64>::max(), toHost = samples (25.0), toClean = samples (25.0);
+                for (auto& x : slices)
+                {
+                    const auto d = std::abs (x.start + x.attack - hit.at);
+                    if (stemOf (x.cls) == hit.stem)
+                    {
+                        if (d < samples (25.0))
+                            there = &x;
+                        if (d < toNeighbour)
+                        {
+                            toNeighbour = d;
+                            neighbour = &x;
+                        }
+                        const auto dc = std::abs (x.start + x.attack - hit.cleanAt);
+                        if (options.rebuildCoincidences && hit.cleanAt >= 0 && dc < toClean)
+                        {
+                            toClean = dc;
+                            clean = &x;
+                        }
+                    }
+                    else if (d < toHost)
+                    {
+                        toHost = d;
+                        host = &x;
+                    }
+                }
+                // El otro lado de la pareja ya lo ha creado (un hat bajo kick y caja se avisa dos veces)
+                for (auto& x : added)
+                    if (stemOf (x.cls) == hit.stem && std::abs (x.start + x.attack - hit.at) < samples (25.0))
+                        there = &x;
+
+                if (there != nullptr)
+                {
+                    if (clean != nullptr && clean->cls == there->cls && there->rebuiltFrom < 0)
+                    {
+                        there->rebuiltFrom = hit.cleanAt;
+                        there->rebuiltLength = hit.cleanLength;
+                    }
+                    continue;
+                }
+                if (host == nullptr || neighbour == nullptr)
+                    continue;
+                if (clean != nullptr)
+                    neighbour = clean;
+
+                Slice s = *host;
+                s.cls = neighbour->cls;
+                s.group = neighbour->group;
+                s.midiNote = neighbour->midiNote;
+                s.velocity = neighbour->velocity;
+                s.confidence = neighbour->confidence;
+                s.variant = neighbour->variant;
+                s.reference = neighbour->reference;
+                s.electronic = neighbour->electronic;
+                s.pitchHz = neighbour->pitchHz;
+                s.userLabelled = false;
+                s.layerStart = 0;
+                if (clean != nullptr)
+                {
+                    s.rebuiltFrom = hit.cleanAt;
+                    s.rebuiltLength = hit.cleanLength;
+                }
+                added.push_back (s);
+            }
+
             if (! added.empty())
             {
                 slices.insert (slices.end(), added.begin(), added.end());
@@ -2212,6 +2291,7 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
             auto wrapped = [&] (juce::int64 x) { return (x % numSamples + numSamples) % numSamples; };
             std::map<DrumClass, juce::int64> base, size;
             juce::int64 total = 0;
+            const auto cleanAudioOf = [] (const Slice& s) { return juce::jmax ((juce::int64) 0, s.rebuiltFrom - s.attack); };
             for (auto& [c, idx] : byClass)
             {
                 std::sort (idx.begin(), idx.end(), [&] (size_t a, size_t b) { return slices[a].start < slices[b].start; });
@@ -2222,6 +2302,12 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                     const auto next = k + 1 < idx.size() ? slices[idx[k + 1]].start : slices[idx[0]].start + period;
                     s.length = juce::jmax ((juce::int64) 1, next - s.start);
                     need = juce::jmax (need, wrapped (s.start) + s.length + fade + 1);
+                    if (s.rebuiltFrom >= 0)
+                    {
+                        // Sin llegar al golpe que sigue al limpio
+                        s.cleanLength = juce::jmin (s.length, s.attack + s.rebuiltLength);
+                        need = juce::jmax (need, wrapped (cleanAudioOf (s)) + s.cleanLength + fade + 1);
+                    }
                 }
                 base[c] = total;
                 size[c] = need;
@@ -2246,7 +2332,11 @@ AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const Analysis
                         dst[i] = src[wrapped ((juce::int64) i - period)];
                 }
                 for (auto i : idx)
+                {
                     slices[i].layerStart = base[c] + wrapped (slices[i].start);
+                    if (slices[i].rebuiltFrom >= 0)
+                        slices[i].cleanStart = base[c] + wrapped (cleanAudioOf (slices[i]));
+                }
             }
             result.layers = buffer;
             result.continuousStems = true;

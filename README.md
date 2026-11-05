@@ -66,6 +66,8 @@ Cada capa aparece como un golpe propio en su carril (puedes moverla o borrarla) 
 
 El hat que suena **a la vez que el kick** se busca también cuando la red no lo ve: se mide en los agudos (5-16 kHz, a partir de ~10 ms, donde el kick ya casi no suena) contra los hats limpios de la grabación. Así funciona aunque **todos** los kicks lleven un hat encima. Las **notas fantasma** de caja se buscan con un pase más sensible y solo se aceptan si tienen el timbre de la caja grabada; los golpes suaves que la red llamaba tom o timbal y suenan como la caja pasan a ser caja.
 
+**Fills:** van a la rejilla y toman la sensación del groove que suena, y se eligen para que no dejen tiempos vacíos ni se apaguen antes de llegar al 1. Si tu loop no tiene toms, el selector **TOMS** decide con qué se tocan: **Creados** (un tambor afinado con el ataque de tu caja y tu kick) o una batería sampleada (**Estudio**, **Grandes** o **Vintage**, de StemGMD, CC BY 4.0). Esos toms solo suenan en los fills y se guardan con el proyecto.
+
 **Fills reales:** *Groove MIDI Dataset*, J. Gillick, A. Roberts, J. Engel, D. Eck y D. Bamman, «Learning to Groove with Inverse Sequence Transformations» (ICML 2019), Google LLC, licencia **CC BY 4.0** (https://magenta.tensorflow.org/datasets/groove). Los 517 fills de entrenamiento van dentro del plugin como datos (`Source/gen/FillMotifs.inc`, generado con `tools/FillCorpus.cpp`).
 
 **Grooves y fills de la biblioteca MIDI de EZdrummer** (ronda 3): 1.632 grooves y 2.438 fills tocados, elegidos de los 175.603 MIDI de la carpeta de EZdrummer del usuario (Toontrack, Groove Monkee, Platinum Samples, Ugritone...), van dentro del plugin como datos (`Source/gen/LibraryGrooves.inc` y `LibraryFills.inc`, generados con `tools/midilib/`). Son contenido comercial con licencia del usuario: **solo uso privado; no distribuir el plugin compilado ni el repositorio**. Ver `docs/BIBLIOTECA_MIDI_RONDA3.md`.
@@ -75,11 +77,21 @@ El hat que suena **a la vez que el kick** se busca también cuando la red no lo 
 | | Kick | Caja | Hat | Tom |
 |---|---|---|---|---|
 | IDMT-SMT-Drums, 60 grabaciones, FAST | 15,2 | 2,9 | 3,0 | – |
-| IDMT-SMT-Drums, 60 grabaciones, HQ | **20,3** | **7,9** | **8,2** | – |
+| IDMT-SMT-Drums, 60 grabaciones, HQ | **21,2** | **8,5** | **8,7** | – |
 | StemGMD, 80 grabaciones no vistas, FAST | 22,1 | 20,8 | 3,3 | 7,5 |
-| StemGMD, 80 grabaciones no vistas, HQ | **27,2** | **23,6** | **5,1** | **15,7** |
+| StemGMD, 80 grabaciones no vistas, HQ | **27,2** | **23,7** | **5,2** | **15,7** |
 
 Límite conocido: con kicks sueltos de máquina la red mete algunos enteros en la pista del hat o de los platos; se ataca con datos de entrenamiento, no con reglas.
+
+**Golpes a la vez (kick + caja + hat):** la red se reentrenó con mezclas que fuerzan esas coincidencias, y después del análisis `CoincidenceRepair` (`repairCoincidences`) corrige lo que queda:
+
+- En **máquinas**, el mismo sample suena limpio en otro punto de la grabación: se resta exacto de la pista donde cayó y se pone en la suya, y los stems siguen sumando la grabación.
+- En **batería tocada** no hay dos golpes iguales, así que la pista no se toca: el golpe aparece en su carril aunque la pista lo tenga flojo, con el nivel que tenía.
+- **Reconstrucción** (`rebuildCoincidences`): si ese golpe flojo se mueve de su sitio, suena con un golpe limpio de la misma grabación, elegido por el nivel más cercano a su acento y, a igualdad, por el mismo punto del compás. En su sitio suena siempre lo grabado.
+
+`BeatShufflerCoincideEval` lo mide por combinación (`--reparar 0|1`, `--reconstruir 0|1`). Hat encontrado en su carril bajo la caja, sin y con reparación: StemGMD 46 → 80 %, IDMT 36 → 48 %, máquinas 36 → 74 %, batería tocada 19 → 66 %.
+
+Límite conocido: en batería tocada alrededor del 63 % del hat que coincide con caja sigue en la pista de la caja y no se puede quitar de ahí (SDR del hat bajo la caja: 1-2 dB). Si todas las cajas del loop llevan hat encima no hay golpe limpio con el que reconstruir.
 
 Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`).
 

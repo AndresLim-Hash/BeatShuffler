@@ -93,8 +93,8 @@ private:
     // Generador
     bs::DiceButton dice;
     std::array<juce::TextButton, 3> modeButtons;
-    juce::Label modeLabel, styleLabel, intensityLabel, fillLabel, evolveLabel;
-    juce::ComboBox styleBox, fillBox, evolveBox;
+    juce::Label modeLabel, styleLabel, intensityLabel, fillLabel, tomLabel, evolveLabel;
+    juce::ComboBox styleBox, fillBox, tomBox, evolveBox;
     juce::Slider intensity;
     juce::TextButton evolveButton { "EVOLUCIONAR" };
     bs::CandidatesBar candidatesBar;

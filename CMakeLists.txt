@@ -43,6 +43,8 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/ReferenceLibrary.cpp
     Source/dsp/StemSeparator.cpp
     Source/dsp/AudioFileLoader.cpp
+    Source/dsp/TomKit.cpp
+    Source/dsp/CoincidenceRepair.cpp
     Source/dsp/DemucsNet.cpp
     Source/dsp/LayerSeparator.cpp
     Source/dsp/ContinuousSeparator.cpp
@@ -97,7 +99,7 @@ target_link_libraries(BeatShuffler
 # Recursos que van dentro del plugin (Contents/Resources): modelos de separacion HQ
 # (nuestra HTDemucs de bateria y LarsNet, CC BY-NC 4.0) y biblioteca de referencias de la IA.
 set(BEATSHUFFLER_RESOURCES)
-foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt larsnet.bsnn LARSNET_LICENSE.txt references.bsref)
+foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt larsnet.bsnn LARSNET_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
         list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
     endif()
@@ -296,6 +298,36 @@ if(BEATSHUFFLER_BUILD_TESTS)
             juce::juce_recommended_config_flags)
 
     # HQ con la red como lo usa un DAW: frecuencias de muestreo, casos limite, cancelacion y memoria.
+    # Calidad de cada golpe segun lo que suena a la vez (kick, caja y hat juntos...).
+    juce_add_console_app(BeatShufflerCoincideEval PRODUCT_NAME "BeatShufflerCoincideEval")
+    target_sources(BeatShufflerCoincideEval PRIVATE tests/CoincideEval.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerCoincideEval PRIVATE Source)
+    target_compile_definitions(BeatShufflerCoincideEval PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerCoincideEval
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    # Saca los fills del generador sobre un loop real para poder leerlos y medirlos.
+    juce_add_console_app(BeatShufflerFillDump PRODUCT_NAME "BeatShufflerFillDump")
+    target_sources(BeatShufflerFillDump PRIVATE tests/FillDump.cpp ${BEATSHUFFLER_ENGINE_SOURCES})
+    target_include_directories(BeatShufflerFillDump PRIVATE Source)
+    target_compile_definitions(BeatShufflerFillDump PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_link_libraries(BeatShufflerFillDump
+        PRIVATE
+            juce::juce_audio_basics
+            juce::juce_audio_formats
+            juce::juce_dsp
+            juce::juce_graphics
+            juce::juce_data_structures
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
     # Carga de archivos de audio: formatos, archivos malos y acierto de tempo y compases.
     juce_add_console_app(BeatShufflerDropCheck PRODUCT_NAME "BeatShufflerDropCheck")
     target_sources(BeatShufflerDropCheck PRIVATE tests/DropCheck.cpp ${BEATSHUFFLER_ENGINE_SOURCES})

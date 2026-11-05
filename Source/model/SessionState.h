@@ -28,6 +28,17 @@ struct Slice
         fundido de entrada. 0 = proyecto de una version anterior (ataque 1 ms despues
         del inicio, sin margen tras el final). */
     int attack = 0;
+    /** Sonido anadido, no grabado (los toms creados o sampleados de los fills): esta en las capas, no
+        es un golpe de la grabacion y solo suena si un fill lo usa. */
+    bool generated = false;
+    /** Golpe reconstruido: su pista casi no lo tiene porque sonaba a la vez que otro. En su sitio suena lo
+        grabado, y asi los stems siguen sumando la grabacion; llevado a otro sitio del patron suena este
+        golpe limpio de su mismo acento (en las capas). */
+    juce::int64 cleanStart = -1;
+    juce::int64 cleanLength = 0;
+    /** Solo durante el analisis: el ataque de ese golpe limpio en la grabacion y lo que dura. */
+    juce::int64 rebuiltFrom = -1;
+    juce::int64 rebuiltLength = 0;
 
     bool isLayer() const noexcept               { return layerStart >= 0; }
     /** Donde empieza su audio (en la grabacion o en las capas separadas). */

@@ -23,6 +23,7 @@ namespace
     const juce::Identifier mutedId       { "muted" };
     const juce::Identifier soloId        { "solo" };
     const juce::Identifier separationId  { "separation" };
+    const juce::Identifier tomSourceId   { "tomSource" };
 }
 
 /** Accion deshacible: guarda los golpes y el patron antes y despues. */
@@ -286,7 +287,8 @@ void BeatShufflerProcessor::setSliceClass (int sliceIndex, bs::DrumClass cls)
     if (! juce::isPositiveAndBelow (sliceIndex, (int) session.slices.size()))
         return;
 
-    bs::UserLearning::getDefault().add (featuresOf (sliceIndex), cls);
+    if (! session.slices[(size_t) sliceIndex].generated)
+        bs::UserLearning::getDefault().add (featuresOf (sliceIndex), cls);
 
     EditState after { session.slices, session.pattern };
     auto& s = after.slices[(size_t) sliceIndex];
@@ -353,6 +355,21 @@ void BeatShufflerProcessor::setSeparation (bs::SeparationMode m)
         startAnalysis();
 }
 
+void BeatShufflerProcessor::setTomSource (bs::TomSource s)
+{
+    if (s == tomSource)
+        return;
+
+    tomSource = s;
+
+    if (session.recording.isValid() && ! session.slices.empty())
+    {
+        bs::TomKit::attach (session, tomSource);
+        ++sessionVersion;
+        rebuildPlayback();
+    }
+}
+
 void BeatShufflerProcessor::rememberCurrentMode()
 {
     {
@@ -374,6 +391,7 @@ void BeatShufflerProcessor::rememberCurrentMode()
     result.note = analysisNote;
     result.separatedHits = separatedHits;
     result.falseHitsRemoved = falseHitsRemoved;
+    result.toms = tomSource;
 
     // Las capas son varias copias de la grabacion: con audios muy largos no se guarda todo.
     constexpr juce::int64 budget = 1024LL * 1024 * 1024;
@@ -422,6 +440,8 @@ bool BeatShufflerProcessor::restoreMode (bs::SeparationMode m)
     session.slices = result.slices;
     session.recording.layers = result.layers;
     session.pattern = result.pattern;
+    if (result.toms != tomSource)
+        bs::TomKit::attach (session, tomSource);
     analysisNote = result.note;
     separatedHits = result.separatedHits;
     falseHitsRemoved = result.falseHitsRemoved;
@@ -753,6 +773,7 @@ void BeatShufflerProcessor::timerCallback()
             session.slices = std::move (analysisResult.slices);
             session.recording.layers = analysisResult.layers;
             session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
+            bs::TomKit::attach (session, tomSource);
             analysisNote = analysisResult.note;
             separatedHits = analysisResult.separatedHits;
             falseHitsRemoved = analysisResult.falseHitsRemoved;
@@ -886,7 +907,8 @@ void BeatShufflerProcessor::getStateInformation (juce::MemoryBlock& destData)
         .setProperty (lockedId, (int) genSettings.lockedClasses, nullptr)
         .setProperty (mutedId, (int) mix.muted, nullptr)
         .setProperty (soloId, (int) mix.solo, nullptr)
-        .setProperty (separationId, (int) separation, nullptr);
+        .setProperty (separationId, (int) separation, nullptr)
+        .setProperty (tomSourceId, (int) tomSource, nullptr);
 
     tree.appendChild (bs::SessionIO::toValueTree (session), nullptr);
 
@@ -926,6 +948,7 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     separation = (bs::SeparationMode) juce::jlimit (0, (int) bs::SeparationMode::Count - 1,
                                                     (int) tree.getProperty (separationId, (int) bs::SeparationMode::Fast));
     genSettings.evolve = false;
+    tomSource = (bs::TomSource) juce::jlimit (0, (int) bs::TomSource::Count - 1, (int) tree.getProperty (tomSourceId, 0));
 
     bs::Session loaded;
 

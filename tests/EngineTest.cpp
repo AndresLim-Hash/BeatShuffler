@@ -1268,6 +1268,36 @@ int main()
             check (hasLayerEvent && layerSnap->layers == ls.recording.layers, "la capa separada suena desde su propio audio");
         }
 
+        // Un golpe reconstruido: en su sitio suena lo grabado; llevado a otro, el golpe limpio
+        {
+            auto rebuilt = ls;
+            auto& s = rebuilt.slices.back();
+            s.cleanStart = 16;
+            s.cleanLength = seg / 2;
+            const auto startsAt = [&] (double shift)
+            {
+                auto moved = rebuilt.pattern;
+                for (auto& h : moved.hits)
+                    h.ppq += shift;
+                const auto snap = PatternOps::buildSnapshot (rebuilt.recording, rebuilt.slices, moved, Groove {}, MixState {});
+                juce::int64 clean = 0, kept = 0;
+                for (const auto& e : snap->events)
+                {
+                    clean += e.source == 1 && e.srcStart == 16 && e.srcLength == seg / 2 + e.fadeOut ? 1 : 0;
+                    kept += e.source == 1 && e.srcStart == s.layerStart ? 1 : 0;
+                }
+                return std::pair (clean, kept);
+            };
+            const auto home = startsAt (0.0), away = startsAt (0.5);
+            check (home.first == 0 && home.second > 0 && away.first > 0 && away.second == 0,
+                   "un golpe reconstruido suena con lo grabado en su sitio y con el golpe limpio fuera de el");
+
+            Session reloaded;
+            check (SessionIO::fromValueTree (SessionIO::toValueTree (rebuilt), reloaded)
+                       && reloaded.slices.back().cleanStart == 16 && reloaded.slices.back().cleanLength == seg / 2,
+                   "el golpe limpio se guarda con el proyecto");
+        }
+
         // Aprendizaje: tras corregir un golpe, uno igual sale con el tipo corregido.
         {
             const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bs_learning_test.bin");

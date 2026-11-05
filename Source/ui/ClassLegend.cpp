@@ -29,7 +29,8 @@ void ClassLegend::update (const std::vector<Slice>& slices, const Pattern& patte
     std::array<bool, numDrumClasses> freshPresent {};
 
     for (const auto& s : slices)
-        freshPresent[(size_t) s.cls] = true;
+        if (! s.generated)
+            freshPresent[(size_t) s.cls] = true;
 
     for (const auto& h : pattern.hits)
         if (juce::isPositiveAndBelow (h.sliceIndex, (int) slices.size()))

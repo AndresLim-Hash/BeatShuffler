@@ -201,6 +201,11 @@ namespace
             for (int i = 0; i < (int) slices.size(); ++i)
                 if (! settings.isLocked (slices[(size_t) i].cls))
                 {
+                    if (slices[(size_t) i].generated)
+                    {
+                        addedToms.push_back (i);    // solo para los fills: el resto no los ve
+                        continue;
+                    }
                     roleSlices[(size_t) getRole (slices[(size_t) i].cls)].push_back (i);
                     classSlices[(size_t) slices[(size_t) i].cls].push_back (i);
                 }
@@ -214,6 +219,7 @@ namespace
         const double length, quartersPerBar, beat;
         const float intensity;
         std::array<std::vector<int>, numRoles> roleSlices;
+        std::vector<int> addedToms;     // creados o sampleados, de agudo a grave
         std::array<std::vector<int>, numDrumClasses> classSlices;
         std::map<char, Voice> voices, fillVoices;
         bool inFill = false;            // resolviendo las lineas de un fill (ver fillChainFor)
@@ -244,6 +250,19 @@ namespace
 
             Voice v;
             const auto& chain = inFill ? fillChainFor (line) : chainFor (line);
+
+            // Sin toms grabados, los de un fill suenan en los toms anadidos
+            if (inFill && line == 'T' && ! has (DrumClass::Tom) && ! addedToms.empty())
+            {
+                v.cls = DrumClass::Tom;
+                v.classes.insert (DrumClass::Tom);
+                v.pool = addedToms;
+                std::sort (v.pool.begin(), v.pool.end(), [this] (int a, int b)
+                           { return slices[(size_t) a].pitchHz > slices[(size_t) b].pitchHz; });
+                v.pitched = true;
+                v.main = v.pool[v.pool.size() / 2];
+                return cache[line] = v;
+            }
 
             for (auto c : chain)
             {
@@ -891,10 +910,11 @@ namespace
                 {
                     // Bajada de la caja a los toms, de agudo a grave (crash al volver).
                     std::string s = blank(), rhythm = blank(), k = blank();
+                    // Una idea ritmica que se repite y cambia al final, como la tocaria un bateria
+                    const char* idea = I() >= 0.7f && ctx.chance() < 0.3f ? "t-t-" : pickCell ({ "xxxx", "x.xx", "xx.x", "x.x.", "xxx.", "xxxx" });
                     for (int b = 0; b < beats(); ++b)
                     {
-                        const char* cell = I() >= 0.7f && ctx.chance() < 0.3f ? "t-t-"
-                                         : pickCell ({ "xxxx", "x.xx", "xx.x", "x.x.", "xxx.", "xxxx" });
+                        const char* cell = b == beats() - 1 && beats() > 1 ? "xxxx" : idea;
                         if (b == 0 && beats() > 1 && ctx.chance() < 0.6f)
                             put (s, b, cell);
                         else
@@ -930,12 +950,13 @@ namespace
                 {
                     // Hats a semicorcheas con redobles de fusas o tresillos (trap, drill).
                     std::string h = blank();
+                    const char* pulseCell = pickCell ({ "xxxx", "x.x.", "xxx." });
+                    const char* rollCell = pickCell ({ "rrrr", "t-t-", "xxrr", "x.rr", "rrxx", "t-xx" });
                     for (int b = 0; b < beats(); ++b)
                     {
                         const bool last = b == beats() - 1;
                         const float pr = last ? 0.85f : 0.25f + 0.45f * I();
-                        put (h, b, ctx.chance() < pr ? pickCell ({ "rrrr", "t-t-", "xxrr", "x.rr", "rrxx", "t-xx" })
-                                                     : pickCell ({ "xxxx", "x.x.", "xxx." }));
+                        put (h, b, ctx.chance() < pr ? rollCell : pulseCell);
                     }
                     l.lines.push_back ({ 'H', h });
                     if (ctx.chance() < 0.3f)
@@ -955,8 +976,9 @@ namespace
                     // Llamada de percusion: frase sincopada (tresillo 3+3+2, cinquillo) y un
                     // redoble o carrera al final que avisa de la vuelta.
                     std::string p = blank();
+                    const char* idea = pickCell ({ "X..X", "..X.", "X.X.", "x.xx", "X..x", "x.X.", "xx.x" });
                     for (int b = 0; b < beats() - 1; ++b)
-                        put (p, b, pickCell ({ "X..X", "..X.", "X.X.", "x.xx", "X..x", "x.X.", "xx.x" }));
+                        put (p, b, idea);
                     put (p, beats() - 1, style == StyleId::Bachata || style == StyleId::Bolero ? pickCell ({ "rrrr", "xxxx", ".rrr" })
                                        : style == StyleId::Merengue ? pickCell ({ "xxxx", "xxxX", "rrxx" })
                                        : pickCell ({ ".rrr", "rrrX", "xxxx", "x.xX", "..rr" }));
@@ -970,9 +992,9 @@ namespace
                 {
                     // Lineal: una voz cada vez (caja, tom, kick), como un paradiddle repartido.
                     std::string s = blank(), t = blank(), k = blank();
+                    const char* cell = pickCell ({ "RLRR", "LRLL", "RLLF", "RFLF", "FRLR", "RRLF", "RLFF" });
                     for (int b = 0; b < beats(); ++b)
                     {
-                        const char* cell = pickCell ({ "RLRR", "LRLL", "RLLF", "RFLF", "FRLR", "RRLF", "RLFF" });
                         for (int i = 0; i < 4 && b * 4 + i < steps; ++i)
                         {
                             const int at = b * 4 + i;
@@ -1071,6 +1093,14 @@ namespace
             options.erase (options.begin() + (std::ptrdiff_t) chosen);
         }
 
+        // Un genero de percusion en una grabacion sin ella: mejor un fill de bateria que ninguno
+        for (const auto f : { FillFunction::Toms, FillFunction::Build })
+        {
+            auto l = builder.make (f);
+            if (ctx.coverage (l) >= 0.9)
+                return l;
+        }
+
         return std::nullopt;
     }
 
@@ -1140,6 +1170,90 @@ namespace
     }
 
     bool swingFeel (StyleId s)    { return s == StyleId::Jazz || s == StyleId::Blues; }
+
+    /** Fills tocados a su rejilla: los del Groove MIDI Dataset van sin cuantizar (mediana de 17 ms
+        fuera de la rejilla, un 44 % a mas de 20 ms) y los grooves si lo estan, asi que encima de un
+        loop sonaban a golpes sueltos. Cada tiempo elige la subdivision que mejor explica sus golpes
+        (semicorcheas, tresillos o, en los redobles, sextillos y fusas). Posiciones en 1/24 de negra;
+        un golpe que cae en el 1 siguiente da -1. */
+    std::vector<double> onTheGrid (const std::vector<FillMotifHit>& hits, bool ternary)
+    {
+        std::vector<double> x;
+        for (const auto& h : hits)
+            x.push_back ((double) h.pos + (double) h.micro / 100.0);
+
+        // Lo que el bateria iba adelantado o retrasado en todo el fill no es ritmo
+        if (! x.empty())
+        {
+            std::vector<double> off;
+            for (double v : x)
+                off.push_back (v - 6.0 * std::round (v / 6.0));
+            std::nth_element (off.begin(), off.begin() + (std::ptrdiff_t) (off.size() / 2), off.end());
+            const double lean = off[off.size() / 2];
+            for (auto& v : x)
+                v -= lean;
+        }
+
+        std::vector<double> out (x.size(), -1.0);
+        const auto nearest = [] (double v, double g) { return g * std::round (v / g); };
+
+        for (int beat = 0; beat < 4; ++beat)
+        {
+            std::vector<size_t> in;
+            for (size_t i = 0; i < x.size(); ++i)
+                if (x[i] >= beat * 24 - 1.5 && x[i] < (beat + 1) * 24 - 1.5)
+                    in.push_back (i);
+            if (in.empty())
+                continue;
+
+            double bestGrid = 6.0, bestCost = 1.0e9;
+            for (const auto& [grid, penalty] : std::initializer_list<std::pair<double, double>>
+                 { { 6.0, 0.0 }, { 8.0, ternary ? 0.0 : 2.0 }, { 4.0, 3.0 }, { 3.0, 3.0 } })
+            {
+                if (grid < 6.0 && in.size() < 5)
+                    continue;
+                double cost = penalty;
+                for (size_t i : in)
+                {
+                    const double d = x[i] - nearest (x[i], grid);
+                    cost += d * d / (double) in.size();
+                }
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestGrid = grid;
+                }
+            }
+
+            for (size_t i : in)
+                if (const double q = nearest (x[i], bestGrid); q >= 0.0 && q < 96.0)
+                    out[i] = q;
+        }
+        return out;
+    }
+
+    /** Donde caen de verdad las semicorcheas del loop, en negras: un fill a rejilla pegado a un groove
+        con sensacion se notaria como un cambio de baterista. */
+    std::array<double, 4> feelOfPattern (const Pattern& p)
+    {
+        std::array<std::vector<double>, 4> offsets;
+        for (const auto& h : p.hits)
+        {
+            const double step = std::round (h.ppq * 4.0);
+            const double off = h.ppq - step / 4.0;
+            if (std::abs (off) < 0.07)
+                offsets[(size_t) (((long long) step % 4 + 4) % 4)].push_back (off);
+        }
+
+        std::array<double, 4> feel {};
+        for (size_t i = 0; i < 4; ++i)
+            if (offsets[i].size() >= 3)
+            {
+                std::nth_element (offsets[i].begin(), offsets[i].begin() + (std::ptrdiff_t) (offsets[i].size() / 2), offsets[i].end());
+                feel[i] = offsets[i][offsets[i].size() / 2];
+            }
+        return feel;
+    }
 
     struct PlacedHit { double offset; char line; char pitch; float gain; bool ghost, accent; };
     struct MotifFill { juce::String name; std::vector<PlacedHit> hits; };
@@ -1212,7 +1326,9 @@ namespace
                 continue;
 
             // Solo cuenta lo que va a sonar (las notas sin su instrumento grabado no se tocan).
-            int n = 0, all = 0, triplets = 0;
+            int n = 0, all = 0, triplets = 0, first = 96, last = -1;
+            std::array<int, 4> perBeat {};
+            std::array<bool, 4> pulse {};
             for (int k = motif.first; k < motif.first + motif.count; ++k)
             {
                 const auto& h = allHits[k];
@@ -1223,6 +1339,10 @@ namespace
                     continue;
                 ++n;
                 triplets += (h.pos % 6 != 0 && h.pos % 4 == 0) ? 1 : 0;
+                ++perBeat[(size_t) juce::jlimit (0, 3, (h.pos + 2) / 24)];
+                pulse[(size_t) juce::jlimit (0, 3, (h.pos + 2) / 24)] = pulse[(size_t) juce::jlimit (0, 3, (h.pos + 2) / 24)] || h.line == 'H' || h.line == 'O' || h.line == 'R';
+                first = juce::jmin (first, (int) h.pos);
+                last = juce::jmax (last, (int) h.pos);
             }
             const double coverage = all > 0 ? (double) n / all : 0.0;
             if (n < 2 || coverage < 0.6)
@@ -1237,6 +1357,19 @@ namespace
             s *= std::exp (-std::abs (density - targetDensity) / 1.5);                                                     // densidad de la intensidad
             s *= swingFeel (style) ? (tripletShare > 0.15 ? 1.0 : 0.4) : (tripletShare > 0.4 ? 0.4 : 1.0);               // sensacion ternaria o binaria
             s *= std::pow (coverage, 4.0);                                                                                  // se toca casi entero con lo grabado
+
+            // Tiene que sonar a frase que lleva al 1: un tiempo vacio, un arranque tardio o un final
+            // que se apaga antes de tiempo se oian como golpes sueltos.
+            int emptyBeats = 0, pulseBeats = 0;
+            for (int b = from / 24; b < 4; ++b)
+            {
+                emptyBeats += perBeat[(size_t) b] == 0 ? 1 : 0;
+                pulseBeats += pulse[(size_t) b] ? 1 : 0;
+            }
+            s *= std::pow (0.05, emptyBeats);
+            s *= first > from + 6 ? 0.3 : 1.0;
+            s *= last < 84 ? 0.4 : 1.0;
+            s *= beats >= 3 && pulseBeats >= beats ? 0.3 : 1.0;      // con el hat de principio a fin es un groove, no un fill
             scored.push_back ({ m, s });
         }
         if (scored.empty())
@@ -1259,10 +1392,9 @@ namespace
             if (allHits[k].pos + 3 >= from)
                 hits.push_back (allHits[k]);
 
-        // Variaciones, como las de un bateria que no repite igual un fill aprendido: el
-        // ultimo tiempo sale de otro fill real que tambien encaja, o un tiempo se toca con
-        // el mismo ritmo en otros tambores. Mas a menudo en las familias con pocos fills
-        // grabados (reggae, hip hop, latinos), para que no suenen siempre los mismos.
+        // Variacion, como la de un bateria que no repite igual un fill aprendido: un tiempo se
+        // toca con el mismo ritmo en otros tambores. Mas a menudo en las familias con pocos
+        // fills grabados (reggae, hip hop, latinos), para que no suenen siempre los mismos.
         auto familySize = [] (const char* family)
         {
             static std::map<juce::String, int> cache;
@@ -1276,66 +1408,14 @@ namespace
         auto tomRank = [] (char pitch) { return pitch == 'h' ? 0 : pitch == 'l' ? 2 : 1; };   // de agudo a grave
 
         juce::String varied;
-        // Subdivision de un golpe dentro de su tiempo: +1 tresillo, -1 semicorchea, 0 las dos.
-        auto feelOf = [] (int pos) { const int p = pos % 24; return (p == 4 || p == 8 || p == 16 || p == 20) ? 1 : (p == 6 || p == 18) ? -1 : 0; };
 
-        // Los de jazz no: empalmados o reorquestados se parecen mucho menos a los reales (del
-        // 83 % al 69-71 % en BeatShufflerAudit, aun respetando los tresillos).
+        // Los de jazz no: reorquestados se parecen mucho menos a los reales (del 83 % al 69-71 %
+        // en BeatShufflerAudit, aun respetando los tresillos).
         const bool jazz = juce::String (motif.family) == "jazz";
         if (beats >= 2 && ! jazz && ctx.chance() < juce::jlimit (0.2, 0.6, 1.0 - familySize (motif.family) / 150.0))
         {
-            if (ctx.chance() < 0.6)
-            {
-                // Final de otro fill: su ultimo tiempo, si sigue la bajada de los toms, la
-                // subdivision (tresillos o semicorcheas) y no cambia de golpe la densidad.
-                int lastTom = -1, beat3 = 0, feel3 = 0;
-                for (const auto& h : hits)
-                    if (h.pos < 72)
-                    {
-                        if (h.line == 'T') lastTom = tomRank (h.pitch);
-                        if (h.pos >= 48) { ++beat3; feel3 += feelOf (h.pos); }
-                    }
-                std::vector<Scored> endings;
-                double sum = 0.0;
-                for (const auto& c : scored)
-                {
-                    if (c.index == chosen)
-                        continue;
-                    const auto& m = getFillMotif (c.index);
-                    int n4 = 0, firstTom = -1, feel4 = 0;
-                    for (int k = m.first; k < m.first + m.count; ++k)
-                        if (allHits[k].pos >= 72)
-                        {
-                            if (n4 == 0 && allHits[k].line == 'T') firstTom = tomRank (allHits[k].pitch);
-                            feel4 += feelOf (allHits[k].pos);
-                            ++n4;
-                        }
-                    const double cover4 = coverageOf (c.index, 72);
-                    if (n4 == 0 || cover4 < 0.6)
-                        continue;
-                    double w = c.score * std::exp (-std::abs (std::log ((n4 + 1.0) / (beat3 + 1.0)))) * std::pow (cover4, 4.0);
-                    if (lastTom >= 0 && firstTom >= 0 && firstTom < lastTom)
-                        w *= 0.3;   // los toms volverian a subir
-                    if (feel3 * feel4 < 0)
-                        w *= 0.1;   // de tresillos a semicorcheas (o al reves) en mitad del fill
-                    endings.push_back ({ c.index, w });
-                    sum += w;
-                }
-                if (! endings.empty())
-                {
-                    double pick = ctx.chance() * sum;
-                    int other = endings.back().index;
-                    for (const auto& c : endings)
-                        if ((pick -= c.score) <= 0.0) { other = c.index; break; }
-                    const auto& m = getFillMotif (other);
-                    hits.erase (std::remove_if (hits.begin(), hits.end(), [] (const FillMotifHit& h) { return h.pos >= 72; }), hits.end());
-                    for (int k = m.first; k < m.first + m.count; ++k)
-                        if (allHits[k].pos >= 72)
-                            hits.push_back (allHits[k]);
-                    varied = juce::String (" + final de ") + m.style;
-                }
-            }
-            else if (haveToms)
+            // Un final de otro fill no se empalma: dos frases de bateristas distintos no hacen una.
+            if (haveToms)
             {
                 // El mismo ritmo en otros tambores: un tiempo de caja pasa a un tom (en el
                 // sitio que deja bajar los toms), o uno de toms pasa a la caja. Solo con toms
@@ -1376,12 +1456,18 @@ namespace
 
         MotifFill fill;
         fill.name = juce::String ("fill real: ") + motif.style + varied;
-        for (const auto& h : hits)
+        const auto grid = onTheGrid (hits, swingFeel (style));
+        const auto feel = ctx.base != nullptr ? feelOfPattern (*ctx.base) : std::array<double, 4> {};
+        for (size_t i = 0; i < hits.size(); ++i)
         {
+            const auto& h = hits[i];
+            if (grid[i] < from)
+                continue;   // fuera de la zona o en el 1 siguiente, que ya lo toca el loop
             if (h.level == 0 && I < 0.3f && ctx.chance() < 0.6f)
                 continue;   // con poca intensidad, menos fantasmas
-            const double pos = (double) h.pos + 0.6 * (double) h.micro / 100.0;   // parte del desfase humano real
-            fill.hits.push_back ({ juce::jmax (0.0, pos - from) / 24.0, h.line, h.pitch,
+            const int cell = (int) grid[i];
+            const double groove = cell % 6 == 0 ? feel[(size_t) ((cell / 6) % 4)] : 0.0;   // la sensacion del loop
+            fill.hits.push_back ({ juce::jmax (0.0, (grid[i] - from) / 24.0 + groove), h.line, h.pitch,
                                    h.level == 2 ? 1.0f : h.level == 1 ? 0.78f : 0.35f, h.level == 0, h.level == 2 });
         }
         return fill;
@@ -1481,6 +1567,10 @@ namespace
                 l.weight *= (l.length() == needed ? 3.0f : 1.0f) * (float) std::pow (cover, 4.0);
                 candidates.push_back (l);
             }
+
+        if (candidates.empty())
+            if (auto built = proceduralFill (ctx, style, needed))
+                candidates.push_back (*built);
 
         const auto* fill = ctx.weightedPick (candidates);
         if (fill == nullptr)
