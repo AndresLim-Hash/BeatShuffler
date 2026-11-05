@@ -24,13 +24,17 @@ Si tu loop ya tiene ese instrumento se usa el tuyo. Si no, suena el kit elegido 
 
 ## Kits
 
-Cada kit tiene 16 sonidos en el orden de `percSlots` (`Source/dsp/AddedKit.cpp`).
+Cada kit tiene 16 sonidos en el orden de `percSlots` (`Source/dsp/AddedKit.cpp`), y cada sonido 6 tomas. Sin tomas reales, el plugin las crea variando la principal.
 
-- **Acústica:** `models/perc_acoustic.flac`, de la librería del usuario. Clave y pandereta están recortadas de loops.
+- **Acústica:** `models/perc_acoustic.flac`, de la librería del usuario: 13 de sus 16 sonidos tienen 6 golpes reales de un mismo loop, para que sea el mismo tambor.
 - **Máquina:** `models/perc_machine.flac`, de la colección del usuario (TR-727, TR-808, TR-626).
 - **Creada:** sintetizada con los sonidos del loop. No necesita archivos.
 
-Los dos FLAC son material del usuario y no entran en el repositorio. Se crean con `tools/make_perc_samples.py`, a partir de `D:\BeatShufflerData\percusion\kits.json`. Sin ellos, el selector solo ofrece Creada y Apagada.
+Los dos FLAC son material del usuario y no entran en el repositorio. Sin ellos, el selector solo ofrece Creada y Apagada. Para rehacerlos:
+
+1. `tools/extract_perc.py`: saca de los loops los golpes y el toque (`Source/gen/PercFeel.inc`).
+2. `tools/pick_perc_variants.py`: elige las tomas y las escribe en `D:\BeatShufflerData\percusion\kits.json`.
+3. `tools/make_perc_samples.py`: escribe los FLAC en `models/`.
 
 ## Sin datos reales
 

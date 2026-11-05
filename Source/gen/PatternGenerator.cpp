@@ -189,6 +189,57 @@ namespace
         }
     }
 
+    /** Como se toca cada instrumento de verdad (medido en loops, ver tools/extract_perc.py). */
+    struct PercFeel
+    {
+        const char* name;
+        float accent[16];       // dB frente a sus golpes fuertes, por semicorchea
+        float late[16];         // ms
+        float accentSpread, lateSpread;
+    };
+
+    #include "gen/PercFeel.inc"
+
+    const PercFeel* feelOf (DrumClass c)
+    {
+        const char* name = nullptr;
+        switch (c)
+        {
+            case DrumClass::Conga: case DrumClass::WorldDrum: case DrumClass::Timbale: name = "conga"; break;
+            case DrumClass::Bongo:      name = "bongo"; break;
+            case DrumClass::Shaker:     name = "shaker"; break;
+            case DrumClass::Scraper:    name = "shaker"; break;      // misma mano de ida y vuelta; de guiro hay pocos datos
+            case DrumClass::Tambourine: name = "tambourine"; break;
+            case DrumClass::Cowbell: case DrumClass::Agogo: case DrumClass::Wood: name = "wood"; break;
+            default: return nullptr;
+        }
+        for (const auto& feel : percFeels)
+            if (std::strcmp (feel.name, name) == 0)
+                return &feel;
+        return nullptr;
+    }
+
+    /** Cuanto se deja notar la mano: mucho en la musica tocada, poco en la programada. */
+    float looseness (StyleId s)
+    {
+        using S = StyleId;
+        switch (s)
+        {
+            case S::Salsa: case S::ChaChaCha: case S::Bolero: case S::Merengue: case S::Bachata: case S::Cumbia:
+            case S::BossaNova: case S::Samba: case S::NeoMambo: case S::AfroTraditional: case S::Afrobeat:
+            case S::Soca: case S::Jazz: case S::Blues: case S::Funk:
+                return 1.0f;
+            case S::Rock: case S::Pop: case S::Indie: case S::Punk: case S::Metal: case S::Reggae: case S::Dancehall:
+                return 0.8f;
+            case S::Reggaeton: case S::Dembow: case S::Afrobeats: case S::HipHop:
+                return 0.6f;
+            case S::AfroHouse: case S::Amapiano: case S::Gqom:
+                return 0.5f;
+            default:
+                return 0.3f;
+        }
+    }
+
     /** En estos, lo que en otro genero es un tom lo toca el timbalero. */
     bool timbalesForToms (StyleId s)
     {
@@ -252,7 +303,9 @@ namespace
                 {
                     if (slices[(size_t) i].generated)
                     {
-                        if (slices[(size_t) i].cls == DrumClass::Tom)
+                        if (const int main = slices[(size_t) i].variantOf; main >= 0)
+                            takes[main].push_back (i);  // otra toma: se elige al tocar (ver humanise)
+                        else if (slices[(size_t) i].cls == DrumClass::Tom)
                             addedToms.push_back (i);    // solo para los fills: el resto no los ve
                         continue;
                     }
@@ -266,8 +319,8 @@ namespace
                 const auto recorded = classSlices;
                 const auto allowed = percussionOf (settings.style);
                 for (int i = 0; i < (int) slices.size(); ++i)
-                    if (const auto c = slices[(size_t) i].cls; slices[(size_t) i].generated && allowed.count (c) != 0
-                                                                 && recorded[(size_t) c].empty() && ! settings.isLocked (c))
+                    if (const auto c = slices[(size_t) i].cls; slices[(size_t) i].generated && slices[(size_t) i].variantOf < 0
+                                                                 && allowed.count (c) != 0 && recorded[(size_t) c].empty() && ! settings.isLocked (c))
                         classSlices[(size_t) c].push_back (i);
             }
         }
@@ -281,6 +334,8 @@ namespace
         const float intensity;
         std::array<std::vector<int>, numRoles> roleSlices;
         std::vector<int> addedToms;     // creados o sampleados, de agudo a grave
+        std::map<int, std::vector<int>> takes;   // sonido anadido -> sus otras tomas
+        std::map<int, int> lastTake;             // la que sono la ultima vez: una mano no repite golpe
         std::array<std::vector<int>, numDrumClasses> classSlices;
         std::map<char, Voice> voices, fillVoices;
         bool inFill = false;            // resolviendo las lineas de un fill (ver fillChainFor)
@@ -494,17 +549,60 @@ namespace
             return true;
         }
 
+        /** Una distribucion en campana, de -1 a 1 mas o menos. */
+        float bell()     { return (chance() + chance() + chance() - 1.5f) / 1.5f; }
+
+        /** Lo inventado tiene que sonar tocado: el acento y el vaiven reales de ese instrumento en esa
+            semicorchea, y un golpe distinto cada vez, mas brillante cuanto mas fuerte. */
+        void humanise (int& sliceIndex, double& ppq, float& gain)
+        {
+            const auto& s = slices[(size_t) sliceIndex];
+            const int main = s.variantOf >= 0 ? s.variantOf : sliceIndex;
+            const float amount = looseness (settings.style);
+            const int step = juce::jlimit (0, 15, (int) std::llround (std::fmod (ppq, 4.0) * 4.0) % 16);
+
+            float accentDb = 0.0f, spreadDb = 4.0f, lateMs = 0.0f, spreadMs = 4.0f;    // sin datos: un bateria
+            if (const auto* feel = feelOf (s.cls))
+            {
+                accentDb = juce::jlimit (-9.0f, 0.0f, feel->accent[step]);
+                lateMs = juce::jlimit (-6.0f, 6.0f, feel->late[step]);
+                spreadDb = juce::jmin (3.0f, 0.5f * feel->accentSpread);
+                spreadMs = juce::jmin (4.0f, 0.4f * feel->lateSpread);
+            }
+            gain *= juce::Decibels::decibelsToGain (amount * (accentDb + bell() * spreadDb));
+            ppq += (double) (amount * (lateMs + bell() * spreadMs)) * session.recording.bpm / 60000.0;
+
+            // Entre las dos tomas mas cercanas a esa fuerza, la que no acaba de sonar
+            auto options = takes[main];
+            options.push_back (main);
+            const float wanted = juce::jlimit (0.0f, 1.0f, (gain - 0.25f) / 0.75f);
+            std::sort (options.begin(), options.end(), [&] (int a, int b)
+                       { return std::abs ((float) slices[(size_t) a].velocity / 127.0f - wanted) < std::abs ((float) slices[(size_t) b].velocity / 127.0f - wanted); });
+            const auto last = lastTake.find (main);
+            int chosen = options.front();
+            if (options.size() > 1 && (chosen == (last != lastTake.end() ? last->second : -1) || chance() < 0.4f))
+                chosen = options[1];
+            lastTake[main] = chosen;
+            sliceIndex = chosen;
+        }
+
         void add (Pattern& p, int sliceIndex, double ppq, float gain)
         {
             if (sliceIndex < 0)
                 return;
+
+            const bool added = slices[(size_t) sliceIndex].generated;
+            if (added)
+                humanise (sliceIndex, ppq, gain);
 
             ppq = std::fmod (ppq, length);
             if (ppq < 0.0)
                 ppq += length;
 
             for (const auto& h : p.hits)
-                if (h.sliceIndex == sliceIndex && std::abs (h.ppq - ppq) < 1.0e-6)
+                if ((h.sliceIndex == sliceIndex && std::abs (h.ppq - ppq) < 1.0e-6)
+                    || (added && slices[(size_t) h.sliceIndex].cls == slices[(size_t) sliceIndex].cls
+                        && slices[(size_t) h.sliceIndex].pitchHz == slices[(size_t) sliceIndex].pitchHz && std::abs (h.ppq - ppq) < 0.03))
                     return;   // ya esta: no apilar el mismo sonido
 
             PatternHit h;

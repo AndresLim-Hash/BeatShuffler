@@ -31,6 +31,9 @@ struct Slice
     /** Sonido anadido, no grabado (los toms creados o sampleados de los fills): esta en las capas, no
         es un golpe de la grabacion y solo suena si un fill lo usa. */
     bool generated = false;
+    /** Otra toma del mismo sonido anadido (indice del principal): un instrumento tiene varios golpes distintos,
+        como una mano real, y velocity dice lo fuerte que suena cada uno. */
+    int variantOf = -1;
     /** Golpe reconstruido: su pista casi no lo tiene porque sonaba a la vez que otro. En su sitio suena lo
         grabado, y asi los stems siguen sumando la grabacion; llevado a otro sitio del patron suena este
         golpe limpio de su mismo acento (en las capas). */

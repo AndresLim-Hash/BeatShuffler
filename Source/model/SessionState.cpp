@@ -27,6 +27,7 @@ namespace ids
     static const juce::Identifier bars       { "bars" };
     static const juce::Identifier startPpq   { "startPpq" };
     static const juce::Identifier generated  { "generated" };
+    static const juce::Identifier variantOf  { "variantOf" };
     static const juce::Identifier encoding   { "encoding" };
     static const juce::Identifier channels   { "channels" };
     static const juce::Identifier numSamples { "numSamples" };
@@ -152,6 +153,7 @@ juce::ValueTree toValueTree (const Session& session)
          .setProperty (ids::group, sl.group, nullptr)
          .setProperty (ids::variant, (int) sl.variant, nullptr)
          .setProperty (ids::generated, sl.generated, nullptr)
+         .setProperty (ids::variantOf, sl.variantOf, nullptr)
          .setProperty (ids::electronic, sl.electronic, nullptr)
          .setProperty (ids::reference, sl.reference, nullptr)
          .setProperty (ids::attack, sl.attack, nullptr);
@@ -251,6 +253,7 @@ bool fromValueTree (const juce::ValueTree& tree, Session& session)
         sl.cleanStart   = (juce::int64) t.getProperty (ids::cleanStart, -1);
         sl.cleanLength  = (juce::int64) t.getProperty (ids::cleanLength, 0);
         sl.generated    = t.getProperty (ids::generated, false);
+        sl.variantOf    = t.getProperty (ids::variantOf, -1);
         sl.variant      = (DrumVariant) juce::jlimit (0, (int) DrumVariant::Count - 1, (int) t.getProperty (ids::variant, 0));
         sl.electronic   = t.getProperty (ids::electronic, -1.0f);
         sl.reference    = t.getProperty (ids::reference, -1);

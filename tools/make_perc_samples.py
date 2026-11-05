@@ -2,8 +2,9 @@
 
 Uso: python -I tools/make_perc_samples.py <kits.json> <carpeta de salida>
 
-kits.json: { "perc_machine.flac": [ "<wav>" o { "archivo": "<wav>", "recorte": true }, ... ] }, una entrada por hueco.
-Con "recorte" el wav es un loop y se saca de el un golpe limpio: fuerte, sin otro golpe en los 120 ms siguientes.
+kits.json: { "perc_machine.flac": [ "<wav>", { "archivo": "<wav>", "recorte": true }, { "archivo": "<wav>", "desde": n, "hasta": n }, null, ... ] },
+una entrada por hueco. Con "recorte" el wav es un loop y se saca de el un golpe limpio: fuerte, sin otro golpe en los 120 ms
+siguientes; con "desde" y "hasta", ese trozo. null deja el hueco en silencio: el plugin lo rellena variando el sample del instrumento.
 
 Los samples son del usuario: los FLAC no entran en el repositorio (ver .gitignore).
 """
@@ -48,8 +49,12 @@ def resample(x, sr):
 
 
 def slot(entry):
+    if entry is None:
+        return np.zeros((int(SLOT * RATE), 2), np.float32)
     path = entry if isinstance(entry, str) else entry["archivo"]
     x, sr = sf.read(path, dtype="float32", always_2d=True)
+    if not isinstance(entry, str) and "desde" in entry:
+        x = x[entry["desde"]:entry["hasta"]]
     if x.shape[1] == 1:
         x = np.repeat(x, 2, axis=1)
     x = x[:, :2]
@@ -66,7 +71,6 @@ def slot(entry):
     used = len(part)
     fade = min(used, int(0.03 * RATE))
     y[used - fade:used] *= np.linspace(1, 0, fade, dtype=np.float32)[:, None]
-    print(f"   {os.path.basename(path)[:48]:48} dura {used / RATE:.2f} s, pico {peak:.2f}")
     return y / max(peak, 1e-6) * 0.9
 
 

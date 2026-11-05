@@ -873,7 +873,7 @@ private:
         };
         int added = 0;
         for (const auto& s : session.slices)
-            added += s.generated && s.cls == bs::DrumClass::Tom ? 1 : 0;
+            added += s.generated && s.cls == bs::DrumClass::Tom && s.variantOf < 0 ? 1 : 0;
         report (! plugin->hasRecordedToms() && added == 3 && tomsPlaying() == 0, "sin toms grabados hay tres toms anadidos, y no suenan en el patron original");
 
         auto settings = plugin->getGeneratorSettings();
@@ -888,7 +888,7 @@ private:
             for (const auto& h : rolled.hits)
                 if (session.slices[(size_t) h.sliceIndex].generated)
                     onlyInFills = onlyInFills && std::any_of (generated.fills.begin(), generated.fills.end(),
-                                                              [&] (const auto& f) { return f.range.contains (h.ppq); });
+                                                              [&] (const auto& f) { return h.ppq > f.range.getStart() - 0.03 && h.ppq < f.range.getEnd() + 0.03; });
         }
         report (onlyInFills, "en las variaciones solo suenan dentro de sus fills");
 
@@ -958,6 +958,66 @@ private:
                 report (audio != nullptr && audio->getMagnitude ((int) sl.audioStart(), (int) sl.length) > 0.001f,
                         juce::String (bs::getClassName (sl.cls)) + " creada: tiene sonido");
             }
+
+        // Lo inventado no puede sonar a metralleta: golpes distintos, con acentos y sin caer clavado en la rejilla
+        const auto handPlayed = [&] (const char* style, bs::GenMode mode, bs::DrumClass cls, const juce::String& name)
+        {
+            auto rolled = plugin->getGeneratorSettings();
+            rolled.style = bs::findStyle (style);
+            rolled.mode = mode;
+            std::vector<const bs::PatternHit*> hits;
+            bs::Pattern pattern;
+            for (juce::uint32 seed = 1; seed <= 40 && hits.size() < 12; ++seed)
+            {
+                pattern = bs::PatternGenerator::generate (session, plugin->getPattern(), rolled, 0.0, 0.0, seed);
+                hits.clear();
+                for (const auto& h : pattern.hits)
+                    if (session.slices[(size_t) h.sliceIndex].generated && session.slices[(size_t) h.sliceIndex].cls == cls)
+                        hits.push_back (&h);
+            }
+            std::sort (hits.begin(), hits.end(), [] (const auto* x, const auto* y) { return x->ppq < y->ppq; });
+            if (hits.size() < 4)
+            {
+                report (false, name + ": pocos golpes para medir");
+                return;
+            }
+            int repeats = 0;
+            double sum = 0.0, squares = 0.0, off = 0.0;
+            for (size_t i = 0; i < hits.size(); ++i)
+            {
+                repeats += i > 0 && hits[i]->sliceIndex == hits[i - 1]->sliceIndex ? 1 : 0;
+                const double db = juce::Decibels::gainToDecibels (hits[i]->gain);
+                sum += db;
+                squares += db * db;
+                const double grid = std::round (hits[i]->ppq * 4.0) / 4.0;
+                off += std::abs (hits[i]->ppq - grid) * 60000.0 / session.recording.bpm;
+            }
+            const double n = (double) hits.size();
+            const double spread = std::sqrt (juce::jmax (0.0, squares / n - (sum / n) * (sum / n)));
+            const double repeatShare = 100.0 * repeats / juce::jmax (1.0, n - 1.0);
+            report (repeatShare < 35.0 && spread > 1.0 && off / n > 0.5 && off / n < 15.0,
+                    name + ": " + juce::String (repeatShare, 0) + " % de golpes repetidos, fuerza +-" + juce::String (spread, 1) + " dB, "
+                        + juce::String (off / n, 1) + " ms fuera de la rejilla");
+        };
+        for (int kit : { (int) bs::PercSource::Made, (int) bs::PercSource::Acoustic })
+        {
+            plugin->setPercSource ((bs::PercSource) kit);
+            const juce::String label (bs::getPercSourceName ((bs::PercSource) kit));
+            handPlayed ("cumbia", bs::GenMode::Variation, bs::DrumClass::Shaker, label + ", cumbia, shaker");
+            handPlayed ("salsa", bs::GenMode::Variation, bs::DrumClass::Conga, label + ", salsa, conga");
+            handPlayed ("merengue", bs::GenMode::Variation, bs::DrumClass::Conga, label + ", merengue, conga");
+        }
+        plugin->setPercSource (bs::PercSource::Made);
+        handPlayed ("rock", bs::GenMode::Fill, bs::DrumClass::Tom, "rock, toms creados");
+
+        {
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            plugin->setPercSource (bs::PercSource::Acoustic);
+            const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            report (ms < 2000.0, "cambiar de kit tarda " + juce::String (ms, 0) + " ms; capas "
+                                     + juce::String ((double) session.recording.layers->getNumSamples() / session.recording.sampleRate, 1) + " s");
+            plugin->setPercSource (bs::PercSource::Made);
+        }
 
         const auto layersBefore = session.recording.layers;
         const auto hitsBefore = plugin->getPattern().hits.size();
