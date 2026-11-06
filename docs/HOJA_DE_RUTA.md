@@ -63,8 +63,8 @@ La conclusión es que esto se arregla entrenando. Además, el detector y el clas
 Llegaron 21 mezclas para 22 grupos: falta la de 010058. Los golpes coinciden en todas, pero solo 4 son la suma exacta de sus pistas.
 
 - **Exactas (004917, 005229, 012141, 012643):** nulan de −40 a −50 dB en audio que el ajuste no vio. Son la primera prueba con verdad exacta y mezcla real.
-- **Las otras 17:** un filtro de 170 ms por pista solo llega de −11 a −23 dB, y por encima de 2 kHz casi nada se explica. Lo que sobra sale de los golpes de las pistas, sobre todo de la caja, y cae en 100-200 ms. No hay golpes propios (0 o 1 por grupo), ni limitador. Su causa sigue sin saberse. Sirven para medir golpes, no como verdad de onda en agudos.
-- **Hat:** en esas 17 suena unos 26 dB por debajo de su pista, frente a 10-13 dB en las exactas. No es sangrado de la pista de caja, que no lleva hat.
+- **Las otras 17:** un filtro de 170 ms por pista solo llega de −11 a −23 dB, y por encima de 2 kHz casi nada se explica. Lo que sobra sale de los golpes de las pistas, sobre todo de la caja, y cae en 100-200 ms. No hay golpes propios (0 o 1 por grupo), ni limitador. Esas mezclas llevan saturación o distorsión y reverb o sala que las pistas no tienen. Sirven para medir golpes, no como verdad de onda en agudos.
+- **Hat:** en esas 17 suena unos 26 dB por debajo de su pista, frente a 10-13 dB en las exactas. No es sangrado de la pista de caja, que no lleva hat. Tampoco es tu balance: el hat debería oírse más, así que las cifras de hat de las 17 no marcan un objetivo.
 
 Porcentaje que queda en su pista y golpes encontrados. "Supuesto" es el balance anterior, y todas las columnas usan el mismo remuestreo:
 
@@ -81,7 +81,13 @@ Porcentaje que queda en su pista y golpes encontrados. "Supuesto" es el balance 
 Lo que pesa es el balance, no los agudos de más: las columnas de balance real y mezcla real casi coinciden. Los porcentajes de las 17 son aproximados porque su verdad no es exacta; por eso alguno pasa de 100.
 
 - **Caja bajo el kick:** depende de cuánto más suena el kick. Con la caja a la par, se encuentra el 96 %. Con la caja de 5 a 9 dB por debajo, el 6 % (2 de 31). En 012643 las 16 cajas caen sobre kicks y el carril queda vacío.
-- **Hat bajo:** el entrenamiento multipista solo baja el hat hasta unos −18 dB respecto al kick, y estas mezclas están en −28 dB. Hay que ampliar ese rango.
+- **Hat bajo:** el entrenamiento multipista baja el hat hasta unos −18 dB respecto al kick. Las exactas están en −12 dB, dentro de ese rango. Las 17 están en −28 dB, pero no es tu balance, así que el rango no se amplía por ellas.
+
+Estas pistas no se reexportan, y se usan así:
+
+- **Prueba:** las 4 exactas más los otros 3 grupos del kit de 004917 y 005229 (005419, 005544 y 005651), para no mezclar un kit entre entrenamiento y prueba.
+- **Entrenamiento:** las pistas de los 15 grupos restantes, sumadas con balances variados. Sus 6,6 minutos totales no bastan por sí solos.
+- **Material nuevo:** baterías grabadas y cajas de ritmos, multipista y con la mezcla que sume exacto.
 
 ## Fase 3: entrenar con lo real (yo, con tu sí para usar la GPU)
 
