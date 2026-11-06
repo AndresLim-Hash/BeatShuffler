@@ -84,7 +84,8 @@ namespace
         return items;
     }
 
-    /** Carpetas con kick.flac, snare.flac y hihat.flac; el tempo va en el nombre (00_124). */
+    /** Carpetas con kick.flac, snare.flac y hihat.flac; el tempo va en el nombre (00_124).
+        Con mix.flac se separa esa mezcla real; sin el, la suma de las pistas. */
     juce::Array<Item> folder (const juce::File& root)
     {
         juce::Array<Item> items;
@@ -99,6 +100,8 @@ namespace
             it.parts[H].add (d.getChildFile ("hihat.flac"));
             if (const auto toms = d.getChildFile ("toms.flac"); toms.existsAsFile())
                 it.others.add (toms);
+            if (const auto mix = d.getChildFile ("mix.flac"); mix.existsAsFile())
+                it.mix = mix;
             it.bpm = it.name.fromLastOccurrenceOf ("_", false, false).getDoubleValue();
             items.add (it);
         }
@@ -223,7 +226,7 @@ int main (int argc, char* argv[])
             for (const auto& f : it.parts[(size_t) g])
                 addTo (fm, f, truth[(size_t) g], sr, it.mix.existsAsFile() ? nullptr : &mix);
         for (const auto& f : it.others)
-            addTo (fm, f, rest, sr, &mix);
+            addTo (fm, f, rest, sr, it.mix.existsAsFile() ? nullptr : &mix);
         if (it.mix.existsAsFile())
             addTo (fm, it.mix, scratch, sr, &mix);
 
