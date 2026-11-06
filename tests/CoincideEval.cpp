@@ -97,6 +97,8 @@ namespace
             it.parts[K].add (d.getChildFile ("kick.flac"));
             it.parts[S].add (d.getChildFile ("snare.flac"));
             it.parts[H].add (d.getChildFile ("hihat.flac"));
+            if (const auto toms = d.getChildFile ("toms.flac"); toms.existsAsFile())
+                it.others.add (toms);
             it.bpm = it.name.fromLastOccurrenceOf ("_", false, false).getDoubleValue();
             items.add (it);
         }
@@ -182,13 +184,15 @@ int main (int argc, char* argv[])
     const juce::String mode (argv[1]);
     const juce::File root (argv[2]);
     int maxItems = 24;
-    bool repair = true, rebuild = true;
+    bool repair = true, rebuild = true, detail = false;
     for (int i = 3; i + 1 < argc; i += 2)
     {
         if (juce::String (argv[i]) == "--max")
             maxItems = juce::String (argv[i + 1]).getIntValue();
         else if (juce::String (argv[i]) == "--reparar")
             repair = juce::String (argv[i + 1]).getIntValue() != 0;
+        else if (juce::String (argv[i]) == "--detalle")
+            detail = juce::String (argv[i + 1]).getIntValue() != 0;
         else if (juce::String (argv[i]) == "--reconstruir")
             rebuild = juce::String (argv[i + 1]).getIntValue() != 0;
     }
@@ -206,6 +210,7 @@ int main (int argc, char* argv[])
     const std::array<StemSeparator::Stem, numTracked> stemOf { StemSeparator::Kick, StemSeparator::Snare, StemSeparator::HiHat };
 
     int done = 0;
+    std::array<int, numTracked> laneHits {}, falseHits {};
     for (const auto& it : items)
     {
         double sr = 44100.0;
@@ -356,8 +361,46 @@ int main (int argc, char* argv[])
             i = j;
         }
 
+        // Golpes del carril que no tienen detras un golpe real de ese instrumento
+        std::array<int, numTracked> itemHits {}, itemFalse {};
+        for (const auto& sl : result.slices)
+        {
+            const int g = groupOf (sl.cls);
+            if (g < 0 || sl.generated)
+                continue;
+            const int at = (int) (sl.start + sl.attack);
+            bool real = false;
+            for (const auto& o : onsets)
+                real = real || (o.second == g && std::abs (o.first - at) < (int) (0.03 * sr));
+            ++laneHits[(size_t) g];
+            falseHits[(size_t) g] += real ? 0 : 1;
+            ++itemHits[(size_t) g];
+            itemFalse[(size_t) g] += real ? 0 : 1;
+
+            // Que hay de verdad donde el carril dice que hay un golpe
+            if (! real && detail)
+            {
+                juce::String near;
+                for (const auto& o : onsets)
+                    if (std::abs (o.first - at) < (int) (0.03 * sr))
+                        near << (o.second == K ? "K" : o.second == S ? "S" : "H");
+                std::array<double, numTracked> stemLevel {};
+                for (int k = 0; k < numTracked; ++k)
+                    for (int i = at; i < juce::jmin (n, at + (int) (0.03 * sr)); ++i)
+                        stemLevel[(size_t) k] += (double) est[(size_t) k][(size_t) i] * est[(size_t) k][(size_t) i];
+                std::cout << "  FALSO " << it.name << " " << getClassName (sl.cls) << " en " << juce::String ((double) at / sr, 3) << " s, reales cerca: " << near
+                          << ", capa " << (int) sl.isLayer() << ", confianza " << sl.confidence << ", pista K/S/H "
+                          << juce::String (10.0 * std::log10 (stemLevel[K] + 1.0e-9), 0) << " " << juce::String (10.0 * std::log10 (stemLevel[S] + 1.0e-9), 0) << " "
+                          << juce::String (10.0 * std::log10 (stemLevel[H] + 1.0e-9), 0) << std::endl;
+            }
+        }
+        std::cout << "  " << it.name << ": falsos kick " << itemFalse[K] << "/" << itemHits[K] << ", caja " << itemFalse[S] << "/" << itemHits[S] << ", hat " << itemFalse[H] << "/" << itemHits[H] << std::endl;
+
         std::cout << ++done << "/" << items.size() << " " << it.name << std::endl;
     }
+
+    std::cout << "Golpes falsos en el carril: kick " << falseHits[K] << " de " << laneHits[K] << ", caja " << falseHits[S] << " de " << laneHits[S]
+              << ", hat " << falseHits[H] << " de " << laneHits[H] << std::endl;
 
     const auto nameOf = [] (int mask)
     {

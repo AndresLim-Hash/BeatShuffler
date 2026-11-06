@@ -36,6 +36,28 @@ Va en `D:\BeatShufflerData\nuevo`, que hoy está vacío. Por orden de valor:
 
 Lo que más ayuda es que **hat y caja suenen juntos a menudo**, porque es justo lo que falla. Sigue el `LEEME.txt` de esa carpeta: mismas duraciones, sin normalizar pista a pista y sin fundidos.
 
+## Primera medida con material real
+
+Los 22 grupos de `sample library/STEMS BAT` (6,6 minutos, unos 16 kits) son la primera prueba con material propio. La mezcla se rehace sumando las pistas con un balance típico, porque BATERIA lleva platos, sala, efectos y otros instrumentos, y cada pista viene normalizada por separado.
+
+| Suenan a la vez | Instrumento | Queda en su pista | Se va a | Golpe encontrado |
+|---|---|---|---|---|
+| Kick + caja | Caja | 63 % | Kick, 28 % | 78 % |
+| Caja + hat | Hat | 47 % | Caja, 48 % | 65 % |
+| Kick + hat | Hat | 70 % | Kick, 26 % | 93 % |
+| Kick + caja + hat | Caja | 13 % | Kick, 70 % | 21 % |
+| Kick + caja + hat | Hat | 34 % | Caja, 24 % | 69 % |
+
+Kick + caja + hat son solo 29 golpes, casi todos de 2 grupos. Es peor que en las pruebas sintéticas, donde la caja se quedaba en su pista el 99 %.
+
+Se probó a corregirlo sin entrenar, y no compensa. Queda escrito para no repetirlo:
+
+- **Mover a la caja lo que sobra sobre un kick limpio:** como mucho +0,4 dB en la caja y de −3 a −8 dB en kicks limpios. El cuerpo de la caja se solapa con el del kick.
+- **Marcar cajas bajo el kick por su energía en 1,2-5 kHz:** de 2 a 7 aciertos más a cambio de 16 a 27 golpes falsos.
+- **Exigir que un hat coincida con su sample en máquinas:** los hats falsos casi no bajan y se pierden hats reales.
+
+La conclusión es que esto se arregla entrenando. Además, el detector y el clasificador se entrenan en CPU, sin GPU, y estas pistas les dan golpes reales etiquetados.
+
 ## Fase 3: entrenar con lo real (yo, con tu sí para usar la GPU)
 
 1. Auditar lo que entregues con `ingerir.py --informe` y decirte qué falta.
