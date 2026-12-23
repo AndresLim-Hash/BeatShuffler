@@ -1,8 +1,7 @@
 # Mac: build_mac.sh compila el binario universal (VST3, AU y CLAP), pasa las pruebas y auval, y hace el .pkg y el
 # .dmg. Aqui ademas se instala desde el .dmg como un usuario, se comprueba lo instalado y se publica como Release
 # (privada, como el repositorio): la cuota de Artifacts de la cuenta esta llena.
-# Windows: compila y pasa las pruebas del motor. El instalador se hace en el ordenador del usuario (empaquetar.ps1),
-# que es donde estan sus sonidos de percusion.
+# Windows: compila y pasa las pruebas del motor. El instalador se hace en el ordenador del usuario (empaquetar.ps1).
 name: Compilar
 
 on:
@@ -85,7 +84,7 @@ jobs:
             codesign --verify --deep --strict "$bundle"
             lipo "$bundle/Contents/MacOS/BeatShuffler" -verify_arch arm64 x86_64
             ls -la "$bundle/Contents/Resources"
-            for f in htdemucs_drums.bsnn adtof_drums.bsnn references.bsref tom_samples.flac BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf; do
+            for f in htdemucs_drums.bsnn adtof_drums.bsnn references.bsref tom_samples.flac perc_acoustic.flac perc_machine.flac BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf; do
               test -s "$bundle/Contents/Resources/$f"
             done
             # un puntero de Git LFS pesa 130 bytes: la red de verdad, mas de 50 MB

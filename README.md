@@ -247,7 +247,7 @@ Abre el `.dmg` y haz doble clic en *Instalar BeatShuffler.pkg*: VST3, Audio Unit
 
 El `.dmg` lo hace GitHub en cada subida a `main` (`.github/workflows/build.yml`, que llama a `build_mac.sh`): compila, pasa las pruebas y `auval`, lo instala como un usuario, comprueba lo instalado y lo publica en la pestaña *Releases* del repositorio, que es privado. En un Mac propio basta con `./build_mac.sh`.
 
-La copia de Mac no lleva los kits de percusión sampleada: esos sonidos son del usuario y no están en el repositorio. Allí el selector PERCUSIÓN ofrece Creada y Apagada.
+Los kits de percusión (`models/perc_*.flac`) son sonidos del usuario. Están en el repositorio, que es privado, con su permiso: si algún día se hace público, hay que sacarlos antes, también del historial.
 
 ## Cargar un clip sin grabar
 
