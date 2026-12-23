@@ -72,7 +72,11 @@ inline juce::String upper (const juce::String& text)
 /** Escala de la ventana: ningun texto baja de 9,5 pixeles en pantalla (al 70 % los pequeños no se leian). */
 float& uiScale() noexcept;
 
-/** Letra de la familia: Segoe UI en Windows. caps() es la de los titulos: negrita con aire entre letras. */
+/** La letra de toda la ventana: Segoe UI en Windows y la del sistema en Mac (Lucida Grande, bastante mas ancha).
+    Se puede cambiar para que las pruebas midan aqui lo que se vera en Mac. */
+juce::String& fontFamily();
+
+/** Letra de la familia (fontFamily). capsFont() es la de los titulos: negrita con aire entre letras. */
 juce::Font uiFont (float size, bool bold = false);
 juce::Font capsFont (float size);
 /** La misma letra sin el minimo: para las etiquetas, que lo aplican al dibujarse (ver getLabelFont). */

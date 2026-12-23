@@ -884,6 +884,25 @@ private:
                 // Nada se pisa ni se corta, de la ventana mas pequena a la mas grande
                 for (const int percent : { 60, 69, 75, 100, 150 })
                     layoutCheck (percent);
+
+               #if JUCE_WINDOWS
+                // Y con la letra de Mac: Lucida Sans Unicode es el dibujo de Lucida Grande, y Verdana negrita es aun
+                // mas ancha (el 23-12-2026, al 60 % y solo en Mac, el "?" de LLEVAR AL DAW caia encima del primer boton)
+                {
+                    const auto usual = bs::fontFamily();
+                    for (const char* family : { "Lucida Sans Unicode", "Verdana" })
+                    {
+                        bs::fontFamily() = family;
+                        for (const int percent : { 60, 69, 75, 100, 150 })
+                        {
+                            layoutCheck (percent);
+                            if (percent == 60 || percent == 100)
+                                snapshot ("16-letra-" + juce::String (family).upToFirstOccurrenceOf (" ", false, false) + "-" + juce::String (percent) + ".png");
+                        }
+                    }
+                    bs::fontFamily() = usual;
+                }
+               #endif
                 break;
 
             case 20:
@@ -1175,9 +1194,9 @@ private:
         for (size_t a = 0; a < shown.size(); ++a)
             for (size_t b = a + 1; b < shown.size(); ++b)
                 if (const auto both = shown[a].first->getBounds().getIntersection (shown[b].first->getBounds()); both.getWidth() > 1 && both.getHeight() > 1)
-                    problems << " se pisan '" << shown[a].second << "' y '" << shown[b].second << "'";
+                    problems << " se pisan '" << shown[a].second << "' y '" << shown[b].second << "' en " << both.toString();
 
-        report (problems.isEmpty(), "ventana al " + juce::String (percent) + " %: " + juce::String ((int) shown.size()) + " controles en su sitio" + (problems.isEmpty() ? juce::String() : ":" + problems));
+        report (problems.isEmpty(), "ventana al " + juce::String (percent) + " %, letra " + bs::fontFamily() + ": " + juce::String ((int) shown.size()) + " controles en su sitio" + (problems.isEmpty() ? juce::String() : ":" + problems));
     }
 
     bool waitFor (const std::function<bool()>& done, double seconds)

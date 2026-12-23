@@ -125,6 +125,16 @@ namespace
     }
 }
 
+juce::String& fontFamily()
+{
+   #if JUCE_WINDOWS
+    static juce::String family ("Segoe UI");
+   #else
+    static juce::String family (juce::Font::getDefaultSansSerifFontName());
+   #endif
+    return family;
+}
+
 juce::Font uiFont (float size, bool bold)
 {
     return labelFont (onScreen (size), bold);
@@ -132,12 +142,7 @@ juce::Font uiFont (float size, bool bold)
 
 juce::Font labelFont (float size, bool bold)
 {
-    const int style = bold ? juce::Font::bold : juce::Font::plain;
-   #if JUCE_WINDOWS
-    return juce::FontOptions ("Segoe UI", size, style);
-   #else
-    return juce::FontOptions (size, style);
-   #endif
+    return juce::FontOptions (fontFamily(), size, bold ? juce::Font::bold : juce::Font::plain);
 }
 
 juce::Font capsFont (float size)

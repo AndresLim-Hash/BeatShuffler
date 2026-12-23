@@ -1061,6 +1061,13 @@ void BeatShufflerMainView::resized()
     header.removeFromLeft (226);
     status.setBounds (header.withSizeKeepingCentre (header.getWidth(), 32));
 
+    // Lo que va a la derecha de un titulo empieza donde acaba su "?": el ancho depende de la letra (en Mac es mas
+    // ancha que Segoe UI) y de la escala (al 60 % la letra pequena crece para poder leerse)
+    const auto besideTitle = [this] (Section s, juce::Rectangle<int> r, int usual)
+    {
+        return r.withLeft (juce::jmax (r.getX() + usual, helpDots[(size_t) s].getRight() + 6));
+    };
+
     // Dentro de un panel, debajo del titulo
     const auto inside = [this] (Section s) { return sectionArea (s).withTrimmedTop (titleHeight - 2).reduced (12, 0).withTrimmedBottom (8); };
 
@@ -1142,7 +1149,7 @@ void BeatShufflerMainView::resized()
     {
         const auto area = sectionArea (Section::Pattern);
         auto r = area.reduced (10, 0).withTrimmedBottom (4);
-        auto bar = r.removeFromTop (40).withTrimmedLeft (100).withSizeKeepingCentre (r.getWidth() - 100, 28);
+        auto bar = besideTitle (Section::Pattern, r.removeFromTop (40).reduced (0, 6), 100);
 
         viewWave.setBounds (bar.removeFromLeft (68).reduced (2, 0));
         viewLanes.setBounds (bar.removeFromLeft (92).reduced (2, 0));
@@ -1170,12 +1177,12 @@ void BeatShufflerMainView::resized()
 
     // Llevar al DAW
     {
-        auto r = sectionArea (Section::Export).reduced (10, 7);
-        r.removeFromLeft (150);
-        for (auto* chip : { &dragAudio, &dragMidi, &dragOrigMidi, &dragStems })
-            chip->setBounds (r.removeFromLeft (174).reduced (3, 0));
+        auto r = besideTitle (Section::Export, sectionArea (Section::Export).reduced (10, 7), 150);
         folderButton.setBounds (r.removeFromRight (84).withSizeKeepingCentre (80, 30));
         exportButton.setBounds (r.removeFromRight (130).withSizeKeepingCentre (126, 30));
+        const int width = juce::jmin (174, r.getWidth() / 4);
+        for (auto* chip : { &dragAudio, &dragMidi, &dragOrigMidi, &dragStems })
+            chip->setBounds (r.removeFromLeft (width).reduced (3, 0));
     }
 
     guide.setBounds (getLocalBounds());
