@@ -1,6 +1,6 @@
 # BeatShuffler
 
-Plugin VST3 (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta golpe a golpe, identifica cada sonido y lo reorganiza en patrones nuevos.
+Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta golpe a golpe, identifica cada sonido y lo reorganiza en patrones nuevos.
 
 ## Estado: fase 7 (IA ampliada y compilación de Mac)
 
@@ -227,20 +227,27 @@ Cambiar la **Sensibilidad** vuelve a analizar y devuelve el patrón al original.
 
 ## Instalar en Windows
 
-1. Compila (o usa el que ya está compilado): `.\build.ps1`
-2. Abre PowerShell **como administrador** en esta carpeta y ejecuta `.\install.ps1`
-3. En Ableton: *Preferencias → Plug-ins*, activa **Use VST3 Plug-in System Folders** y pulsa **Rescan**.
+Cierra Ableton y abre `dist\Instalar BeatShuffler <versión>.exe`. Pide permiso de administrador e instala, todo elegible:
 
-## Mac (VST3 y Audio Unit)
+| Qué | Dónde |
+|---|---|
+| VST3 | `C:\Program Files\Common Files\VST3\Blackpanda\BeatShuffler.vst3` |
+| CLAP | `C:\Program Files\Common Files\CLAP\Blackpanda\BeatShuffler.clap` y su carpeta `BeatShuffler.resources` |
+| Manuales y desinstalador | `C:\Program Files\Blackpanda\BeatShuffler` |
 
-El Mac se compila en GitHub con `.github/workflows/build.yml`: binario universal (Intel y Apple Silicon, macOS 11 o superior), VST3 y AU firmados ad-hoc y validados con `auval`, y las pruebas del motor pasadas en el propio Mac. En cada subida a `main` deja los plugins para descargar en la pestaña *Actions*; con una etiqueta `v0.7.0` (por ejemplo) crea una *Release* con los zips de Mac y Windows.
+La versión que hubiera se guarda en `%LOCALAPPDATA%\Blackpanda\BeatShuffler\copia_anterior`. Después, en Ableton: *Preferencias → Plug-ins → Rescan*. Ableton no usa CLAP: ese formato es para Bitwig, REAPER o FL Studio.
 
-Para ponerlo en marcha (una vez):
-1. Instala [Git](https://git-scm.com/download/win) (incluye Git LFS) o GitHub Desktop.
-2. Crea un repositorio **privado** en GitHub (los modelos de HQ son de uso personal y no comercial) y sube esta carpeta. Los modelos van en Git LFS (`.gitattributes`); JUCE no se sube: GitHub lo descarga en la versión fijada.
-3. En la pestaña *Actions* aparece la compilación; al terminar, descarga `BeatShuffler-macOS`.
+Para hacer el instalador: compila `BeatShuffler_VST3` y `BeatShuffler_CLAP` y ejecuta `empaquetar.ps1` (necesita Inno Setup 7). La versión sale de `CMakeLists.txt`. Se puede probar sin tocar el sistema: `"Instalar BeatShuffler.exe" /CURRENTUSER /PRUEBA=C:\carpeta /DIR=C:\carpeta\app /VERYSILENT`. Mientras se desarrolla, `install.ps1` copia solo el VST3.
 
-Instalar en el Mac: descomprime el zip y, en Terminal dentro de esa carpeta, `bash install-mac.sh` (copia el VST3 y el AU a tu usuario y quita la marca de "descargado de internet").
+No hay aplicación independiente: BeatShuffler graba y suena con el transporte del DAW, y sin él no haría nada.
+
+## Instalar en Mac
+
+Abre el `.dmg` y haz doble clic en *Instalar BeatShuffler.pkg*: VST3, Audio Unit y CLAP, binario universal (Intel y Apple Silicon, macOS 11 o posterior). No está firmado por Apple: la primera vez, clic derecho sobre el `.pkg` → *Abrir*.
+
+El `.dmg` lo hace GitHub en cada subida a `main` (`.github/workflows/build.yml`, que llama a `build_mac.sh`): compila, pasa las pruebas y `auval`, lo instala como un usuario, comprueba lo instalado y lo publica en la pestaña *Releases* del repositorio, que es privado. En un Mac propio basta con `./build_mac.sh`.
+
+La copia de Mac no lleva los kits de percusión sampleada: esos sonidos son del usuario y no están en el repositorio. Allí el selector PERCUSIÓN ofrece Creada y Apagada.
 
 ## Cargar un clip sin grabar
 
@@ -302,6 +309,7 @@ Source/
   model/SessionState     datos de la sesión y guardado en el proyecto
   dsp/HitListener        el segundo oído: la red ADTOF en C++
   ui/                    aspecto, ventana, forma de onda, guías y tour (EditorHelp, Guide)
+tools/instalador/        el instalador de Windows (Inno Setup) y sus gráficos
 docs/manual/             los dos manuales: textos, capturas y el programa que hace los PDF
 tests/
   EngineTest.cpp         prueba del motor con un loop sintético (grabar, detectar, clasificar, reproducir, guardar)
@@ -311,4 +319,4 @@ tests/
   GoldenCheck.cpp        huella exacta de golpes, capas, patrones y audio: una limpieza no puede cambiarla
 ```
 
-Herramientas: JUCE 8.0.16 (en `external/JUCE`), CMake, Visual Studio Build Tools 2026.
+Herramientas: JUCE 8.0.16 (en `external/JUCE`, no se sube), clap-juce-extensions (en `external/`), CMake, Visual Studio Build Tools 2026.

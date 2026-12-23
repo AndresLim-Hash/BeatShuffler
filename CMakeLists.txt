@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-project(BeatShuffler VERSION 0.1.0 LANGUAGES C CXX)
+project(BeatShuffler VERSION 0.16.0 LANGUAGES C CXX)      # 0.<ronda>.0
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 
 add_subdirectory(external/JUCE)
+# CLAP: JUCE no lo trae. El adaptador de la comunidad (free-audio/clap-juce-extensions 6bde108, con
+# clap 29ffcc2 y clap-helpers a61bcdf, MIT), el mismo de Reanima y apeSCape.
+add_subdirectory(external/clap-juce-extensions EXCLUDE_FROM_ALL)
 
 # Los textos en espanol van en UTF-8
 if(MSVC)
@@ -25,7 +28,7 @@ add_compile_definitions(BEATSHUFFLER_VERSION="${PROJECT_VERSION}")     # la que 
 
 juce_add_plugin(BeatShuffler
     COMPANY_NAME "Blackpanda"
-    BUNDLE_ID "com.beatshuffler.beatshuffler"
+    BUNDLE_ID "com.blackpanda.beatshuffler"
     PLUGIN_MANUFACTURER_CODE Btsf
     PLUGIN_CODE Bsh1
     FORMATS VST3 AU
@@ -106,6 +109,10 @@ target_link_libraries(BeatShuffler
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+clap_juce_extensions_plugin(TARGET BeatShuffler
+    CLAP_ID "com.blackpanda.beatshuffler"
+    CLAP_FEATURES audio-effect drum sampler stereo)
+
 # Recursos que van dentro del plugin (Contents/Resources): nuestra red de separacion HQ,
 # los toms sampleados, la biblioteca de referencias de la IA y los manuales.
 set(BEATSHUFFLER_RESOURCES)
@@ -120,11 +127,16 @@ foreach(guide BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf)
 endforeach()
 
 if(BEATSHUFFLER_RESOURCES)
-    foreach(fmt VST3 AU)
+    foreach(fmt VST3 AU CLAP)
         if(TARGET BeatShuffler_${fmt})
+            set(resources_dir "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../Resources")
+            if(fmt STREQUAL "CLAP" AND NOT APPLE)
+                # En Windows un .clap es un archivo suelto: sus recursos van en una carpeta al lado
+                set(resources_dir "$<TARGET_FILE_DIR:BeatShuffler_CLAP>/BeatShuffler.resources")
+            endif()
             add_custom_command(TARGET BeatShuffler_${fmt} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../Resources"
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BEATSHUFFLER_RESOURCES} "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../Resources/")
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${resources_dir}"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BEATSHUFFLER_RESOURCES} "${resources_dir}/")
             # Mac: el paquete ha cambiado, hay que volver a firmarlo (firma ad-hoc)
             if(APPLE)
                 add_custom_command(TARGET BeatShuffler_${fmt} POST_BUILD
@@ -170,6 +182,8 @@ if(BEATSHUFFLER_BUILD_TESTS)
     beatshuffler_tool(BeatShufflerUICheck tests/UICheck.cpp UI)             # sesion simulada y capturas PNG
     if(WIN32)
         beatshuffler_tool(BeatShufflerAudioCheck tests/AudioCheck.cpp UI)   # latencia, fase, estereo y rendimiento
+        beatshuffler_tool(BeatShufflerClapCheck tests/ClapCheck.cpp)        # host minimo: graba, analiza y suena con el .clap
+        target_link_libraries(BeatShufflerClapCheck PRIVATE clap-core)
     endif()
     beatshuffler_tool(BeatShufflerGoldenCheck tests/GoldenCheck.cpp ENGINE) # huella exacta: una limpieza no puede cambiarla
     beatshuffler_tool(BeatShufflerLoadCheck tests/PluginLoadCheck.cpp DEFINES JUCE_PLUGINHOST_VST3=1)   # host minimo: carga el .vst3

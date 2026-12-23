@@ -1,0 +1,23 @@
+BEATSHUFFLER @VERSION@ para Mac (Blackpanda)
+Graba tu loop de batería, separa cada golpe y lo reordena. Funciona en Mac con Apple Silicon (M1, M2, M3...) y en Mac Intel, con macOS 11 o posterior.
+
+INSTALAR
+1. Cierra tu DAW.
+2. Haz doble clic en "Instalar BeatShuffler.pkg" y sigue el asistente (te pedirá la contraseña del Mac).
+   En "Personalizar" puedes elegir qué formatos instalar.
+   Si macOS dice que no puede abrirlo porque es de un desarrollador no identificado:
+   - Haz clic derecho sobre "Instalar BeatShuffler.pkg", elige "Abrir" y luego "Abrir" otra vez.
+   - En macOS 15 o posterior: Ajustes del Sistema > Privacidad y seguridad > "Abrir igualmente".
+3. Abre tu DAW y vuelve a escanear los plugins (en Ableton Live: Ajustes > Plug-Ins > "Volver a escanear").
+
+Dónde se instala (para todos los usuarios del Mac):
+  VST3: /Library/Audio/Plug-Ins/VST3/Blackpanda/BeatShuffler.vst3
+  AU:   /Library/Audio/Plug-Ins/Components/BeatShuffler.component
+  CLAP: /Library/Audio/Plug-Ins/CLAP/Blackpanda/BeatShuffler.clap
+  Guías y desinstalador: /Applications/Blackpanda/BeatShuffler
+
+DESINSTALAR
+Doble clic en /Applications/Blackpanda/BeatShuffler/"Desinstalar BeatShuffler.command".
+Tus proyectos no se tocan.
+
+Las dos guías en PDF también están en este disco.

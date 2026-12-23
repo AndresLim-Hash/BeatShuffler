@@ -132,7 +132,7 @@ Si el hat bajo la caja sigue sin moverse, el siguiente paso es probar una red m�
 
 ## Fase 5: plugin (yo, en paralelo cuando la GPU trabaje)
 
-1. **Mac:** el push lanza la compilación de macOS. Tras esta limpieza conviene hacerlo cuando digas, para comprobar VST3 y AU. Sigue sin probarse en un Mac real.
+1. **Mac:** cada subida a `main` hace el `.dmg` (VST3, AU y CLAP) y comprueba en un Mac de GitHub que se instala y pasa `auval`. Falta probarlo en un Mac con un DAW.
 2. **Más parámetros automatizables:** el DAW ya ve la perilla SALIDA. Intensidad, mute por carril y tirar el dado podrían automatizarse o mapearse a MIDI.
 3. **Salidas múltiples:** cada carril a su propia pista en el DAW, sin exportar stems.
 4. **Deuda de código que queda:** `separateLayers` (unas 670 líneas), `HitClassifier::extract` (585) y `PatternGenerator.cpp` (2.900) siguen siendo grandes. Se parten con las huellas de `GoldenCheck` como red, cuando toque cambiarlas.

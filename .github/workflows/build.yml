@@ -1,6 +1,8 @@
-# Compila BeatShuffler en Mac (VST3 + AU, binario universal Intel + Apple Silicon)
-# y en Windows (VST3), pasa las pruebas del motor y deja los plugins listos para
-# descargar. Con una etiqueta v* (p. ej. v0.7.0) crea ademas una "release".
+# Mac: build_mac.sh compila el binario universal (VST3, AU y CLAP), pasa las pruebas y auval, y hace el .pkg y el
+# .dmg. Aqui ademas se instala desde el .dmg como un usuario, se comprueba lo instalado y se publica como Release
+# (privada, como el repositorio): la cuota de Artifacts de la cuenta esta llena.
+# Windows: compila y pasa las pruebas del motor. El instalador se hace en el ordenador del usuario (empaquetar.ps1),
+# que es donde estan sus sonidos de percusion.
 name: Compilar
 
 on:
@@ -13,20 +15,22 @@ on:
 env:
   JUCE_VERSION: "8.0.16-security"   # la version 8.0.16 se publico con esta etiqueta
 
+permissions:
+  contents: write      # para publicar la Release con el .dmg
+
 jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macOS
-            os: macos-14
-            targets: BeatShuffler_VST3 BeatShuffler_AU BeatShufflerTests
+            os: macos-15
           - name: Windows
             os: windows-latest
-            targets: BeatShuffler_VST3 BeatShufflerTests
 
     steps:
       - name: Codigo
@@ -54,73 +58,51 @@ jobs:
           ref: ${{ env.JUCE_VERSION }}
           path: external/JUCE
 
-      - name: Configurar (Mac)
-        if: runner.os == 'macOS'
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
-
-      - name: Configurar (Windows)
+      - name: Compilar y probar (Windows)
         if: runner.os == 'Windows'
-        run: cmake -S . -B build -A x64
-
-      - name: Compilar
-        run: cmake --build build --config Release --parallel 4 --target ${{ matrix.targets }}
-
-      - name: Pruebas del motor
         shell: bash
-        run: ./build/BeatShufflerTests_artefacts/Release/BeatShufflerTests
+        run: |
+          cmake -S . -B build -A x64
+          cmake --build build --config Release --parallel 4 --target BeatShuffler_VST3 BeatShuffler_CLAP BeatShufflerTests
+          ./build/BeatShufflerTests_artefacts/Release/BeatShufflerTests
 
-      - name: Firmar y validar el Audio Unit (Mac)
+      - name: Compilar, probar y empaquetar (Mac)
         if: runner.os == 'macOS'
         run: |
-          VST3="build/BeatShuffler_artefacts/Release/VST3/BeatShuffler.vst3"
-          AU="build/BeatShuffler_artefacts/Release/AU/BeatShuffler.component"
-          # Firma ad-hoc: sin ella macOS (Apple Silicon) no carga el plugin.
-          codesign --force --deep --sign - "$VST3"
-          codesign --force --deep --sign - "$AU"
-          # Debe ser universal: Intel (x86_64) y Apple Silicon (arm64)
-          lipo -info "$VST3/Contents/MacOS/BeatShuffler"
-          lipo "$VST3/Contents/MacOS/BeatShuffler" -verify_arch arm64 x86_64
-          mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "$AU" ~/Library/Audio/Plug-Ins/Components/
-          killall -9 AudioComponentRegistrar || true
-          auval -a | grep -i beatshuffler || true
-          auval -v aufx Bsh1 Btsf
+          chmod +x build_mac.sh
+          ./build_mac.sh
 
-      - name: Empaquetar (Mac)
+      - name: Instalar desde el .dmg como un usuario y comprobar (Mac)
         if: runner.os == 'macOS'
         run: |
-          mkdir -p dist
-          cp install-mac.sh dist/
-          ditto "build/BeatShuffler_artefacts/Release/VST3/BeatShuffler.vst3" "dist/BeatShuffler.vst3"
-          ditto "build/BeatShuffler_artefacts/Release/AU/BeatShuffler.component" "dist/BeatShuffler.component"
-          cd dist && ditto -c -k --sequesterRsrc . ../BeatShuffler-mac.zip
+          DMG=$(ls dist/BeatShuffler-*-macOS.dmg)
+          hdiutil attach -nobrowse -mountpoint /tmp/bsdmg "$DMG"
+          ls -la /tmp/bsdmg
+          sudo installer -pkg "/tmp/bsdmg/Instalar BeatShuffler.pkg" -target / -verboseR
+          hdiutil detach /tmp/bsdmg
+          P=/Library/Audio/Plug-Ins
+          for bundle in $P/VST3/Blackpanda/BeatShuffler.vst3 $P/Components/BeatShuffler.component $P/CLAP/Blackpanda/BeatShuffler.clap; do
+            codesign --verify --deep --strict "$bundle"
+            lipo "$bundle/Contents/MacOS/BeatShuffler" -verify_arch arm64 x86_64
+            ls -la "$bundle/Contents/Resources"
+            for f in htdemucs_drums.bsnn adtof_drums.bsnn references.bsref tom_samples.flac BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf; do
+              test -s "$bundle/Contents/Resources/$f"
+            done
+            # un puntero de Git LFS pesa 130 bytes: la red de verdad, mas de 50 MB
+            test "$(stat -f%z "$bundle/Contents/Resources/htdemucs_drums.bsnn")" -gt 50000000
+          done
+          ls -la /Applications/Blackpanda/BeatShuffler /Applications/Blackpanda/BeatShuffler/Manual
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          set -o pipefail
+          auval -v aufx Bsh1 Btsf | tail -3
 
-      - name: Empaquetar (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Publicar el .dmg y el .pkg como Release (Mac)
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item -Recurse build/BeatShuffler_artefacts/Release/VST3/BeatShuffler.vst3 dist/
-          Copy-Item install.ps1 dist/
-          Compress-Archive -Path dist/* -DestinationPath BeatShuffler-windows.zip
-
-      - name: Subir el plugin
-        uses: actions/upload-artifact@v4
-        with:
-          name: BeatShuffler-${{ matrix.name }}
-          path: BeatShuffler-*.zip
-
-  release:
-    name: Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: BeatShuffler-*.zip
+          VERSION=$(sed -n 's/^project(BeatShuffler VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          gh release create "mac-$VERSION-${GITHUB_SHA::7}" dist/BeatShuffler-*-macOS.dmg dist/BeatShuffler-*-macOS.pkg \
+             --target "$GITHUB_SHA" --prerelease --title "BeatShuffler $VERSION para macOS (${GITHUB_SHA::7})" \
+             --notes "Imagen de disco (.dmg) con el instalador universal (Apple Silicon e Intel, macOS 11 o posterior: VST3, AU y CLAP), el LÉEME y los manuales. Uso personal: no la repartas. Sin firmar por Apple: la primera vez, clic derecho sobre el .pkg > Abrir."
