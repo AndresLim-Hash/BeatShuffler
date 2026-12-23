@@ -10,11 +10,13 @@ if (-not (Test-Path $source)) {
 }
 $vst3Root = Join-Path $env:CommonProgramFiles "VST3"
 
-# Si ya esta instalado en alguna subcarpeta, se sustituye ahi: dos copias salen repetidas en el DAW.
-$existing = Get-ChildItem -Path $vst3Root -Recurse -Directory -Filter "BeatShuffler.vst3" -ErrorAction SilentlyContinue |
-    Where-Object { Test-Path (Join-Path $_.FullName "Contents") } | Select-Object -First 1
-$targetDir = if ($existing) { $existing.Parent.FullName } else { $vst3Root }
+# Todos los plugins de la marca van juntos en VST3\Blackpanda.
+$targetDir = Join-Path $vst3Root "Blackpanda"
 $target = Join-Path $targetDir "BeatShuffler.vst3"
+
+# Copias en cualquier otro sitio: se quitan al instalar, o el DAW mostraria el plugin dos veces.
+$strays = @(Get-ChildItem -Path $vst3Root -Recurse -Directory -Filter "BeatShuffler.vst3" -ErrorAction SilentlyContinue |
+    Where-Object { (Test-Path (Join-Path $_.FullName "Contents")) -and ($_.FullName -ne $target) })
 
 if (-not (Test-Path $source)) {
     Write-Host "No encuentro el plugin compilado en: $source" -ForegroundColor Red
@@ -38,6 +40,7 @@ if (Test-Path $binary) {
 }
 
 New-Item -ItemType Directory -Force $targetDir | Out-Null
+foreach ($stray in $strays) { Remove-Item -Recurse -Force $stray.FullName }
 if (Test-Path $target) { Remove-Item -Recurse -Force $target }
 Copy-Item -Recurse $source $target
 

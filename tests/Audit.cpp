@@ -2960,10 +2960,10 @@ int main (int argc, char** argv)
     int loopsPerScenario = 40;
     juce::File mdOut;
     juce::String tag = "auditoria";
-    juce::File gmdRoot ("C:/Users/YinYan/BeatShufflerTraining/gmd/groove");
+    juce::File gmdRoot ("H:/Proyectos de IA/_datos/BeatShuffler/BeatShufflerTraining/gmd/groove");
     juce::File demoDir;
     juce::StringArray onlyScenarios;   // deteccion: solo estos escenarios (vacio = todos)
-    juce::File midiEval ("C:/Users/YinYan/BeatShufflerTraining/midi/eval");   // grooves y fills apartados de la biblioteca MIDI
+    juce::File midiEval ("H:/Proyectos de IA/_datos/BeatShuffler/BeatShufflerTraining/midi/eval");   // grooves y fills apartados de la biblioteca MIDI
     std::vector<SeparationMode> kickSnareModes { SeparationMode::Off, SeparationMode::Fast, SeparationMode::HQ };
     AnalysisOptions opts;
     opts.separation = SeparationMode::Fast;   // la opcion por defecto del plugin

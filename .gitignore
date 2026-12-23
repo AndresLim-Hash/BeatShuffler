@@ -13,3 +13,6 @@ external/JUCE/
 LOOPS ACUSTICOS/
 sample library/
 models/perc_*.flac
+
+# Copias de versiones instaladas
+backups/

@@ -24,6 +24,7 @@ endif()
 add_compile_definitions(BEATSHUFFLER_VERSION="${PROJECT_VERSION}")     # la que se lee en la cabecera
 
 juce_add_plugin(BeatShuffler
+    COMPANY_NAME "Blackpanda"
     BUNDLE_ID "com.beatshuffler.beatshuffler"
     PLUGIN_MANUFACTURER_CODE Btsf
     PLUGIN_CODE Bsh1
