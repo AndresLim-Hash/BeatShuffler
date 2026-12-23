@@ -100,7 +100,7 @@ Con la escala de Windows al 300 %, el contenido salía 9 veces más grande que l
 - 14 avisos del compilador en herramientas de prueba, ninguno en el plugin.
 - `DemucsCheck` compara con referencias de la red anterior: no se ha pasado con la red nueva.
 - El único parámetro automatizable es el volumen de salida, así que los validadores solo han podido probar ese.
-- Mac y AU no se han compilado ni validado tras estos cambios.
+- Mac: el 23 de diciembre GitHub compiló VST3, AU y CLAP universales; pasan las pruebas del motor y de la interfaz y `auval`, también con lo instalado desde el `.dmg`. Todo se ejecutó en un Mac Intel: la parte de Apple Silicon está compilada, pero no ejecutada, y ningún DAW de Mac lo ha abierto.
 - ThreadSanitizer no existe en Windows con MSVC: la concurrencia se ha revisado leyendo el código.
 - Nada se ha escuchado ni probado en Ableton.
 
