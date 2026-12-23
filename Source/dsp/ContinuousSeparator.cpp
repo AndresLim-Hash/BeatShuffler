@@ -1,4 +1,5 @@
 #include "dsp/ContinuousSeparator.h"
+#include "dsp/Cancellation.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 
@@ -36,6 +37,7 @@ std::map<DrumClass, juce::AudioBuffer<float>> separate (const juce::AudioBuffer<
         std::vector<float> mono ((size_t) n * 2);
         for (int t = 0; t < T; ++t)
         {
+            Cancellation::check();
             std::fill (mono.begin(), mono.end(), 0.0f);
             for (int ch = 0; ch < channels; ++ch)
             {
@@ -180,6 +182,7 @@ std::map<DrumClass, juce::AudioBuffer<float>> separate (const juce::AudioBuffer<
             for (float v : P[(size_t) k]) den += v;
             for (auto& [f, h] : act[(size_t) k])
             {
+                Cancellation::check();
                 double num = 0.0;
                 for (int tau = 0; tau < L; ++tau)
                 {
@@ -202,6 +205,8 @@ std::map<DrumClass, juce::AudioBuffer<float>> separate (const juce::AudioBuffer<
                 continue;
             std::vector<float> num ((size_t) L * (size_t) bins, 0.0f);
             for (const auto& [f, h] : act[(size_t) k])
+            {
+                Cancellation::check();
                 for (int tau = 0; tau < L; ++tau)
                 {
                     const float* r = ratio.data() + (size_t) wrapFrame (f + tau) * (size_t) bins;
@@ -209,6 +214,7 @@ std::map<DrumClass, juce::AudioBuffer<float>> separate (const juce::AudioBuffer<
                     for (int b = 0; b < bins; ++b)
                         dst[b] += h * r[b];
                 }
+            }
             auto& p = P[(size_t) k];
             for (size_t i = 0; i < p.size(); ++i)
                 p[i] = (float) (p[i] * num[i] / hs);
@@ -250,6 +256,7 @@ std::map<DrumClass, juce::AudioBuffer<float>> separate (const juce::AudioBuffer<
     std::vector<float> part ((size_t) K * (size_t) bins), mask ((size_t) K * (size_t) bins), spec ((size_t) n * 2), buf ((size_t) n * 2);
     for (int t = 0; t < T; ++t)
     {
+        Cancellation::check();
         for (int k = 0; k < K; ++k)
         {
             float* d = part.data() + (size_t) k * (size_t) bins;

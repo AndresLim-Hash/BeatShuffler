@@ -123,6 +123,9 @@ struct AnalysisOptions
     ContinuousSeparator::Options stemOptions;
     /** Avance 0..1 y que se esta haciendo; devolver false cancela. */
     std::function<bool (float, const juce::String&)> progress;
+    /** Ya no hace falta este analisis? Se pregunta muy a menudo y desde varios hilos (ver Cancellation).
+        Tras un "si" no puede volver al "no". */
+    std::function<bool()> cancelled;
 };
 
 struct AnalysisResult

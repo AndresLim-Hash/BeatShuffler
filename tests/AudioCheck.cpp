@@ -328,8 +328,14 @@ namespace
         auto p = std::make_unique<Player> (sr, block);
         std::cout << "  crear el plugin: " << juce::Time::getMillisecondCounterHiRes() - t0 << " ms, +" << workingSetMb() - before << " MB" << std::endl;
 
-        const auto timeBlocks = [&] (const char* what)
+        // input: 0 = silencio, 1 = ruido, 2 = denormales (numeros tan pequeños que frenan al procesador si nadie los evita)
+        const auto timeBlocks = [&] (const char* what, int input = 0)
         {
+            juce::AudioBuffer<float> source (2, block);
+            juce::Random random (3);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < block; ++i)
+                    source.setSample (ch, i, input == 0 ? 0.0f : (random.nextFloat() * 2.0f - 1.0f) * (input == 1 ? 1.0f : 1.0e-39f));
             const int count = 20000;
             juce::AudioBuffer<float> buffer (2, block);
             juce::MidiBuffer midi;
@@ -337,7 +343,7 @@ namespace
             p->head.samplePos = 0;
             for (int i = 0; i < count; ++i)
             {
-                buffer.clear();
+                buffer.makeCopyOf (source, true);
                 const auto a = juce::Time::getHighResolutionTicks();
                 p->plugin->processBlock (buffer, midi);
                 const auto us = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - a) * 1.0e6;
@@ -351,6 +357,8 @@ namespace
         };
 
         timeBlocks ("sin patron");
+        timeBlocks ("sin patron, entra ruido", 1);
+        timeBlocks ("sin patron, entran denormales", 2);
         p->record (loop, bs::SeparationMode::Fast);
         p->plugin->setListenMode (BeatShufflerProcessor::ListenMode::Pattern);
         timeBlocks ("patron original, FAST");
@@ -374,6 +382,8 @@ namespace
 
         // Interfaz abierta sin tocar nada: CPU del hilo principal
         const float savedScale = bs::UserSettings::get().getScale();
+        const bool savedTour = bs::UserSettings::get().isTourDisabled();
+        bs::UserSettings::get().setTourDisabled (true);     // su contorno late: se mide aparte, al final
         std::unique_ptr<juce::AudioProcessorEditor> editor (p->plugin->createEditor());
         editor->setSize (1150, 816);
         editor->addToDesktop (0);
@@ -420,6 +430,19 @@ namespace
         juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
         whilePlaying ("patron original sonando");
         editor = nullptr;
+
+        {
+            Player fresh (sr, block);
+            bs::UserSettings::get().setTourDisabled (false);
+            std::unique_ptr<juce::AudioProcessorEditor> withTour (fresh.plugin->createEditor());
+            withTour->setSize (1150, 816);
+            withTour->addToDesktop (0);
+            withTour->setVisible (true);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (2000);
+            std::cout << "  con el tour de bienvenida abierto: " << juce::String (mainThreadLoad (5000), 2) << " % de un nucleo" << std::endl;
+        }
+
+        bs::UserSettings::get().setTourDisabled (savedTour);
         bs::UserSettings::get().setScale (savedScale);
     }
 }
@@ -595,6 +618,16 @@ int main (int argc, char* argv[])
         reopened.plugin->setStateInformation (state.getData(), (int) state.getSize());
         report (std::abs (reopened.plugin->getOutputParameter().convertFrom0to1 (reopened.plugin->getOutputParameter().getValue()) + 6.0f) < 0.11f,
                 "el volumen se guarda con el proyecto");
+
+        int wrongTexts = 0;
+        for (int i = 0; i <= 1000; ++i)
+        {
+            const auto text = output.getText ((float) i / 1000.0f, 0);
+            wrongTexts += output.getText (output.getValueForText (text), 0) != text ? 1 : 0;
+        }
+        report (wrongTexts == 0 && output.getValueForText ("Silencio") == 0.0f && output.getValueForText ("-inf") == 0.0f
+                    && std::abs (output.convertFrom0to1 (output.getValueForText ("-6,5")) + 6.5f) < 0.06f,
+                "cada texto de la perilla se lee como el mismo volumen (Silencio es silencio): " + juce::String (wrongTexts) + " mal");
 
         output.setValueNotifyingHost (0.0f);
         p.playLoop();

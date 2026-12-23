@@ -11,6 +11,7 @@ import pymupdf
 
 AQUI = Path(__file__).resolve().parent
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+VERSION = re.search(r"project\(BeatShuffler VERSION ([\d.]+)", (AQUI / "../../CMakeLists.txt").read_text(encoding="utf-8")).group(1)
 W, H, MM = 1150, 816, 72 / 25.4
 MAPA = json.loads((AQUI / "capturas/controles.json").read_text(encoding="utf-8"))
 DOCS = {"guia_rapida.html": "Guía rápida", "guia_completa.html": "Guía completa"}
@@ -38,6 +39,7 @@ def imprimir(fuente, pdf):
 def construir(nombre, tmp):
     titulo = DOCS[nombre]
     t = (AQUI / nombre).read_text(encoding="utf-8")
+    t = t.replace("<!--VERSION-->", VERSION)
     t = re.sub(r'(<img[^>]*>)\s*<!--MARCAS ([^>]*?)-->', marcas, t)
     caps = [(i, n, html.unescape(x)) for i, n, x in re.findall(r'<h2 class="cap(?: sigue)?" id="([^"]+)"><span class="n">(\d+)</span>(.*?)</h2>', t)]
     fuente = AQUI / f"_{nombre}"

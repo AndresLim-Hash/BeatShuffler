@@ -1,4 +1,5 @@
 #include "dsp/OnsetNet.h"
+#include "dsp/Cancellation.h"
 #include <juce_dsp/juce_dsp.h>
 
 namespace bs
@@ -85,6 +86,7 @@ OnsetNet::Features OnsetNet::analyse (const float* mono, int numSamples, double 
     std::vector<float> buf[2] = { std::vector<float> ((size_t) res[0].n * 2), std::vector<float> ((size_t) res[1].n * 2) };
     for (int t = 0; t < f.frames; ++t)
     {
+        Cancellation::check();
         for (int r = 0; r < 2; ++r)
         {
             const int n = res[r].n;
@@ -165,6 +167,7 @@ std::vector<float> OnsetNet::activations (const Model& model, const Features& f)
     std::vector<float> input ((size_t) numInputs), a, next;
     for (int t = 0; t < f.frames; ++t)
     {
+        Cancellation::check();
         makeInput (f, t, input.data());
         a.resize ((size_t) numInputs);
         for (int i = 0; i < numInputs; ++i)

@@ -1,4 +1,5 @@
 #include "dsp/TailCleaner.h"
+#include "dsp/Cancellation.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <array>
@@ -192,6 +193,7 @@ void clean (Stems& stems, const std::vector<ContinuousSeparator::Hit>& hits, dou
             if (loudest (stem, zoneStart, zoneEnd, ms (10.0)) > tooLoud)
                 continue;
 
+            Cancellation::check();
             moveRise (frames, stem, stems[h.cls], zoneStart, zoneEnd);
         }
     }

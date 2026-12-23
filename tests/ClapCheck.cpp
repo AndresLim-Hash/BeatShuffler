@@ -4,7 +4,9 @@
 // archivo suelto y las busca en BeatShuffler.resources.
 // Uso: BeatShufflerClapCheck <ruta a BeatShuffler.clap> [captura.png]   (solo Windows)
 
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "OwnUserData.h"
+#include <juce_data_structures/juce_data_structures.h>
 #include <juce_graphics/juce_graphics.h>
 #include <clap/clap.h>
 #include <iostream>
@@ -162,6 +164,7 @@ namespace
             if (gui == nullptr || ! gui->is_api_supported (plugin, CLAP_WINDOW_API_WIN32, false) || ! gui->create (plugin, CLAP_WINDOW_API_WIN32, false))
                 return false;
 
+            gui->set_scale (plugin, GetDpiForSystem() / 96.0);
             gui->get_size (plugin, &width, &height);
             // Fuera de la pantalla y sin activarse: no molesta a quien este usando el ordenador
             window = CreateWindowExW (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"ClapCheck", WS_POPUP | WS_CLIPCHILDREN,
@@ -188,10 +191,10 @@ namespace
             const HWND child = GetWindow (window, GW_CHILD);
             RECT area; GetClientRect (child, &area);
             const auto at = MAKELPARAM ((int) (x * area.right / 1150.0), (int) (y * area.bottom / 816.0));
-            PostMessage (child, WM_MOUSEMOVE, 0, at);
-            PostMessage (child, WM_LBUTTONDOWN, MK_LBUTTON, at);
-            pump (60);
-            PostMessage (child, WM_LBUTTONUP, 0, at);
+            // Todo seguido: si da tiempo, JUCE mira donde esta el raton de verdad y anula el clic
+            SendMessage (child, WM_MOUSEMOVE, 0, at);
+            SendMessage (child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+            SendMessage (child, WM_LBUTTONUP, 0, at);
             pump (150);
         }
 
@@ -234,17 +237,43 @@ namespace
             return state->load (plugin, &stream);
         }
 
-        /** Espera a que el patron suene (el analisis ha terminado); devuelve los segundos, o -1. */
-        double waitForPattern (const juce::AudioBuffer<float>& silence, double limit)
+        /** Lo que tiene hecho el plugin, leido de su proyecto. */
+        struct Done
+        {
+            int mode = -1, hits = 0;
+            juce::int64 layers = 0;     // huella del audio separado
+        };
+
+        Done done()
+        {
+            Done d;
+            const auto data = save();
+            const auto tree = juce::ValueTree::readFromData (data.getData(), data.getSize());
+            d.mode = tree.getProperty ("separation", -1);
+            const auto session = tree.getChildWithName ("Session");
+            d.hits = session.getChildWithName ("Slices").getNumChildren();
+            if (const auto* layers = session.getChildWithName ("Recording").getProperty ("layers").getBinaryData())
+                for (size_t i = 0; i < layers->getSize(); ++i)
+                    d.layers = d.layers * 31 + (*layers)[i];
+            return d;
+        }
+
+        /** Espera a que acabe el analisis en ese modo, con un audio separado distinto del de antes. Los segundos, o -1. */
+        double waitForAnalysis (int mode, juce::int64 layersBefore, double limit)
         {
             const auto start = juce::Time::getMillisecondCounterHiRes();
             while (juce::Time::getMillisecondCounterHiRes() - start < limit * 1000.0)
             {
-                if (run (silence, 2.0, true).getMagnitude (0, (int) (1.9 * sampleRate)) > 0.05f)
+                if (const auto d = done(); d.mode == mode && d.hits > 8 && d.layers != layersBefore)
                     return (juce::Time::getMillisecondCounterHiRes() - start) / 1000.0;
-                pump (300);
+                pump (500);
             }
             return -1.0;
+        }
+
+        bool sounds (const juce::AudioBuffer<float>& silence)
+        {
+            return run (silence, 2.0, true).getMagnitude (0, (int) (1.9 * sampleRate)) > 0.05f;
         }
 
         clap_host host {};
@@ -266,6 +295,7 @@ int main (int argc, char** argv)
     ownData.folder.getChildFile ("BeatShuffler.settings").replaceWithText (
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PROPERTIES><VALUE name=\"tourNever\" val=\"1\"/></PROPERTIES>\n");
     OleInitialize (nullptr);
+    SetProcessDpiAwarenessContext (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);   // como un DAW: con la pantalla al 150 % los clics caian fuera
 
     const juce::File file (juce::String::fromUTF8 (argv[1]).unquoted());
     const HMODULE module = LoadLibraryW (file.getFullPathName().toWideCharPointer());
@@ -309,26 +339,34 @@ int main (int argc, char** argv)
                 difference = juce::jmax (difference, std::abs (through.getSample (ch, i) - loop.getSample (ch, i % loop.getNumSamples())));
         check (difference < 1.0e-6f, "sin grabacion el audio pasa intacto");
 
-        check (a.openWindow(), "abre su ventana: " + juce::String ((int) a.width) + " x " + juce::String ((int) a.height));
+        const float nothing = a.run (silence, 2.0, true).getMagnitude (0, (int) (1.9 * sampleRate));
+        check (nothing < 1.0e-6f, "con silencio y sin grabar no suena nada: " + juce::String (nothing, 6));
+
+        const bool opened = a.openWindow();
+        RECT inside {}; GetClientRect (GetWindow (a.window, GW_CHILD), &inside);
+        check (opened && inside.right == (LONG) a.width && inside.bottom == (LONG) a.height,
+               "abre su ventana: " + juce::String ((int) a.width) + " x " + juce::String ((int) a.height) + ", dentro " + juce::String ((int) inside.right) + " x " + juce::String ((int) inside.bottom));
 
         const double before = megabytesRead();
         a.click (57, 125);                                     // grabar (4 compases)
         a.run (loop, 11.0, true);                              // empieza en un compas y para solo
-        const double fast = a.waitForPattern (silence, 90.0);
+        const double fast = a.waitForAnalysis (1, 0, 60.0);
         const double readFast = megabytesRead() - before;
-        check (fast >= 0.0, "graba con el transporte, analiza y el patron suena" + (fast >= 0.0 ? " (" + juce::String (fast, 1) + " s)" : juce::String()));
+        const auto inFast = a.done();
+        check (fast >= 0.0, "graba con el transporte y analiza en FAST: " + juce::String (inFast.hits) + " golpes, " + juce::String (fast, 1) + " s");
         check (readFast > 4.6, "lee el segundo oido y las referencias: " + juce::String (readFast, 1) + " MB");
+        check (a.sounds (silence), "el patron suena");
 
         const auto played = a.run (loop, 8.0, true);
         check (played.getMagnitude (0, played.getNumSamples()) < 2.0f && ! std::isnan (played.getRMSLevel (0, 0, played.getNumSamples())), "sale limpio, sin valores raros");
 
         const double beforeHq = megabytesRead();
         a.click (434 + 76 * 2.5, 105);                         // HQ
-        const auto start = juce::Time::getMillisecondCounterHiRes();
-        while (megabytesRead() - beforeHq < 53.0 && juce::Time::getMillisecondCounterHiRes() - start < 60000.0)
-            pump (200);
+        const double hq = a.waitForAnalysis (2, inFast.layers, 100.0);
+        const auto inHq = a.done();
+        check (hq >= 0.0, "analiza en HQ: " + juce::String (inHq.hits) + " golpes, " + juce::String (hq, 1) + " s (modo " + juce::String (inHq.mode) + ")");
         check (megabytesRead() - beforeHq > 53.0, "HQ lee su red: " + juce::String (megabytesRead() - beforeHq, 1) + " MB");
-        check (a.waitForPattern (silence, 120.0) >= 0.0, "el patron en HQ suena");
+        check (a.sounds (silence), "el patron en HQ suena");
 
         if (argc > 2)
             a.savePicture (juce::File (juce::String::fromUTF8 (argv[2]).unquoted()));
@@ -342,7 +380,7 @@ int main (int argc, char** argv)
     {
         Instance b (factory, desc);
         check (b.ready && b.load (project), "otra copia abre el proyecto guardado");
-        check (b.waitForPattern (silence, 30.0) >= 0.0, "y suena");
+        check (b.done().hits > 8 && b.sounds (silence), "con sus golpes, y suena");
         check (b.openWindow(), "y abre su ventana");
     }
 

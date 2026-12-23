@@ -3,6 +3,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
+#include "KilledThreads.h"
 #include "OwnUserData.h"
 #include "PluginEditor.h"
 #include <set>
@@ -138,6 +139,7 @@ public:
         if (part == "soltar")         dropping();
         else if (part == "memoria")   modeMemory();
         else if (part == "toms")      addedToms();
+        else if (part == "cerrar")    closing();
         else                          report (false, "no existe la parte " + part);
         writeSummary();
     }
@@ -931,6 +933,7 @@ private:
 
     void writeSummary()
     {
+        report (KilledThreads::watching() && KilledThreads::count() == 0, "ningun hilo muere a la fuerza (dejaria colgado el DAW)");
         log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
         outDir.getChildFile ("resumen.txt").replaceWithText (log);
     }
@@ -1187,6 +1190,65 @@ private:
             juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
         }
         return true;
+    }
+
+    /** Quitar el plugin en cualquier momento, con su ventana abierta: a medio cargar, a medio analizar en
+        FAST y en HQ, y nada mas acabar. Conviene pasarla tambien con pocos nucleos (start /affinity 1):
+        con el ordenador ahogado es cuando un cierre mal hecho deja colgado el DAW. */
+    void closing()
+    {
+        const auto file = outDir.getChildFile ("Cerrar_" + juce::String (bpm, 0) + ".wav");
+        {
+            const auto samples = makeSong (4);
+            const int length = (int) std::llround (4 * 4 * spq);
+            juce::AudioBuffer<float> audio (2, length);
+            for (int ch = 0; ch < 2; ++ch)
+                audio.copyFrom (ch, 0, samples.data(), length);
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24)))
+                writer->writeFromAudioSampleBuffer (audio, 0, length);
+        }
+
+        double worst = 0.0;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        int rounds = 0;
+        for (; rounds < 60 && juce::Time::getMillisecondCounterHiRes() - t0 < 90000.0; ++rounds)
+        {
+            auto plugin = std::make_unique<BeatShufflerProcessor>();
+            plugin->setPlayConfigDetails (2, 2, sr, blockSize);
+            plugin->prepareToPlay (sr, blockSize);
+            std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
+            window->addToDesktop (0);
+            window->setVisible (true);
+
+            plugin->setSeparation (rounds % 3 == 2 ? bs::SeparationMode::HQ : bs::SeparationMode::Fast);
+            plugin->loadAudioFile (file);
+            waitFor ([] { return false; }, 0.05 * (rounds % 8));      // cada vez en un punto distinto
+            if (rounds % 6 == 5)
+                waitFor ([&] { return ! plugin->isAnalyzing(); }, 20.0);
+
+            const auto closeStart = juce::Time::getMillisecondCounterHiRes();
+            window = nullptr;
+            plugin = nullptr;
+            worst = juce::jmax (worst, juce::Time::getMillisecondCounterHiRes() - closeStart);
+        }
+
+        // Quitarlo cuando el hilo del analisis aun esta arrancando, y arranca despacio. Con un juce::ThreadPool
+        // ese hilo moria a la fuerza con el cerrojo de carga de Windows cogido y el programa se colgaba.
+        {
+            const int killedBefore = KilledThreads::count();
+            const SlowThreadStart slow (900);
+            auto plugin = std::make_unique<BeatShufflerProcessor>();
+            plugin->loadAudioFile (file);
+            plugin = nullptr;
+            report (KilledThreads::watching() && KilledThreads::count() == killedBefore, "quitar el plugin mientras su hilo arranca despacio");
+        }
+
+        file.deleteFile();
+        std::cout << "  " << rounds << " cierres, el mas lento " << juce::String ((int) worst) << " ms" << std::endl;
+        report (rounds >= 3 && worst < 3000.0, "quitar el plugin " + juce::String (rounds) + " veces en cualquier momento; la mas lenta, " + juce::String ((int) worst) + " ms");
     }
 
     /** Fills con toms en una grabacion de kick, caja y hat. */
@@ -1595,7 +1657,8 @@ private:
             for (int ch = 0; same && ch < a.recording.layers->getNumChannels(); ++ch)
                 same = std::memcmp (a.recording.layers->getReadPointer (ch), b.recording.layers->getReadPointer (ch),
                                     sizeof (float) * (size_t) a.recording.layers->getNumSamples()) == 0;
-            report (same, "con la separacion guardada sale exactamente lo mismo: " + juce::String ((int) a.slices.size()) + " golpes, audio identico");
+            report (same, "con la separacion guardada sale exactamente lo mismo que generando de nuevo: " + juce::String ((int) a.slices.size())
+                        + " y " + juce::String ((int) b.slices.size()) + " golpes" + (fresh.isAnalyzing() ? ", pero la segunda no ha acabado a tiempo" : ""));
 
             // Arrastrar la perilla: muchos cambios seguidos
             for (float v = 0.3f; v < 0.65f; v += 0.05f)
@@ -2044,17 +2107,25 @@ private:
     juce::String log;
 };
 
+/** Imprime el resumen. Sin "TODO CORRECTO" el programa sale con error: quien lo lanza (build_mac.sh) solo mira eso. */
+static int printSummary (const juce::File& folder)
+{
+    const auto summary = folder.getChildFile ("resumen.txt").loadFileAsString();
+    std::cout << summary;
+    return summary.contains ("TODO CORRECTO") ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
     const OwnUserData ownData;   // nunca los datos de quien la pasa
+    const KilledThreads killedThreads {};
     juce::ScopedJuceInitialiser_GUI juceInit;
     UICheck app;
     const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms o manual: solo esa parte
     if (part.isNotEmpty() && part != "vista" && part != "manual")
     {
         app.runAlone (part, juce::File (juce::String (argv[1])));
-        std::cout << juce::File (juce::String (argv[1])).getChildFile ("resumen.txt").loadFileAsString();
-        return 0;
+        return printSummary (juce::File (juce::String (argv[1])));
     }
     app.onlyLook = part == "vista";
     app.forManual = part == "manual";
@@ -2068,6 +2139,5 @@ int main (int argc, char** argv)
     }
 
     app.shutdown();
-    std::cout << juce::File (argc > 1 ? juce::String (argv[1]) : juce::String()).getChildFile ("resumen.txt").loadFileAsString();
-    return 0;
+    return printSummary (juce::File (argc > 1 ? juce::String (argv[1]) : juce::String()));
 }

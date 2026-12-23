@@ -62,12 +62,44 @@ Lo que costaba era la interfaz, no el audio. Con el patrón sonando redibujaba c
 
 Sin hallazgos. El hilo de audio no reserva memoria ni espera bloqueos, los datos compartidos son atómicos o van por intercambio sin espera, y los patrones viejos se liberan fuera del audio.
 
+## Quitar el plugin (23 de diciembre)
+
+Tres fallos al quitar el plugin o cerrar el DAW. Los dos primeros salieron con el ordenador muy cargado; el tercero, al probar el CLAP:
+
+1. **El DAW podía quedarse colgado para siempre.** Si el plugin se quitaba nada más empezar un análisis, `juce::ThreadPool` esperaba medio segundo a su hilo y lo mataba a la fuerza. Windows arranca cada hilo con el cerrojo de carga de DLL cogido: si el hilo moría en ese momento, el cerrojo no se soltaba nunca. Reproducido siempre con un arranque lento forzado (`UICheck cerrar`). Ahora el hilo es `AnalysisThread`, que siempre espera, y el análisis se cancela antes.
+2. **El DAW se quedaba congelado mientras acababa el análisis.** El segundo oído no se podía interrumpir. Ahora todos los trozos largos preguntan si siguen haciendo falta (`dsp/Cancellation.h`).
+3. **El programa podía no terminar nunca al cerrarlo.** Los ajustes del usuario vivían en una variable estática con un temporizador dentro. Si el DAW cierra sin descargar el plugin, Windows ya ha matado el hilo de los temporizadores y la variable lo esperaba para siempre. Estaba desde la primera versión. Ahora `UserSettings` es `juce::DeletedAtShutdown`: se destruye al quitar la última copia del plugin. `ClapCheck` se quedaba colgado siempre al salir; ahora termina.
+
+| Quitar el plugin en el peor momento | Antes | Ahora |
+|---|---|---|
+| Con 4 núcleos | 18,9 s | 1,9 s |
+| Con 1 núcleo | 64,5 s | 2,3 s |
+
+El rato que queda es la primera carga de las redes, una vez por sesión. Con ellas cargadas, un análisis para en una décima de segundo (`CancelCheck`). Con el ordenador saturado por otros programas, HQ ha llegado a pasar 1 s sin preguntar. Las huellas de `GoldenCheck` son idénticas antes y después: el sonido no cambia.
+
+## El CLAP con la pantalla ampliada (23 de diciembre)
+
+Con la escala de Windows al 300 %, el contenido salía 9 veces más grande que la ventana (3 × 3) y solo se veía una esquina. El adaptador `clap-juce-extensions` corrige esa doble escala, pero solo la activaba con JUCE 9, y JUCE 8.0.16 ya se comporta igual. Un cambio de dos líneas en `external/clap-juce-extensions/src/wrapper/clap-juce-wrapper.cpp`, marcado en el código: al actualizar el adaptador hay que comprobar si sigue haciendo falta. Medido con `ClapCheck`: ventana de 3450 × 2448, contenido de 10350 × 7344 antes y de 3450 × 2448 ahora. El VST3 no pasa por ese adaptador.
+
+## Validadores y rendimiento de la 0.16.0 (23 de diciembre)
+
+| Validador | Resultado |
+|---|---|
+| Steinberg, normal y extensivo | 47 de 47 y 537 de 537 |
+| pluginval, nivel 10 | pasa |
+| clap-validator | 0 fallos, 30 pasan, 2 avisos, 12 no se aplican |
+
+- `clap-validator` encontró un fallo: el texto «Silencio» de la perilla de Salida se leía como 0 dB. Un DAW que lo convirtiera pasaba de silencio a volumen normal. Ahora se lee como silencio (`AudioCheck`, sección «Perilla de salida»).
+- Primer aviso: el plugin acepta un proyecto corrupto sin decir que no vale. El adaptador no puede avisar al DAW porque JUCE no lo comunica. El plugin lo ignora y sigue como estaba.
+- Segundo aviso: 2,5 veces más lento con números denormales. No es del plugin: medido directamente tarda 0,65 µs por bloque con ellos y 0,67 µs con ruido.
+- Ventana abierta y quieta: 0,00 % de un núcleo. El tour de bienvenida, mientras está abierto, gasta un 2,5 % por el contorno que late. La medida anterior (1,9 %) era del tour: la prueba lo abría sin querer.
+
 ## Lo que queda
 
 - `separateLayers` (unas 670 líneas), `HitClassifier::extract` (585) y `PatternGenerator.cpp` (2.900) siguen siendo grandes.
 - 14 avisos del compilador en herramientas de prueba, ninguno en el plugin.
 - `DemucsCheck` compara con referencias de la red anterior: no se ha pasado con la red nueva.
-- El plugin no tiene parámetros automatizables, así que pluginval no ha podido probar ninguno.
+- El único parámetro automatizable es el volumen de salida, así que los validadores solo han podido probar ese.
 - Mac y AU no se han compilado ni validado tras estos cambios.
 - ThreadSanitizer no existe en Windows con MSVC: la concurrencia se ha revisado leyendo el código.
 - Nada se ha escuchado ni probado en Ableton.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include "dsp/Cancellation.h"
 #include <atomic>
 #include <cstring>
 #include <map>
@@ -97,6 +98,7 @@ inline bool loadNet (const juce::File& file, const std::string& wanted, NetTenso
 
         for (int t = 0; t < count; ++t)
         {
+            Cancellation::check();
             const auto tname = readString();
             const int ndim = in.readInt();
             std::vector<int> dims ((size_t) juce::jmax (0, ndim));
@@ -137,25 +139,46 @@ inline int numWorkers()
     return juce::jlimit (1, 16, (int) std::thread::hardware_concurrency() / 2);
 }
 
+/** Reparte 'count' tareas. Si el trabajo se cancela (Cancellation) no empieza ninguna mas y lanza Cancelled
+    cuando han acabado las que estaban en marcha. */
 template <typename Fn>
 void parallelFor (int count, Fn&& fn)
 {
     const int workers = juce::jmin (numWorkers(), count);
     if (workers <= 1)
     {
-        for (int i = 0; i < count; ++i) fn (i);
+        for (int i = 0; i < count; ++i)
+        {
+            Cancellation::check();
+            fn (i);
+        }
         return;
     }
 
     std::atomic<int> next { 0 };
+    std::atomic<bool> cancelled { false };
+    const auto* question = Cancellation::current();
     std::vector<std::thread> pool;
     for (int w = 0; w < workers; ++w)
         pool.emplace_back ([&]
         {
-            for (int i = next++; i < count; i = next++)
-                fn (i);
+            const Cancellation inherited (question);
+            try
+            {
+                for (int i = next++; i < count; i = next++)
+                {
+                    Cancellation::check();
+                    fn (i);
+                }
+            }
+            catch (const Cancelled&)   // una excepcion no puede salir de un hilo: la lanza el que espera
+            {
+                cancelled = true;
+            }
         });
     for (auto& t : pool) t.join();
+    if (cancelled)
+        throw Cancelled();
 }
 
 //==============================================================================

@@ -2509,7 +2509,7 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
         const juce::MessageManagerLock mmLock;
         editorWrapper->setVisible(false);
         editorWrapper->addToDesktop(0, (void *)window);
-#if JUCE_VERSION >= 0x090000
+#if JUCE_VERSION >= 0x080010 // BeatShuffler: JUCE 8.0.16 ya lo hace asi (original: 0x090000)
         // JUCE 9 embedded peers follow the host window's DPI on their own. This
         // wrapper scales via the editor transform and reports transform-inflated
         // bounds, so the peer must stay 1:1 or the scale is applied twice. The
@@ -2536,7 +2536,7 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
         editorWrapper->setVisible(false);
         editorWrapper->setTopLeftPosition(0, 0);
         editorWrapper->addToDesktop(0, (void *)window);
-#if JUCE_VERSION >= 0x090000
+#if JUCE_VERSION >= 0x080010 // BeatShuffler: JUCE 8.0.16 ya lo hace asi (original: 0x090000)
         // JUCE 9 embedded peers follow the host window's DPI on their own. This
         // wrapper scales via the editor transform and reports transform-inflated
         // bounds, so the peer must stay 1:1 or the scale is applied twice. The

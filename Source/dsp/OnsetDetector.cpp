@@ -1,4 +1,5 @@
 #include "dsp/OnsetDetector.h"
+#include "dsp/Cancellation.h"
 #include <juce_dsp/juce_dsp.h>
 
 namespace bs
@@ -47,6 +48,7 @@ std::vector<juce::int64> OnsetDetector::detect (const std::vector<float>& mono, 
 
     for (int f = 0; f < numFrames; ++f)
     {
+        Cancellation::check();
         const int begin = f * hop - fftSize / 2;
         std::fill (frame.begin(), frame.end(), 0.0f);
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "AnalysisThread.h"
 #include "dsp/SyncRecorder.h"
 #include "dsp/PatternPlayer.h"
 #include "model/SessionState.h"
@@ -221,9 +222,9 @@ private:
     juce::AudioParameterFloat* outputLevel = nullptr;
     juce::SmoothedValue<float> outputGain { 1.0f };
 
-    juce::ThreadPool analysisPool { juce::ThreadPoolOptions{}.withThreadName ("BeatShuffler analysis").withNumberOfThreads (1) };
+    AnalysisThread analysisThread;
     juce::CriticalSection analysisLock;
-    int analysisJobId = 0;
+    std::atomic<int> analysisJobId { 0 };   // solo crece: un trabajo con otro numero ya no hace falta. Se cambia con analysisLock
     int finishedJobId = 0;
     bs::AnalysisResult analysisResult;
     bool analysisRunning = false;

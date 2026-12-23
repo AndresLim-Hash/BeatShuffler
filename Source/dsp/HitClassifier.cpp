@@ -1,4 +1,5 @@
 #include "dsp/HitClassifier.h"
+#include "dsp/Cancellation.h"
 #include <juce_dsp/juce_dsp.h>
 
 namespace bs
@@ -29,6 +30,7 @@ HitClassifier::HitClassifier (double sr)
 HitFeatures HitClassifier::extract (const std::vector<float>& mono, juce::int64 start, juce::int64 length,
                                     juce::int64 samplesSincePrevious) const
 {
+    Cancellation::check();
     HitFeatures f;
     f.timeProfile.fill (-1.0f);
     const auto total = (juce::int64) mono.size();

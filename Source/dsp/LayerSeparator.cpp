@@ -1,4 +1,5 @@
 #include "dsp/LayerSeparator.h"
+#include "dsp/Cancellation.h"
 #include <juce_dsp/juce_dsp.h>
 
 namespace bs
@@ -29,6 +30,7 @@ std::vector<float> LayerSeparator::magnitudes (const juce::AudioBuffer<float>& s
 
     for (int t = 0; t < frames; ++t)
     {
+        Cancellation::check();
         std::fill (buf.begin(), buf.end(), 0.0f);
         const juce::int64 offset = start - n / 2 + (juce::int64) t * hop;
         for (int i = 0; i < n; ++i)

@@ -23,7 +23,8 @@ try {
     Copy-Item "$art\VST3\BeatShuffler.vst3" "$stage\VST3" -Recurse
     Copy-Item "$art\CLAP\BeatShuffler.clap" "$stage\CLAP"
     Copy-Item "$art\CLAP\BeatShuffler.resources" "$stage\CLAP" -Recurse
-    Copy-Item "$root\docs\manual\*.pdf" "$stage\Manual"
+    # Los manuales de ahora, tambien dentro del plugin (al compilar solo se copian cuando se enlaza)
+    foreach ($dir in 'Manual', 'VST3\BeatShuffler.vst3\Contents\Resources', 'CLAP\BeatShuffler.resources') { Copy-Item "$root\docs\manual\*.pdf" "$stage\$dir" -Force }
     [IO.File]::WriteAllText("$stage\licencia.txt", (Get-Content "$root\LICENCIAS_TERCEROS.md" -Raw -Encoding UTF8), (New-Object Text.UTF8Encoding $true))
     & $iscc /Q "/DVersion=$version" "/DOrigen=$stage" "/DSalida=$out" "$root\tools\instalador\windows\beatshuffler.iss"
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup fallo ($LASTEXITCODE)" }

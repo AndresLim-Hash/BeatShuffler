@@ -308,12 +308,15 @@ Source/
   dsp/PatternPlayer      reproduce el patrón al tempo del DAW
   model/SessionState     datos de la sesión y guardado en el proyecto
   dsp/HitListener        el segundo oído: la red ADTOF en C++
+  AnalysisThread, dsp/Cancellation   el hilo del análisis: nunca muere a la fuerza y se puede dejar a medias
   ui/                    aspecto, ventana, forma de onda, guías y tour (EditorHelp, Guide)
 tools/instalador/        el instalador de Windows (Inno Setup) y sus gráficos
 docs/manual/             los dos manuales: textos, capturas y el programa que hace los PDF
 tests/
   EngineTest.cpp         prueba del motor con un loop sintético (grabar, detectar, clasificar, reproducir, guardar)
-  UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz (y las del manual). Por partes: vista, soltar, memoria, toms
+  UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz (y las del manual). Por partes: vista, soltar, memoria, toms, cerrar
+  CancelCheck.cpp        un análisis se puede dejar a medias en décimas de segundo, y poder hacerlo no cambia el resultado
+  ClapCheck.cpp          graba, analiza y suena con el .clap compilado, como un DAW
   PluginLoadCheck.cpp    carga el .vst3 compilado como lo haría un DAW
   AudioCheck.cpp         latencia, fase, polaridad y estéreo del plugin real; con --rendimiento, CPU y memoria
   GoldenCheck.cpp        huella exacta de golpes, capas, patrones y audio: una limpieza no puede cambiarla

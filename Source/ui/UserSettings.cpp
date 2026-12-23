@@ -4,10 +4,18 @@
 namespace bs
 {
 
+UserSettings* UserSettings::instance = nullptr;
+
 UserSettings& UserSettings::get()
 {
-    static UserSettings instance;
-    return instance;
+    if (instance == nullptr)
+        instance = new UserSettings();
+    return *instance;
+}
+
+UserSettings::~UserSettings()
+{
+    instance = nullptr;
 }
 
 UserSettings::UserSettings()

@@ -1,4 +1,5 @@
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/Cancellation.h"
 #include "dsp/TailCleaner.h"
 #include "dsp/CoincidenceRepair.h"
 #include "dsp/OnsetDetector.h"
@@ -458,6 +459,8 @@ namespace
         }
 
         AnalysisResult run();
+        /** Lo que queda de un analisis cortado a medias: solo las pistas de la red, si ya estaban enteras. */
+        AnalysisResult abandoned()   { result.cancelled = true; return std::move (result); }
 
     private:
         bool report (float progress, const juce::String& what);
@@ -1085,6 +1088,7 @@ void Analysis::measureHits()
         if (s.length <= 0)
             continue;
 
+        Cancellation::check();
         const auto sincePrevious = s.start - (i > 0 ? onsets[i - 1] : (juce::int64) 0);
         HitFeatures f;
         NeuralClassifier::Output out;
@@ -2892,19 +2896,16 @@ AnalysisResult Analysis::run()
     if (! report (0.02f, "Detectando golpes"))
         return std::move (result);
 
-    findOnsets();
-    listenToMix();
+    // Los trozos largos de cada etapa llaman tambien a Cancellation::check() por su cuenta.
+    const auto next = [&] (void (Analysis::*stage)())   { Cancellation::check(); (this->*stage)(); };
+    next (&Analysis::findOnsets);
+    next (&Analysis::listenToMix);
     if (! separateIntoStems() || ! report (0.86f, "Clasificando"))
         return std::move (result);
 
-    measureHits();
-    decideByGroups();
-    keepSingleFamily();
-    handleGhostNotes();
-    checkKicks();
-    setVelocities();
-    setAttackMargins();
-    separateLayers();
+    for (const auto stage : { &Analysis::measureHits, &Analysis::decideByGroups, &Analysis::keepSingleFamily, &Analysis::handleGhostNotes,
+                              &Analysis::checkKicks, &Analysis::setVelocities, &Analysis::setAttackMargins, &Analysis::separateLayers })
+        next (stage);
     if (! buildContinuousStems())
         return std::move (result);
 
@@ -2917,7 +2918,16 @@ AnalysisResult Analysis::run()
 
 AnalysisResult DrumAnalyzer::analyze (const Recording& recording, const AnalysisOptions& options)
 {
-    return Analysis (recording, options).run();
+    Analysis analysis (recording, options);
+    const Cancellation cancellation (&options.cancelled);
+    try
+    {
+        return analysis.run();
+    }
+    catch (const Cancelled&)
+    {
+        return analysis.abandoned();
+    }
 }
 
 

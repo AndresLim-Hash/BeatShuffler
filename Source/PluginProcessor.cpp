@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "dsp/Cancellation.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/HitClassifier.h"
 #include "dsp/UserLearning.h"
@@ -39,6 +40,15 @@ namespace
     {
         return db <= silenceDb ? juce::String ("Silencio") : juce::String (db, 1) + " dB";
     }
+
+    /** Al reves: lo que escribe el usuario o el DAW. "Silencio" no es un numero: sin esto se leia como 0 dB, a todo volumen. */
+    float outputFromText (const juce::String& text)
+    {
+        const auto t = text.trim();
+        if (t.startsWithIgnoreCase ("sil") || t.containsIgnoreCase ("inf") || t.containsChar (juce::juce_wchar (0x221e)))
+            return silenceDb;
+        return juce::jlimit (silenceDb, loudestDb, t.replaceCharacter (',', '.').getFloatValue());
+    }
 }
 
 /** Accion deshacible: guarda los golpes y el patron antes y despues. */
@@ -64,7 +74,8 @@ BeatShufflerProcessor::BeatShufflerProcessor()
 {
     addParameter (outputLevel = new juce::AudioParameterFloat (juce::ParameterID { "output", 1 }, "Salida",
                                                                juce::NormalisableRange<float> (silenceDb, loudestDb, 0.1f, 2.5f), 0.0f,
-                                                               juce::AudioParameterFloatAttributes().withStringFromValueFunction (outputText)));
+                                                               juce::AudioParameterFloatAttributes().withStringFromValueFunction (outputText)
+                                                                                                    .withValueFromStringFunction (outputFromText)));
     startTimerHz (30);
 }
 
@@ -72,13 +83,13 @@ BeatShufflerProcessor::~BeatShufflerProcessor()
 {
     stopTimer();
 
-    // Un analisis en marcha usa este objeto: se le cancela (HQ para al acabar el segmento que tiene
-    // entre manos) y se le espera sin limite, porque seguir sin el destruiria lo que aun esta usando.
+    // Un analisis en marcha usa este objeto: se le cancela (para en decimas de segundo, ver bs::Cancellation)
+    // y se le espera sin limite, porque seguir sin el destruiria lo que aun esta usando.
     {
         const juce::ScopedLock lock (analysisLock);
         ++analysisJobId;
     }
-    analysisPool.removeAllJobs (true, -1);
+    analysisThread.stop();
 }
 
 //==============================================================================
@@ -194,11 +205,20 @@ juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
     analysisProgress = 0.0f;
     ++sessionVersion;
 
-    analysisPool.addJob ([this, file, context, jobId]
+    analysisThread.addJob ([this, file, context, jobId]
     {
         bs::Recording recording;
-        juce::String source;
-        const auto error = bs::AudioFileLoader::load (file, context, recording, source);
+        juce::String source, error;
+        const std::function<bool()> cancelled = [this, jobId] { return jobId != analysisJobId; };
+        try
+        {
+            const bs::Cancellation cancellation (&cancelled);
+            error = bs::AudioFileLoader::load (file, context, recording, source);
+        }
+        catch (const bs::Cancelled&)
+        {
+            return;
+        }
 
         const juce::ScopedLock lock (analysisLock);
 
@@ -900,13 +920,14 @@ void BeatShufflerProcessor::startAnalysis()
     analysisProgress = 0.0f;
 
     // Un analisis anterior que siga en marcha (p. ej. separando en HQ) se cancela.
-    analysisPool.addJob ([this, rec = session.recording, sens = sensitivity, sep = separation, jobId, knownStems]
+    analysisThread.addJob ([this, rec = session.recording, sens = sensitivity, sep = separation, jobId, knownStems]
     {
         bs::AnalysisOptions options;
         options.sensitivity = sens;
         options.separation = sep;
         options.learning = &bs::UserLearning::getDefault();
         options.knownStems = knownStems;
+        options.cancelled = [this, jobId] { return jobId != analysisJobId; };
         options.progress = [this, jobId] (float p, const juce::String& what)
         {
             const juce::ScopedLock lock (analysisLock);

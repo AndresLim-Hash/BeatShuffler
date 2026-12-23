@@ -179,7 +179,12 @@ if(BEATSHUFFLER_BUILD_TESTS)
     beatshuffler_tool(BeatShufflerTests tests/EngineTest.cpp ENGINE)        # motor sin DAW
     beatshuffler_tool(BeatShufflerHqCheck tests/HqCheck.cpp ENGINE)         # HQ: frecuencias, casos limite, CPU, memoria
     beatshuffler_tool(BeatShufflerDropCheck tests/DropCheck.cpp ENGINE)     # clips soltados en la ventana
+    beatshuffler_tool(BeatShufflerCancelCheck tests/CancelCheck.cpp ENGINE) # un analisis se puede dejar a medias enseguida
     beatshuffler_tool(BeatShufflerUICheck tests/UICheck.cpp UI)             # sesion simulada y capturas PNG
+    if(MSVC)
+        # Con nombres de funcion (.pdb): si la prueba se cuelga, la pila dice donde. No cambia el codigo.
+        target_link_options(BeatShufflerUICheck PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+    endif()
     if(WIN32)
         beatshuffler_tool(BeatShufflerAudioCheck tests/AudioCheck.cpp UI)   # latencia, fase, estereo y rendimiento
         beatshuffler_tool(BeatShufflerClapCheck tests/ClapCheck.cpp)        # host minimo: graba, analiza y suena con el .clap
@@ -195,7 +200,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
         add_custom_command(TARGET ${tool} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/models/adtof_drums.bsnn" "$<TARGET_FILE_DIR:${tool}>/")
     endforeach()
-    foreach(tool BeatShufflerHqCheck BeatShufflerAudioCheck BeatShufflerUICheck)
+    foreach(tool BeatShufflerHqCheck BeatShufflerAudioCheck BeatShufflerUICheck BeatShufflerCancelCheck)
         if(TARGET ${tool} AND BEATSHUFFLER_RESOURCES)
             add_custom_command(TARGET ${tool} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BEATSHUFFLER_RESOURCES} "$<TARGET_FILE_DIR:${tool}>/")

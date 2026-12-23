@@ -115,6 +115,8 @@ namespace
         const int width = (in.width + 2) / 3, left = (width * 3 - in.width) / 2;
         Map out (in.channels, in.frames, width);
         for (int c = 0; c < in.channels; ++c)
+        {
+            Cancellation::check();
             for (int t = 0; t < in.frames; ++t)
             {
                 const float* src = in.row (c, t);
@@ -131,6 +133,7 @@ namespace
                     dst[b] = padded ? juce::jmax (v, 0.0f) : v;   // el relleno son ceros, y cuentan
                 }
             }
+        }
         return out;
     }
 
@@ -155,6 +158,8 @@ namespace
         std::array<float, 3 * units> state {};
         for (int step = 0; step < frames; ++step)
         {
+            if (step % 64 == 0)
+                Cancellation::check();
             const int t = reverse ? frames - 1 - step : step;
             for (int j = 0; j < 3 * units; ++j)
             {
@@ -246,6 +251,8 @@ std::vector<float> HitListener::features (const float* mono, int numSamples, dou
     std::vector<float> buffer ((size_t) fftSize * 2);
     for (int t = 0; t < frames; ++t)
     {
+        if (t % 64 == 0)
+            Cancellation::check();
         std::fill (buffer.begin(), buffer.end(), 0.0f);
         const int start = t * hop - fftSize / 2;
         for (int i = juce::jmax (0, -start); i < fftSize && start + i < numSamples; ++i)

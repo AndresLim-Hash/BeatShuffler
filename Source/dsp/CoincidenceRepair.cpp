@@ -1,4 +1,5 @@
 #include "dsp/CoincidenceRepair.h"
+#include "dsp/Cancellation.h"
 #include <cmath>
 
 namespace bs
@@ -35,6 +36,7 @@ namespace
 
     Envelope envelopeOf (const std::vector<const Buffer*>& sources, double sr, double lowHz, double highHz)
     {
+        Cancellation::check();
         Envelope e;
         e.hop = juce::jmax (1, (int) (frameSeconds * sr));
         const int n = sources.front()->getNumSamples();
