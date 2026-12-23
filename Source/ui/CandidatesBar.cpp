@@ -10,19 +10,19 @@ CandidatesBar::CandidatesBar()
     {
         auto& b = letters[(size_t) i];
         b.setButtonText (juce::String::charToString ((juce::juce_wchar) ('A' + i)));
-        b.setTooltip ("Escuchar la propuesta " + b.getButtonText());
+        b.setTooltip (u8 ("Escucha la propuesta ") + b.getButtonText() + u8 (" sin quedarte con ella todavía."));
         b.onClick = [this, i] { if (onAudition) onAudition (i); };
         addAndMakeVisible (b);
     }
 
-    accept.setTooltip ("Quedarse con la propuesta que suena");
-    accept.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4dffb8));
+    accept.setTooltip (u8 ("Te quedas con la propuesta que suena. Se puede deshacer."));
     accept.setToggleState (true, juce::dontSendNotification);
     accept.onClick = [this] { if (onAccept) onAccept(); };
-    cancel.setTooltip ("Descartar las propuestas y volver al patron anterior");
+    cancel.setTooltip (u8 ("Descarta las cuatro y vuelve al patrón que tenías."));
     cancel.onClick = [this] { if (onCancel) onCancel(); };
     addAndMakeVisible (accept);
     addAndMakeVisible (cancel);
+    recolour();
 }
 
 void CandidatesBar::setState (int numCandidates, int active)
@@ -34,24 +34,28 @@ void CandidatesBar::setState (int numCandidates, int active)
     }
 }
 
+void CandidatesBar::recolour()
+{
+    for (auto& b : letters)
+    {
+        b.setColour (juce::TextButton::buttonOnColourId, Palette::violet.withAlpha (0.22f));
+        b.setColour (juce::TextButton::textColourOnId, Palette::violet);
+    }
+    accept.setColour (juce::TextButton::buttonOnColourId, Palette::good.withAlpha (0.22f));
+    accept.setColour (juce::TextButton::textColourOnId, Palette::good);
+}
+
 void CandidatesBar::paint (juce::Graphics& g)
 {
-    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (Palette::panelTop);
+    g.fillRoundedRectangle (r, 7.0f);
+    g.setColour (Palette::violet.withAlpha (0.8f));
+    g.drawRoundedRectangle (r, 7.0f, 1.2f);
 
-    for (int i = 3; i > 0; --i)
-    {
-        g.setColour (Palette::accent2.withAlpha (0.06f));
-        g.fillRoundedRectangle (r.expanded ((float) i), 9.0f + (float) i);
-    }
-
-    g.setColour (Palette::bgTop.withAlpha (0.96f));
-    g.fillRoundedRectangle (r, 9.0f);
-    g.setColour (Palette::accent2.withAlpha (0.8f));
-    g.drawRoundedRectangle (r, 9.0f, 1.2f);
-
-    g.setColour (Palette::textDim);
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-    g.drawText ("PROPUESTAS", getLocalBounds().withWidth (96).withTrimmedLeft (12), juce::Justification::centredLeft, false);
+    g.setColour (Palette::text);
+    g.setFont (capsFont (11.5f));
+    g.drawFittedText ("PROPUESTAS", getLocalBounds().withWidth (92).withTrimmedLeft (11), juce::Justification::centredLeft, 1, 0.7f);
 }
 
 void CandidatesBar::resized()

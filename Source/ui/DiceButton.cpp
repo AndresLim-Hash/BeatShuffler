@@ -117,8 +117,8 @@ DiceButton::Quat DiceButton::restPose (int face, int spin)
 DiceButton::DiceButton()
 {
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    setTooltip ("Dado: crea un patron nuevo segun el modo, el genero y la intensidad.\n"
-                "Mayus + clic (o mantener pulsado): 4 propuestas para escuchar y elegir");
+    setTooltip (u8 ("Crea un patrón nuevo con tus sonidos, según el modo, el género y la intensidad.\n"
+                    "Mayús + clic (o mantenerlo pulsado): cuatro propuestas para escuchar y elegir."));
     orientation = restPose (face, 0);
 }
 
@@ -242,7 +242,7 @@ void DiceButton::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat().reduced (2.0f);
     const float size = juce::jmin (bounds.getWidth(), bounds.getHeight());
     const bool hover = isMouseOver();
-    const auto accent = Palette::accent, accent2 = Palette::accent2;
+    const auto accent = Palette::accent, accent2 = Palette::violet;
 
     const float scaleUnits = size * (pressed ? 0.23f : 0.25f);
     const float lift = height * size * 0.16f;
@@ -260,17 +260,16 @@ void DiceButton::paint (juce::Graphics& g)
     {
         const float floorY = bounds.getCentreY() + size * 0.36f;
         const float w = size * (0.62f - 0.18f * height), h = size * (0.11f - 0.03f * height);
-        g.setColour (juce::Colours::black.withAlpha ((Palette::light ? 0.18f : 0.45f) * (1.0f - 0.5f * height)));
+        g.setColour (juce::Colours::black.withAlpha ((Palette::isDayMode() ? 0.18f : 0.45f) * (1.0f - 0.5f * height)));
         g.fillEllipse (juce::Rectangle<float> (w, h).withCentre ({ bounds.getCentreX(), floorY }));
     }
 
     // Halo
     if (hover || rolling)
-        for (int i = 3; i > 0; --i)
-        {
-            g.setColour (accent.withAlpha (0.06f));
-            g.fillEllipse (juce::Rectangle<float> (size * (0.8f + 0.08f * (float) i), size * (0.8f + 0.08f * (float) i)).withCentre (centre));
-        }
+    {
+        g.setColour (accent2.withAlpha (0.12f));
+        g.fillEllipse (juce::Rectangle<float> (size * 0.94f, size * 0.94f).withCentre (centre));
+    }
 
     // Caras visibles, de la mas lejana a la mas cercana.
     struct Visible { const Face* f; double depth, nx, ny, nz; };
@@ -303,8 +302,8 @@ void DiceButton::paint (juce::Graphics& g)
         const auto rounded = quad.createPathWithRoundedCorners (size * 0.07f);
 
         const float light = (float) juce::jmax (0.0, vf.nx * lx + vf.ny * ly + vf.nz * lz);
-        const auto base = accent.interpolatedWith (accent2, 0.35f + 0.3f * (float) vf.ny);
-        const auto lit = base.withMultipliedBrightness (0.55f + 0.6f * light);
+        const auto base = accent2.interpolatedWith (accent, 0.18f + 0.18f * (float) vf.nx).withMultipliedSaturation (1.25f);
+        const auto lit = base.withMultipliedBrightness (0.52f + 0.42f * light);
         const auto faceBounds = rounded.getBounds();
 
         g.setGradientFill (juce::ColourGradient (lit.brighter (0.25f), faceBounds.getX(), faceBounds.getY(),

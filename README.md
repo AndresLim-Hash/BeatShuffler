@@ -16,7 +16,7 @@ Plugin VST3 (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta
 | Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
 | **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
 | **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
-| 4 temas, ventana escalable, golpes que se iluminan al sonar, transiciones, medidor IN/OUT, guía rápida | |
+| **Interfaz de la familia Blackpanda** (la de Reanima y apeSCape): modo noche y modo día, ventana escalable, medidores, tour, guía rápida, guía de cada sección y dos manuales en PDF | |
 | Todo se guarda con el proyecto (audio y capas en FLAC) | |
 
 ## Reconocimiento con IA (local, sin internet)
@@ -118,15 +118,20 @@ Red del segundo oído: ADTOF, Frame_RNN (M. Zehren, M. Alunno y P. Bientinesi, *
 
 | Qué | Cómo |
 |---|---|
-| Tema (Neón, Grafito, Ocaso, Claro) y tamaño (75-150 %) | Engranaje arriba a la derecha. También se puede estirar la ventana: todo crece en proporción |
-| Guía rápida | Botón **?** (sale sola la primera vez) |
+| Modo día y tamaño (75-150 %) | **Modo día** en el botón **?** y en la rueda dentada; vale para todas las ventanas abiertas. El tamaño, en la rueda dentada o estirando la ventana: todo crece en proporción y la letra pequeña nunca baja de 9,5 píxeles |
+| Tour, guías y manuales | Botón **?**: tour de bienvenida, *Guía rápida: tu primer patrón*, la guía de cada sección (también en el **?** de su título) y los dos PDF. El tour se abre solo en cada instancia nueva hasta que se marca que no |
+| En qué está | La palabra de la cabecera: LISTO, ARMADO, GRABANDO, ANALIZANDO, *N* GOLPES, HECHO o AVISO, con su explicación |
 | Qué hace cada control | Pasa el ratón por encima: lo explica la barra de abajo y un tooltip |
 | Zoom en el patrón | **Ctrl + rueda**; rueda para desplazarse; **Ctrl+0** para verlo entero |
 | Mute / solo / candado de un carril | Botones **M**, **S** y candado en la etiqueta de la fila (vista Carriles). Clic en el nombre: selecciona la fila |
 | Solo como en Ableton | Clic en **S**: solo ese carril (sustituye a los demás). **Ctrl** (Windows) o **Cmd** (Mac) + clic: añade o quita ese carril del solo sin tocar los otros. Otro clic en el único carril en solo lo quita. Al quitar el último solo vuelve la escucha normal, con los mutes como estaban. Un carril en mute no suena aunque esté en solo |
-| Medidor | IN = lo que entra de la pista, OUT = lo que sale. Clic para borrar el aviso de saturación |
+| Medidores | ENTRADA = lo que llega de la pista, SALIDA = lo que sale. Amarillo desde −6 dB, rojo al llegar a 0. Clic para ponerlos a cero |
 | SENSIBILIDAD | Lo suave que puede ser un golpe para contarlo. Mueve a la vez el detector (también la banda aguda, para los hats suaves), el descarte de golpes dudosos de la IA y el nivel mínimo de una nota fantasma (de −30 a −70 dB). En el centro, como antes; al cambiarla se vuelve a analizar |
 | INTENSIDAD | Cuánto se aparta la tirada. Con género: abre poco a poco el abanico de grooves del género (0 % = el más parecido a lo grabado) y añade variantes de frase, adornos y fills. Sin género: el riesgo de la fusión. En FILL: lo complejo del fill (sencillo o denso para su estilo). En CAOS: cuántos golpes |
+
+**Estilo.** Los colores, la letra (Segoe UI) y los controles son los de Reanima (`Reanima/Source/Look.h`) y están en `Source/ui/BeatShufflerLookAndFeel.*`: dos paletas con los mismos papeles, noche y día. Cada sección tiene su color. Los textos de ayuda siguen el reparto de la familia: el tooltip dice qué hace un control, el tour dónde está cada cosa, la guía rápida lleva al primer resultado y la guía de sección cuenta para qué sirve (`Source/ui/EditorHelp.cpp`).
+
+**Manuales.** `docs/manual`: HTML con las imágenes del propio plugin. Para rehacerlos: `BeatShufflerUICheck docs/manual/capturas manual` y `python docs/manual/construir.py`. Los PDF se copian dentro del plugin al compilar.
 
 ## Cómo genera el dado
 
@@ -295,10 +300,12 @@ Source/
   dsp/HitClassifier      rasgos acústicos + reglas -> tipo de sonido
   dsp/PatternPlayer      reproduce el patrón al tempo del DAW
   model/SessionState     datos de la sesión y guardado en el proyecto
-  ui/                    look & feel, botón de grabar, forma de onda, leyenda
+  dsp/HitListener        el segundo oído: la red ADTOF en C++
+  ui/                    aspecto, ventana, forma de onda, guías y tour (EditorHelp, Guide)
+docs/manual/             los dos manuales: textos, capturas y el programa que hace los PDF
 tests/
   EngineTest.cpp         prueba del motor con un loop sintético (grabar, detectar, clasificar, reproducir, guardar)
-  UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz
+  UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz (y las del manual). Por partes: vista, soltar, memoria, toms
   PluginLoadCheck.cpp    carga el .vst3 compilado como lo haría un DAW
   AudioCheck.cpp         latencia, fase, polaridad y estéreo del plugin real; con --rendimiento, CPU y memoria
   GoldenCheck.cpp        huella exacta de golpes, capas, patrones y audio: una limpieza no puede cambiarla

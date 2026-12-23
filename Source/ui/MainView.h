@@ -11,11 +11,15 @@
 #include "ui/CandidatesBar.h"
 #include "ui/DragChip.h"
 #include "ui/LevelMeter.h"
-#include "ui/QuickGuide.h"
+#include "ui/StatusDisplay.h"
+#include "ui/Guide.h"
 
 /**
     Toda la interfaz del plugin, dibujada a un tamano fijo (1150 x 816). El
     editor la escala entera, asi todo crece o encoge en proporcion.
+
+    Cada parte de la ventana es una seccion: un panel con su titulo, su color y un "?" que abre su guia
+    (los recorridos estan en EditorHelp.cpp).
 */
 class BeatShufflerMainView : public juce::Component,
                              public juce::FileDragAndDropTarget,
@@ -32,6 +36,8 @@ public:
     /** El usuario elige un tamano (0,75 / 1 / 1,25 / 1,5): lo aplica el editor. */
     std::function<void (float)> onScaleRequest;
     std::function<float()> getScale;
+    /** La ventana ha cambiado de escala: la letra pequena se ajusta para seguir leyendose. */
+    void scaleChanged();
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -48,9 +54,23 @@ public:
     void textDropped (const juce::String&, int, int) override;
     bool keyPressed (const juce::KeyPress&) override;
 
-    /** Abre la guia rapida (la primera vez se abre sola). */
-    void showGuide();
-    void setTheme (bs::ThemeId);
+    //==============================================================================
+    // Ayuda (EditorHelp.cpp)
+    enum class Section { Record, Separate, Listen, Dice, Live, Pattern, Export, Count };
+    static constexpr int numSections = (int) Section::Count;
+    static juce::String sectionTitle (Section);
+    /** El nombre en los menus y las guias ("Dado"). */
+    static juce::String sectionName (Section);
+    static juce::Colour sectionColour (Section);
+
+    /** Tour de bienvenida. Cuando se abre solo, ofrece no volver a hacerlo. */
+    void startTour (bool automatic);
+    void startQuickGuide();
+    void startSectionGuide (Section);
+    bs::Guide& getGuide() noexcept    { return guide; }
+
+    /** Modo dia o noche; se guarda y vale para todas las ventanas abiertas. */
+    void setDayMode (bool);
 
 private:
     void timerCallback() override;
@@ -68,77 +88,91 @@ private:
     juce::String describeZone() const;
     juce::StringArray exportForDrag (int what);
     void exportAllTo();
-    void flash (const juce::String& message);
+    void flash (const juce::String& message, bool warning = false);
     void showSettingsMenu();
+    void showHelpMenu();
     void updateHoverHelp();
     void showDropZone (bool);
     void loadDropped (const juce::StringArray&);
+    /** Pone a cada control el color de su seccion en la paleta en uso. */
+    void applyColours();
+    void placeHelpDots();
+    juce::Rectangle<int> sectionArea (Section) const;
+    std::vector<bs::Guide::Step> sectionSteps (Section);
 
     BeatShufflerProcessor& processor;
     bs::BeatShufflerLookAndFeel lookAndFeel;
+    int lookGeneration = -1;
 
     // Cabecera
-    bs::IconButton settingsButton { "Ajustes: tema, tamano de la ventana y guia rapida", bs::IconButton::Icon::Gear };
-    bs::IconButton helpButton { "Guia rapida y atajos", bs::IconButton::Icon::Help };
-
-    // Fila superior: grabacion
-    bs::RecordButton recordButton;
+    bs::StatusDisplay status;
     bs::LevelMeter meter;
+    bs::IconButton settingsButton { bs::u8 ("Ajustes: el tamaño de la ventana, el modo día y lo que el plugin ha aprendido de tus correcciones."),
+                                    bs::IconButton::Icon::Gear };
+    bs::IconButton helpButton { bs::u8 ("Ayuda: el tour, la guía rápida, la guía de cada sección, el modo día y los manuales en PDF."),
+                                bs::IconButton::Icon::Help };
+    std::array<bs::HelpDot, (size_t) numSections> helpDots;
+
+    // Grabar
+    bs::RecordButton recordButton;
     std::array<juce::TextButton, 4> barButtons;
     static constexpr std::array<int, 4> barOptions { 2, 4, 8, 16 };
     juce::Slider sensitivity;
-    juce::Label sensitivityLabel;
-    juce::Slider outputKnob;
-    juce::Label outputLabel;
-    std::unique_ptr<juce::SliderParameterAttachment> outputAttachment;
-    juce::TextButton listenPattern { "NUEVO" }, listenInput { "ENTRADA" };
-    juce::Label listenLabel, barsLabel;
-    std::array<juce::TextButton, (size_t) bs::SeparationMode::Count> separationButtons;
-    juce::Label separationLabel;
+    juce::Label barsLabel, sensitivityLabel, sensitivityValue;
 
-    // Generador
+    // Separar capas
+    std::array<juce::TextButton, (size_t) bs::SeparationMode::Count> separationButtons;
+    juce::Label separationText;
+
+    // Escuchar
+    juce::TextButton listenPattern, listenInput { "La entrada" };
+    juce::Slider outputKnob;
+    juce::Label listenLabel, outputLabel, outputValue;
+    std::unique_ptr<juce::SliderParameterAttachment> outputAttachment;
+
+    // Dado
     bs::DiceButton dice;
     std::array<juce::TextButton, 3> modeButtons;
-    juce::Label modeLabel, styleLabel, intensityLabel, fillLabel, tomLabel, evolveLabel;
-    juce::Label percLabel;
-    juce::ComboBox styleBox, fillBox, tomBox, percBox, evolveBox;
+    juce::ComboBox styleBox, fillBox, tomBox, percBox;
     juce::Slider intensity;
-    juce::TextButton evolveButton { "EVOLUCIONAR" };
+    juce::Label modeLabel, styleLabel, intensityLabel, intensityValue, fillLabel, tomLabel, percLabel;
     bs::CandidatesBar candidatesBar;
+
+    // En directo
+    juce::TextButton evolveButton { "Evolucionar" };
+    juce::ComboBox evolveBox;
+    juce::Label evolveLabel, evolveBoxLabel;
     int lastEvolveGeneration = 0;
 
-    // Barra de edicion
+    // Patron
     juce::TextButton viewWave { "ONDA" }, viewLanes { "CARRILES" };
     juce::ComboBox gridBox;
-    juce::Label gridLabel;
     juce::Slider swing;
-    juce::Label swingLabel;
-    bs::IconButton undoButton { "Deshacer (Ctrl+Z)", bs::IconButton::Icon::Undo };
-    bs::IconButton redoButton { "Rehacer (Ctrl+Y)", bs::IconButton::Icon::Redo };
-    bs::IconButton deleteButton { "Borrar seleccion (Supr)", bs::IconButton::Icon::Trash };
-    juce::TextButton originalButton { "ORIGINAL" };
-    juce::Label zoneLabel;
-
-    // Exportar / arrastrar al DAW
-    juce::Label exportLabel;
-    bs::DragChip dragAudio   { "AUDIO", "WAV del patron", bs::DragChip::Icon::Wave, bs::Palette::accent };
-    bs::DragChip dragMidi    { "MIDI", "patron editado", bs::DragChip::Icon::Midi, juce::Colour (0xff4dffb8) };
-    bs::DragChip dragOrigMidi { "MIDI ORIGINAL", "lo que se grabo", bs::DragChip::Icon::Midi, juce::Colour (0xffffb02e) };
-    bs::DragChip dragStems   { "STEMS", "un WAV por instrumento", bs::DragChip::Icon::Stems, bs::Palette::accent2 };
-    juce::TextButton exportButton { "EXPORTAR TODO..." }, folderButton { "CARPETA" };
-    std::unique_ptr<juce::FileChooser> chooser;
-    juce::String flashText;
-    juce::uint32 flashUntil = 0;
-    bool dropZoneVisible = false;
-
+    juce::Label gridLabel, swingLabel, zoneLabel;
+    bs::IconButton undoButton { bs::u8 ("Deshace el último cambio del patrón (Ctrl+Z)."), bs::IconButton::Icon::Undo };
+    bs::IconButton redoButton { "Rehace lo que acabas de deshacer (Ctrl+Y).", bs::IconButton::Icon::Redo };
+    bs::IconButton deleteButton { "Borra los golpes elegidos (Supr).", bs::IconButton::Icon::Trash };
+    juce::TextButton originalButton { "Original" };
     bs::WaveformView waveform;
     bs::PatternView patternView;
     bs::ClassLegend legend;
-    bs::QuickGuide guide;
+
+    // Llevar al DAW
+    bs::DragChip dragAudio    { "Audio", bs::u8 ("WAV del patrón"), bs::DragChip::Icon::Wave, bs::Palette::accent };
+    bs::DragChip dragMidi     { "MIDI", bs::u8 ("tu patrón"), bs::DragChip::Icon::Midi, bs::Palette::good };
+    bs::DragChip dragOrigMidi { "MIDI original", bs::u8 ("lo que grabaste"), bs::DragChip::Icon::Midi, bs::Palette::accent2 };
+    bs::DragChip dragStems    { "Stems", "un WAV por instrumento", bs::DragChip::Icon::Stems, bs::Palette::violet };
+    juce::TextButton exportButton { bs::u8 ("Exportar todo…") }, folderButton { "Carpeta" };
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    juce::String flashText;
+    bool flashWarning = false;
+    juce::uint32 flashUntil = 0;
+    bool dropZoneVisible = false;
+
+    bs::Guide guide;
     juce::TooltipWindow tooltips { this, 700 };
 
-    juce::String statusText;
-    juce::Colour statusColour;
     juce::String hoverHelp;
     int lastSessionVersion = -1;
 

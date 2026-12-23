@@ -8,77 +8,72 @@ namespace bs
 
 namespace
 {
-    constexpr float minDb = -48.0f;
+    constexpr float minDb = -60.0f, maxDb = 3.0f;
+    constexpr int holdFor = 45;              // fotogramas que se queda el numero (1,5 s)
 
-    float toMeter (float gain)
+    float toMeter (float db)    { return juce::jlimit (0.0f, 1.0f, (db - minDb) / (maxDb - minDb)); }
+    float toDb (float level)    { return minDb + level * (maxDb - minDb); }
+
+    // Los mismos avisos que en el resto de la familia: amarillo desde -6 dB, rojo al llegar a 0
+    juce::Colour colourFor (float db)
     {
-        const float db = juce::Decibels::gainToDecibels (gain, minDb);
-        return juce::jlimit (0.0f, 1.0f, (db - minDb) / -minDb);
+        return db > -0.1f ? Palette::danger : db > -6.0f ? Palette::warning : Palette::good;
     }
 }
 
 void LevelMeter::Channel::push (float peak)
 {
-    const float target = toMeter (peak);
+    const float db = juce::Decibels::gainToDecibels (peak, -100.0f);
 
-    // Sube al instante, baja con suavidad (~20 dB por segundo a 30 fps).
-    level = target > level ? target : juce::jmax (target, level - 0.014f);
+    // Sube al instante y baja con suavidad (unos 26 dB por segundo a 30 fotogramas)
+    level = juce::jmax (toMeter (db), level - 0.014f);
 
-    if (target >= hold) { hold = target; holdFrames = 23; }
-    else if (--holdFrames < 0) hold = juce::jmax (level, hold - 0.02f);
-
-    if (peak >= 0.999f) clipped = true;
+    if (db >= peakDb)            { peakDb = db; holdFrames = holdFor; }
+    else if (--holdFrames < 0)   { peakDb = db; holdFrames = 0; }
 }
 
 void LevelMeter::setLevels (float inputPeak, float outputPeak)
 {
-    const auto before = std::make_tuple (in.level, in.hold, out.level, out.hold, in.clipped, out.clipped);
+    const auto shown = [this] { return std::make_tuple (in.level, juce::roundToInt (in.peakDb * 10.0f), out.level, juce::roundToInt (out.peakDb * 10.0f)); };
+    const auto before = shown();
     in.push (inputPeak);
     out.push (outputPeak);
 
-    if (before != std::make_tuple (in.level, in.hold, out.level, out.hold, in.clipped, out.clipped))
+    if (before != shown())
         repaint();
 }
 
 void LevelMeter::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat();
-    const auto labels = r.removeFromBottom (11.0f);
-    const float barWidth = (r.getWidth() - 3.0f) * 0.5f;
+    const auto bounds = getLocalBounds().toFloat();
+    const float rowHeight = bounds.getHeight() * 0.5f;
+    int row = 0;
 
-    auto drawBar = [&] (juce::Rectangle<float> bar, const Channel& c)
+    for (const auto* c : { &in, &out })
     {
-        g.setColour (Palette::panel.darker (0.3f));
-        g.fillRoundedRectangle (bar, 2.0f);
+        auto r = bounds.withHeight (rowHeight).translated (0.0f, rowHeight * (float) row);
 
-        // Degradado: verde-cian abajo, ambar a -6 dB, rojo arriba.
-        const auto fill = bar.withTop (bar.getBottom() - bar.getHeight() * c.level);
-        juce::ColourGradient grad (Palette::accent, bar.getX(), bar.getBottom(), Palette::record, bar.getX(), bar.getY(), false);
-        grad.addColour (0.75, juce::Colour (0xffffc24d));
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (fill, 2.0f);
+        g.setColour (Palette::dim);
+        g.setFont (capsFont (10.0f));
+        g.drawFittedText (row == 0 ? "ENTRADA" : "SALIDA", r.removeFromLeft (56.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
 
-        if (c.hold > 0.01f)
+        const auto readout = r.removeFromRight (56.0f);
+        const auto bar = r.withSizeKeepingCentre (r.getWidth(), 7.0f);
+        g.setColour (Palette::well);
+        g.fillRoundedRectangle (bar, 3.5f);
+
+        if (c->level > 0.0f)
         {
-            const float y = bar.getBottom() - bar.getHeight() * c.hold;
-            g.setColour (Palette::text.withAlpha (0.85f));
-            g.fillRect (bar.getX(), y - 1.0f, bar.getWidth(), 1.5f);
+            g.setColour (colourFor (toDb (c->level)));
+            g.fillRoundedRectangle (bar.withWidth (juce::jmax (7.0f, bar.getWidth() * c->level)), 3.5f);
         }
 
-        if (c.clipped)
-        {
-            g.setColour (Palette::record);
-            g.fillRoundedRectangle (bar.withHeight (3.0f), 1.0f);
-        }
-    };
-
-    drawBar (r.withWidth (barWidth), in);
-    drawBar (r.withTrimmedLeft (barWidth + 3.0f), out);
-
-    g.setColour (Palette::textDim);
-    g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
-    g.drawText ("IN", labels.withWidth (barWidth + 1.5f), juce::Justification::centred, false);
-    g.drawText ("OUT", labels.withTrimmedLeft (barWidth + 1.5f), juce::Justification::centred, false);
+        g.setColour (c->peakDb > -0.1f ? Palette::danger : Palette::text);
+        g.setFont (uiFont (11.5f, true));
+        g.drawFittedText (c->peakDb <= minDb ? u8 ("−∞ dB") : juce::String (c->peakDb, 1) + " dB", readout.toNearestInt(),
+                          juce::Justification::centredRight, 1, 0.7f);
+        ++row;
+    }
 }
 
 } // namespace bs

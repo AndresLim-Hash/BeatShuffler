@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>BeatShuffler — Guía rápida</title><link rel="stylesheet" href="estilo.css"></head><body>
+<section class="portada">
+  <div class="franja"></div><div class="marco"></div>
+  <div class="sello">BLACKPANDA · EFECTO VST3 · AU</div>
+  <h1>BeatShuffler<b>Guía rápida</b></h1>
+  <p class="bajada">De un loop de batería a un patrón nuevo con los mismos sonidos, y de ahí a tu DAW. En cinco minutos.</p>
+  <img class="captura" src="capturas/onda.png" alt="La ventana de BeatShuffler con un patrón">
+  <div class="pie"><span>Versión 0.1</span><span>Para la referencia completa: BeatShuffler — Guía completa</span></div>
+</section>
+<nav class="indice"><h2 id="indice">Contenido</h2><ol><!--INDICE--></ol>
+<h3>Para qué sirve</h3>
+<p>Tienes una batería que te gusta cómo suena, pero no lo que toca. BeatShuffler la graba, reconoce cada golpe y te deja cambiar el ritmo: a mano,
+golpe a golpe, o tirando un dado que conoce decenas de géneros. Los sonidos siguen siendo los tuyos.</p>
+<div class="flujo"><div style="border-color:var(--naranja)"><b>Graba</b>La pista o un clip que sueltes.</div><i>→</i><div style="border-color:var(--turquesa)"><b>Separa</b>Lo que suena a la vez.</div><i>→</i><div style="border-color:var(--violeta)"><b>Reordena</b>Con el dado o a mano.</div><i>→</i><div style="border-color:var(--plata)"><b>Llévatelo</b>Audio, MIDI o stems.</div></div>
+<div class="caja prueba"><span class="et">También dentro del plugin</span><p>La primera vez se abre un <strong>tour</strong> de bienvenida. El botón <kbd>?</kbd> de la cabecera
+lo repite cuando quieras y abre la <strong>guía rápida</strong> sobre la propia ventana; el <kbd>?</kbd> de cada sección explica solo esa sección.</p></div></nav>
+
+<h2 class="cap" id="grabar"><span class="n">1</span>Graba una batería</h2>
+<p class="entradilla">BeatShuffler es un efecto: ponlo en la pista donde suena la batería.</p>
+<ol class="pasos">
+<li>Inserta BeatShuffler en la pista de la batería. <span class="res">Al darle a Play, el medidor ENTRADA se mueve.</span></li>
+<li>En <span class="tab">GRABAR</span> elige <span class="ctl">4</span> compases.</li>
+<li>Pulsa el <span class="ctl">botón rojo</span> y dale a Play en el DAW. <span class="res">Arriba pone ARMADO; en el siguiente compás empieza y pone GRABANDO.</span></li>
+<li>Espera a que acabe. <span class="res">Para solo, analiza los golpes y los enseña abajo.</span></li>
+</ol>
+<figure class="anotada"><img src="capturas/onda.png" alt="La ventana con un patrón recién grabado">
+<!--MARCAS estado:1:i medidores:2:i grabar:3:4,62 compases:4:i separar:5:i escuchar:6:i dado:7:4,66 patron:8 audio:9:i-->
+<figcaption>1 En qué está el plugin · 2 Entrada y salida · 3 Grabar · 4 Compases · 5 Separar capas · 6 Qué suena · 7 El dado · 8 Tu patrón · 9 Lo que se arrastra al DAW.</figcaption></figure>
+<div class="caja consejo"><span class="et">¿Ya tienes el loop en un archivo?</span><p>Suelta el WAV, AIFF, FLAC u OGG en cualquier parte de la ventana. Si el nombre lleva el tempo («Loop_92.wav»), lo usa.</p></div>
+
+<h2 class="cap" id="separar"><span class="n">2</span>Separa y compara</h2>
+<p class="entradilla">Un kick con un hat encima es un solo sonido hasta que se separa.</p>
+<table><thead><tr><th>Modo</th><th>Qué hace</th><th>Para</th></tr></thead><tbody>
+<tr><td class="m">NO</td><td>Deja cada golpe entero</td><td>Cambiar solo el orden</td></tr>
+<tr><td class="m">FAST</td><td>Separa al instante lo que suena a la vez</td><td>Probar ideas</td></tr>
+<tr><td class="m">HQ</td><td>Saca cada instrumento a su pista; tarda unos segundos</td><td>El resultado final y los stems</td></tr>
+<tr><td class="m">STEM</td><td>No separa: la pista ya es un solo instrumento</td><td>Una caja o unos toms sueltos</td></tr>
+</tbody></table>
+<ol class="pasos">
+<li>Pulsa <span class="ctl">HQ</span> y espera a que arriba deje de poner ANALIZANDO.</li>
+<li>En <span class="tab">ESCUCHAR</span>, cambia entre <span class="ctl">Tu patrón</span> y <span class="ctl">La entrada</span>. <span class="res">Todavía suenan igual: es tu batería, lista para moverla.</span></li>
+</ol>
+
+<h2 class="cap sigue" id="reordenar"><span class="n">3</span>Dale la vuelta</h2>
+<ol class="pasos">
+<li>En <span class="tab">DADO</span> deja <span class="ctl">Variación</span>, elige un <span class="ctl">Género</span> y pulsa el dado. <span class="res">El patrón cambia y los sonidos no.</span></li>
+<li>¿Te gusta el kick? Pulsa <strong>Kick</strong> en la fila de instrumentos. <span class="res">Se cierra su candado y el dado ya no lo toca.</span></li>
+<li>Vuelve a tirar, o pide cuatro propuestas con <kbd>Mayús</kbd> + clic.</li>
+<li>Remata a mano: arrastra un golpe para moverlo, con <kbd>Alt</kbd> para duplicarlo, con <kbd>Mayús</kbd> para su volumen. Doble clic lo borra.</li>
+</ol>
+<figure class="chica"><img src="capturas/propuestas.png" alt="Cuatro propuestas del dado sobre los carriles"><figcaption>Cuatro propuestas en la vista de carriles: cada letra suena al pulsarla y OK se queda con ella. La zona marcada es lo único que cambia.</figcaption></figure>
+
+<h2 class="cap" id="llevar"><span class="n">4</span>Llévatelo al DAW</h2>
+<p>Las fichas de abajo se arrastran como archivos del explorador. Todo dura exactamente lo que el loop.</p>
+<table><thead><tr><th>Quieres…</th><th>Arrastra</th></tr></thead><tbody>
+<tr><td class="m">El patrón nuevo, tal como suena</td><td><span class="ctl">Audio</span> a una pista de audio</td></tr>
+<tr><td class="m">Mezclar cada instrumento aparte</td><td><span class="ctl">Stems</span>. En Ableton, mantén <kbd>Ctrl</kbd> al soltar: una pista por instrumento</td></tr>
+<tr><td class="m">Cambiar los sonidos</td><td><span class="ctl">MIDI</span> a un Drum Rack</td></tr>
+<tr><td class="m">Doblar la batería original</td><td><span class="ctl">MIDI original</span></td></tr>
+<tr><td class="m">Guardarlo todo</td><td><span class="ctl">Exportar todo…</span> y elige una carpeta</td></tr>
+</tbody></table>
+
+<h2 class="cap sigue" id="ayuda"><span class="n">5</span>Si algo no va</h2>
+<table><thead><tr><th>Qué pasa</th><th>Qué mirar</th></tr></thead><tbody>
+<tr><td class="m">ENTRADA no se mueve</td><td>BeatShuffler tiene que estar en la pista de la batería, y el DAW sonando.</td></tr>
+<tr><td class="m">Se queda en ARMADO</td><td>Falta darle a Play: empieza en el siguiente compás.</td></tr>
+<tr><td class="m">Faltan hats flojos</td><td>Sube la <span class="ctl">Sensibilidad</span>. Vuelve a analizar y deja el patrón como el original.</td></tr>
+<tr><td class="m">Un golpe es otro instrumento</td><td>Clic derecho en el golpe y dile qué es. Lo recuerda para la próxima vez.</td></tr>
+<tr><td class="m">Oigo la batería original</td><td>En ESCUCHAR, pulsa <span class="ctl">Tu patrón</span>.</td></tr>
+<tr><td class="m">El dado no cambia nada</td><td>Mira si hay candados cerrados o una zona marcada. <kbd>Esc</kbd> quita la zona.</td></tr>
+<tr><td class="m">Se lee mal con mucha luz</td><td>Botón <kbd>?</kbd>, <strong>Modo día</strong>.</td></tr>
+</tbody></table>
+</body></html>

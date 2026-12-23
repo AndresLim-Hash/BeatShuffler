@@ -42,26 +42,23 @@ void DragChip::mouseDrag (const juce::MouseEvent& e)
 
 void DragChip::paint (juce::Graphics& g)
 {
-    const auto r = getLocalBounds().toFloat().reduced (2.0f);
-    const bool hot = isMouseOver() || dragging;
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const bool hot = (isMouseOver() || dragging) && isEnabled();
     const float alpha = isEnabled() ? 1.0f : 0.35f;
+    const auto tint = Palette::live (colour);
 
-    if (hot && isEnabled())
-        for (int i = 3; i > 0; --i)
-        {
-            g.setColour (colour.withAlpha (0.07f));
-            g.fillRoundedRectangle (r.expanded ((float) i), 9.0f + (float) i);
-        }
+    g.setColour (tint.withAlpha ((hot ? 0.30f : 0.14f) * alpha));
+    g.fillRoundedRectangle (r, 7.0f);
+    g.setColour (tint.withAlpha ((hot ? 0.95f : 0.6f) * alpha));
+    g.drawRoundedRectangle (r, 7.0f, 1.0f);
 
-    g.setGradientFill (juce::ColourGradient (colour.withAlpha ((hot ? 0.32f : 0.18f) * alpha), r.getX(), r.getY(),
-                                             colour.withAlpha ((hot ? 0.16f : 0.07f) * alpha), r.getX(), r.getBottom(), false));
-    g.fillRoundedRectangle (r, 9.0f);
-    g.setColour (colour.withAlpha ((hot ? 0.95f : 0.55f) * alpha));
-    g.drawRoundedRectangle (r, 9.0f, 1.2f);
+    // El agarre: se arrastra
+    for (int row = 0; row < 4; ++row)
+        g.fillEllipse (r.getX() + 6.0f, r.getCentreY() - 7.5f + 4.4f * (float) row, 2.2f, 2.2f);
 
     // Icono
-    const auto iconArea = r.withWidth (r.getHeight()).reduced (r.getHeight() * 0.22f);
-    g.setColour (colour.withAlpha (alpha));
+    const auto iconArea = r.withTrimmedLeft (10.0f).withWidth (r.getHeight()).reduced (r.getHeight() * 0.25f);
+    g.setColour (tint.withAlpha (alpha));
 
     switch (icon)
     {
@@ -103,13 +100,13 @@ void DragChip::paint (juce::Graphics& g)
     }
 
     // Texto
-    auto text = r.withTrimmedLeft (r.getHeight() * 0.9f).reduced (2.0f, 4.0f);
+    auto text = r.withTrimmedLeft (r.getHeight() + 9.0f).withTrimmedRight (4.0f).reduced (0.0f, 3.0f);
     g.setColour (Palette::text.withAlpha (alpha));
-    g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
-    g.drawText (title, text.removeFromTop (text.getHeight() * 0.55f), juce::Justification::bottomLeft, false);
-    g.setColour (Palette::textDim.withAlpha (alpha));
-    g.setFont (juce::FontOptions (10.0f));
-    g.drawText (dragging ? juce::String ("Suelta en el DAW") : subtitle, text, juce::Justification::topLeft, false);
+    g.setFont (uiFont (13.0f, true));
+    g.drawFittedText (title, text.removeFromTop (text.getHeight() * 0.54f).toNearestInt(), juce::Justification::bottomLeft, 1, 0.8f);
+    g.setColour (Palette::dim.withAlpha (alpha));
+    g.setFont (uiFont (11.0f));
+    g.drawFittedText (dragging ? juce::String ("Suelta en el DAW") : subtitle, text.toNearestInt(), juce::Justification::topLeft, 1, 0.7f);
 }
 
 } // namespace bs

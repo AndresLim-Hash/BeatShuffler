@@ -33,6 +33,10 @@ Esto encuentra más golpes, pero no los separa mejor: una caja recuperada bajo u
 2. **Beat This!** para el tempo, **Bungee** para los huecos al bajar el tempo y **CLAP**.
 3. **Separador nuevo** guiado por los golpes detectados. Es lo que arreglaría las cajas flojas, y necesita tu material (fase 3).
 
+## Diciembre: la interfaz de la familia
+
+BeatShuffler lleva ya el estilo de Reanima y apeSCape: los mismos colores y letra, modo noche y modo día (sustituyen a los cuatro temas), tour de bienvenida, guía rápida sobre la ventana, guía de cada sección y dos manuales en PDF que se abren desde el botón **?**. Falta que lo uses tú: ninguna prueba dice si se entiende a la primera.
+
 ## Fase 1: escuchar lo que hay (tú, una o dos sesiones)
 
 Sin esto todo lo demás va a ciegas: hasta hoy nada se ha escuchado.

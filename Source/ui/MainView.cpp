@@ -4,24 +4,57 @@
 #include "ui/Logo.h"
 #include "export/Exporter.h"
 
-using bs::Palette::accent;
-using bs::Palette::textDim;
+using bs::u8;
+namespace Palette = bs::Palette;
 
 namespace
 {
-    constexpr int headerHeight = 64;
-    constexpr int controlsHeight = 92;
-    constexpr int generatorHeight = 86;
-    constexpr int toolbarHeight = 46;
-    constexpr int exportHeight = 52;
-    constexpr int panelGap = 6;
+    // La ventana, de arriba abajo
+    constexpr int margin = 10, gap = 6;
+    constexpr int headerHeight = 56, rowHeight = 108, exportHeight = 54, footerHeight = 24;
+    constexpr int titleHeight = 28;          // titulo de un panel
+    constexpr int captionHeight = 17;        // nombre encima de un control y valor debajo
 
-    void styleCaption (juce::Label& l, const juce::String& text)
+    void setUpLabel (juce::Label& l, const juce::String& text, juce::Justification justification = juce::Justification::centred, bool isValue = false)
     {
         l.setText (text, juce::dontSendNotification);
-        l.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-        l.setColour (juce::Label::textColourId, textDim);
-        l.setJustificationType (juce::Justification::centred);
+        l.setFont (bs::labelFont (isValue ? 12.5f : 12.0f, isValue));
+        l.setJustificationType (justification);
+        l.setBorderSize ({});
+        l.setMinimumHorizontalScale (0.7f);
+        l.setInterceptsMouseClicks (false, false);
+    }
+
+    void setUpKnob (juce::Slider& s, double low, double high, double centre)
+    {
+        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        s.setRange (low, high, 0.01);
+        s.setDoubleClickReturnValue (true, centre);
+    }
+
+    void tint (juce::Button& b, juce::Colour colour)
+    {
+        b.setColour (juce::TextButton::buttonOnColourId, colour.withAlpha (0.18f));
+        b.setColour (juce::TextButton::textColourOnId, colour);
+    }
+
+    juce::String percent (double v)    { return juce::String (juce::roundToInt (v * 100.0)) + " %"; }
+
+    /** Que hace cada modo de separacion, para leerlo sin pasar el raton. */
+    juce::String describeSeparation (bs::SeparationMode m)
+    {
+        switch (m)
+        {
+            case bs::SeparationMode::Off:   return u8 ("No separa: dos instrumentos a la vez son un solo golpe.");
+            case bs::SeparationMode::Fast:  return u8 ("Al instante: separa lo que suena a la vez con tus propios golpes.");
+            case bs::SeparationMode::HQ:    return bs::StemSeparator::isModelAvailable()
+                                                       ? u8 ("La mejor calidad: cada instrumento, en su pista completa.")
+                                                       : u8 ("Falta el archivo del modelo: se usará FAST.");
+            case bs::SeparationMode::Stem:  return u8 ("La pista ya es un solo instrumento: no separa nada.");
+            case bs::SeparationMode::Count: break;
+        }
+        return {};
     }
 
     /** La ruta de un archivo que llega como texto (una ruta normal o "file:///C:/loop.wav"). */
@@ -46,22 +79,41 @@ namespace
 BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     : processor (p), patternView (p)
 {
-    bs::applyTheme (bs::UserSettings::get().getTheme());
-    lookAndFeel.refreshColours();
+    if (Palette::isDayMode() != bs::UserSettings::get().isDayMode())
+        Palette::setDayMode (bs::UserSettings::get().isDayMode());
     setLookAndFeel (&lookAndFeel);
     setWantsKeyboardFocus (true);
 
     // --- Cabecera ------------------------------------------------------------
     settingsButton.onClick = [this] { showSettingsMenu(); };
-    helpButton.onClick = [this] { showGuide(); };
+    helpButton.onClick = [this] { showHelpMenu(); };
+    status.setTooltip (u8 ("En qué está el plugin ahora mismo."));
+    meter.setTooltip (u8 ("El pico de lo que entra de la pista y de lo que sale del plugin: amarillo desde −6 dB, rojo al llegar a 0. "
+                          "El número es el máximo reciente. Un clic lo pone a cero."));
+    addAndMakeVisible (status);
+    addAndMakeVisible (meter);
     addAndMakeVisible (settingsButton);
     addAndMakeVisible (helpButton);
 
-    // --- Grabacion -----------------------------------------------------------
-    recordButton.setTooltip ("Grabar: pulsa y dale a Play en el DAW. Empieza en el siguiente compas. "
-                             "Otro clic cancela.");
-    meter.setTooltip ("Nivel: IN = lo que entra de la pista; OUT = lo que sale del plugin");
-    addAndMakeVisible (meter);
+    for (int i = 0; i < numSections; ++i)
+    {
+        auto& dot = helpDots[(size_t) i];
+        dot.setTooltip (u8 ("Guía de ") + sectionName ((Section) i) + u8 (": para qué sirve y cómo se usa cada control, paso a paso. "
+                                                                         "No cambia ningún ajuste. Otro clic la cierra."));
+        dot.onClick = [this, i]
+        {
+            const auto section = (Section) i;
+            if (guide.isRunning() && guide.tourName() == u8 ("Guía: ") + sectionName (section))
+                guide.stop();
+            else
+                startSectionGuide (section);
+        };
+        addAndMakeVisible (dot);
+    }
+
+    // --- Grabar --------------------------------------------------------------
+    recordButton.setTooltip (u8 ("Graba la batería que suena en la pista. Púlsalo y dale a Play en el DAW: empieza en el siguiente compás y para solo. "
+                                 "Otro clic lo cancela."));
     recordButton.onClick = [this]
     {
         const auto state = processor.getRecorder().getState();
@@ -79,54 +131,32 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     {
         auto& b = barButtons[i];
         b.setButtonText (juce::String (barOptions[i]));
-        b.setTooltip ("Grabar " + juce::String (barOptions[i]) + " compases");
+        b.setTooltip ("Graba " + juce::String (barOptions[i]) + u8 (" compases. Elígelo antes de grabar: la grabación ya hecha no cambia."));
         b.onClick = [this, i] { processor.setBars (barOptions[i]); updateBarButtons(); };
         addAndMakeVisible (b);
     }
-    styleCaption (barsLabel, "COMPASES");
+    setUpLabel (barsLabel, "Compases");
     addAndMakeVisible (barsLabel);
 
-    sensitivity.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    sensitivity.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    sensitivity.setRange (0.0, 1.0, 0.01);
+    setUpKnob (sensitivity, 0.0, 1.0, 0.5);
     sensitivity.setValue (processor.getSensitivity(), juce::dontSendNotification);
-    sensitivity.setDoubleClickReturnValue (true, 0.5);
-    sensitivity.setTooltip ("Sensibilidad: lo suave que puede ser un golpe para detectarlo.\n"
-                            "Mas alta: tambien hats suaves y notas fantasma. Mas baja: solo los golpes claros.\n"
-                            "Al cambiarla se vuelve a analizar la grabacion y el patron vuelve al original. Doble clic: centro.");
+    sensitivity.setTooltip (u8 ("Lo suave que puede ser un golpe para contar. Más alta: también hats flojos y notas fantasma. "
+                                "Más baja: solo los golpes claros. Al cambiarla se vuelve a analizar y el patrón vuelve al original. "
+                                "Doble clic: el centro."));
     sensitivity.onDragEnd = [this] { processor.setSensitivity ((float) sensitivity.getValue()); };
     sensitivity.onValueChange = [this]
     {
+        sensitivityValue.setText (percent (sensitivity.getValue()), juce::dontSendNotification);
         if (! sensitivity.isMouseButtonDown())
             processor.setSensitivity ((float) sensitivity.getValue());
     };
     addAndMakeVisible (sensitivity);
-    styleCaption (sensitivityLabel, "SENSIBILIDAD");
+    setUpLabel (sensitivityLabel, "Sensibilidad");
+    setUpLabel (sensitivityValue, percent (sensitivity.getValue()), juce::Justification::centred, true);
     addAndMakeVisible (sensitivityLabel);
+    addAndMakeVisible (sensitivityValue);
 
-    outputKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    outputKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    outputAttachment = std::make_unique<juce::SliderParameterAttachment> (processor.getOutputParameter(), outputKnob);
-    outputKnob.setDoubleClickReturnValue (true, 0.0);
-    outputKnob.setTooltip ("Salida: volumen de lo que sale del plugin y de lo que exportas. Doble clic: 0 dB.\n"
-                           "Fuera de 0 dB los stems exportados dejan de sumar la grabacion.");
-    outputKnob.onValueChange = [this]
-    {
-        outputLabel.setText ("SALIDA " + processor.getOutputParameter().getCurrentValueAsText(), juce::dontSendNotification);
-    };
-    addAndMakeVisible (outputKnob);
-    styleCaption (outputLabel, "SALIDA " + processor.getOutputParameter().getCurrentValueAsText());
-    addAndMakeVisible (outputLabel);
-
-    listenPattern.setTooltip ("NUEVO: escuchar tu patron editado, a tempo con el DAW");
-    listenInput.setTooltip ("ENTRADA: escuchar la pista original, sin cambios");
-    listenPattern.onClick = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Pattern); updateListenButtons(); };
-    listenInput.onClick   = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Input);   updateListenButtons(); };
-    addAndMakeVisible (listenPattern);
-    addAndMakeVisible (listenInput);
-    styleCaption (listenLabel, "ESCUCHAR");
-    addAndMakeVisible (listenLabel);
-
+    // --- Separar capas -------------------------------------------------------
     for (int m = 0; m < (int) bs::SeparationMode::Count; ++m)
     {
         auto& b = separationButtons[(size_t) m];
@@ -134,16 +164,46 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         b.onClick = [this, m] { processor.setSeparation ((bs::SeparationMode) m); updateSeparationButtons(); };
         addAndMakeVisible (b);
     }
-    separationButtons[0].setTooltip ("NO: no separa. Si dos instrumentos suenan a la vez (kick + hat), quedan como un solo golpe");
-    separationButtons[1].setTooltip ("FAST: separa los instrumentos que suenan a la vez (kick + hat, caja + crash) usando los golpes limpios de tu grabacion. Al instante");
+    separationButtons[0].setTooltip (u8 ("No separa nada. Si el kick y el hat suenan a la vez, quedan juntos en un solo golpe y se mueven juntos."));
+    separationButtons[1].setTooltip (u8 ("Separa los instrumentos que suenan a la vez (kick con hat, caja con crash) usando los golpes limpios de tu "
+                                         "propia grabación. Es inmediato. Al cambiar de modo se vuelve a analizar."));
     separationButtons[2].setTooltip (bs::StemSeparator::isModelAvailable()
-        ? "HQ: separa con nuestra red neuronal cada instrumento en su pista (kick, caja, toms, hat y platos) a lo largo de todo el loop. La mejor calidad; tarda menos de lo que dura la grabacion"
-        : "HQ: falta el archivo del modelo (htdemucs_drums.bsnn). Se usara FAST");
-    separationButtons[3].setTooltip ("STEM: la pista es un solo instrumento (solo caja, solo toms, solo hats...). No separa y todos los golpes son de ese instrumento");
-    styleCaption (separationLabel, "SEPARAR CAPAS");
-    addAndMakeVisible (separationLabel);
+        ? u8 ("Una red neuronal saca cada instrumento a su pista a lo largo de todo el loop: kick, caja, toms, hats y platos. "
+              "Es la mejor calidad y tarda unos segundos; el progreso se ve arriba.")
+        : u8 ("La mejor calidad, pero falta su archivo (htdemucs_drums.bsnn) dentro del plugin. Mientras tanto se usa FAST."));
+    separationButtons[3].setTooltip (u8 ("Para una pista que ya es un solo instrumento: solo caja, solo toms, solo hats. No separa, y todos los golpes "
+                                         "son de ese instrumento."));
+    setUpLabel (separationText, {}, juce::Justification::topLeft);
+    addAndMakeVisible (separationText);
 
-    // --- Generador -----------------------------------------------------------
+    // --- Escuchar ------------------------------------------------------------
+    listenPattern.setButtonText (u8 ("Tu patrón"));
+    listenPattern.setTooltip (u8 ("Suena tu patrón editado, a tempo con el DAW. La pista original se calla."));
+    listenInput.setTooltip (u8 ("Suena la pista tal como llega, sin cambios. Sirve para comparar con el original y para grabar otra vez."));
+    listenPattern.onClick = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Pattern); updateListenButtons(); };
+    listenInput.onClick   = [this] { processor.setListenMode (BeatShufflerProcessor::ListenMode::Input);   updateListenButtons(); };
+    addAndMakeVisible (listenPattern);
+    addAndMakeVisible (listenInput);
+    setUpLabel (listenLabel, u8 ("Qué suena"));
+    addAndMakeVisible (listenLabel);
+
+    outputKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    outputKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    outputAttachment = std::make_unique<juce::SliderParameterAttachment> (processor.getOutputParameter(), outputKnob);
+    outputKnob.setDoubleClickReturnValue (true, 0.0);
+    outputKnob.setTooltip (u8 ("El volumen de lo que sale del plugin y de lo que exportas. El DAW lo puede automatizar. Doble clic: 0 dB.\n"
+                               "Fuera de 0 dB, los stems exportados ya no suman la grabación."));
+    outputKnob.onValueChange = [this]
+    {
+        outputValue.setText (processor.getOutputParameter().getCurrentValueAsText(), juce::dontSendNotification);
+    };
+    addAndMakeVisible (outputKnob);
+    setUpLabel (outputLabel, "Salida");
+    setUpLabel (outputValue, processor.getOutputParameter().getCurrentValueAsText(), juce::Justification::centred, true);
+    addAndMakeVisible (outputLabel);
+    addAndMakeVisible (outputValue);
+
+    // --- Dado ----------------------------------------------------------------
     dice.onRoll = [this] { processor.rollDice(); };
     dice.onCandidates = [this] { processor.makeCandidates (4); };
     addAndMakeVisible (dice);
@@ -155,22 +215,22 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         b.onClick = [this, m] { changeGenerator ([m] (auto& s) { s.mode = (bs::GenMode) m; }); };
         addAndMakeVisible (b);
     }
-    modeButtons[0].setTooltip ("VARIACION: cambia el ritmo del patron. Con un genero, sigue sus ritmos tipicos");
-    modeButtons[1].setTooltip ("FILL: crea un fill al final de la zona (o del loop), solo con los instrumentos que grabaste");
-    modeButtons[2].setTooltip ("CAOS: mezcla los golpes libremente, sin reglas de genero");
-    styleCaption (modeLabel, "MODO");
+    modeButtons[0].setTooltip (u8 ("El dado cambia el ritmo de tu patrón. Con un género elegido, sigue sus ritmos típicos; sin género, parte de lo que grabaste."));
+    modeButtons[1].setTooltip (u8 ("El dado crea un fill al final de la zona, o del loop si no hay zona. El resto del patrón no cambia."));
+    modeButtons[2].setTooltip (u8 ("El dado mezcla los golpes con libertad, sin seguir ningún género. Para romper la rutina."));
+    setUpLabel (modeLabel, "Modo");
     addAndMakeVisible (modeLabel);
 
     {
         juce::String section;
         for (int s = 0; s < (int) bs::StyleId::Count; ++s)
         {
-            const auto& st = bs::getStyle ((bs::StyleId) s);
+            const auto category = u8 (bs::getStyle ((bs::StyleId) s).category);
             if (bs::getPendingReason ((bs::StyleId) s) != nullptr)
                 continue;
-            if (section != st.category && juce::String (st.category).isNotEmpty())
+            if (section != category && category.isNotEmpty())
             {
-                section = st.category;
+                section = category;
                 styleBox.addSectionHeading (section);
             }
             styleBox.addItem (bs::getStyleName ((bs::StyleId) s), s + 1);
@@ -178,7 +238,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
         // Pendientes de investigacion: al final y desactivados (un proyecto que ya los usa
         // los sigue mostrando y funcionando; no se pueden elegir de nuevo).
-        styleBox.addSectionHeading ("Pendientes de investigacion");
+        styleBox.addSectionHeading (u8 ("Pendientes de investigación"));
         for (int s = 0; s < (int) bs::StyleId::Count; ++s)
             if (bs::getPendingReason ((bs::StyleId) s) != nullptr)
             {
@@ -186,71 +246,74 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
                 styleBox.setItemEnabled (s + 1, false);
             }
     }
-    styleBox.setTooltip ("Genero: el estilo que sigue el dado en VARIACION y FILL. Sin genero: variaciones de lo que grabaste. CAOS no lo usa");
+    styleBox.setTooltip (u8 ("El estilo que sigue el dado: sus ritmos, sus fills y su percusión. «Sin género» hace variaciones de lo que grabaste. "
+                             "Solo actúa en Variación y Fill."));
     styleBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.style = (bs::StyleId) (styleBox.getSelectedId() - 1); }); };
     addAndMakeVisible (styleBox);
-    styleCaption (styleLabel, "GENERO");
+    setUpLabel (styleLabel, u8 ("Género"));
     addAndMakeVisible (styleLabel);
 
-    intensity.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    intensity.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    intensity.setRange (0.0, 1.0, 0.01);
-    intensity.setDoubleClickReturnValue (true, 0.5);
-    intensity.setTooltip ("Intensidad: cuanto cambia cada tirada. Baja: cerca de lo que grabaste. Alta: mas cambios, adornos y fills mas largos.\n"
-                          "En FILL: lo complejo del fill. En CAOS: cuantos golpes se mueven. Sin genero: cuanto se mezcla con otros estilos");
+    setUpKnob (intensity, 0.0, 1.0, 0.5);
+    intensity.setTooltip (u8 ("Cuánto cambia cada tirada. Baja: cerca de lo que tenías. Alta: más cambios, más adornos y fills más largos. "
+                              "En Caos, cuántos golpes se mueven. Doble clic: 50 %."));
     intensity.onValueChange = [this] { changeGenerator ([this] (auto& s) { s.intensity = (float) intensity.getValue(); }); };
     addAndMakeVisible (intensity);
-    styleCaption (intensityLabel, "INTENSIDAD");
+    setUpLabel (intensityLabel, "Intensidad");
+    setUpLabel (intensityValue, {}, juce::Justification::centred, true);
     addAndMakeVisible (intensityLabel);
+    addAndMakeVisible (intensityValue);
 
     for (int f = 0; f < (int) bs::FillLength::Count; ++f)
         fillBox.addItem (bs::getFillLengthName ((bs::FillLength) f), f + 1);
-    fillBox.setTooltip ("Duracion del fill, al final de la zona (o del loop)");
+    fillBox.setTooltip (u8 ("Lo que dura el fill, contado desde el final de la zona (o del loop) hacia atrás. Solo actúa en el modo Fill."));
     fillBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.fillLength = (bs::FillLength) (fillBox.getSelectedId() - 1); }); };
     addAndMakeVisible (fillBox);
-    styleCaption (fillLabel, "FILL");
+    setUpLabel (fillLabel, u8 ("Duración del fill"));
     addAndMakeVisible (fillLabel);
 
     for (int t = 0; t < (int) bs::TomSource::Count; ++t)
         tomBox.addItem (bs::getTomSourceName ((bs::TomSource) t), t + 1);
-    tomBox.setTooltip ("Toms de los fills si tu loop no tiene: Creados suena a tu caja y tu kick; los demas son baterias sampleadas. Si tu loop ya tiene toms, se usan los tuyos");
+    tomBox.setTooltip (u8 ("De dónde salen los toms de los fills cuando tu loop no tiene: «Creados» nace de tu caja y tu kick; los demás son baterías "
+                           "sampleadas. Si tu loop ya trae toms, se usan los tuyos y esta lista se apaga."));
     tomBox.onChange = [this] { processor.setTomSource ((bs::TomSource) (tomBox.getSelectedId() - 1)); };
     addAndMakeVisible (tomBox);
+    setUpLabel (tomLabel, "Toms");
+    addAndMakeVisible (tomLabel);
 
     for (int source = 0; source < (int) bs::PercSource::Count; ++source)
         if (bs::isPercSourceAvailable ((bs::PercSource) source))
             percBox.addItem (bs::getPercSourceName ((bs::PercSource) source), source + 1);
-    percBox.setTooltip ("Percusion de los generos que la llevan (salsa, cumbia, samba, afro...) si tu loop no tiene: suena en el groove y en los fills.\n"
-                        "Acustica y Maquina son samples; Creada sale de tus sonidos; Apagada la quita");
+    percBox.setTooltip (u8 ("La percusión de los géneros que la llevan (salsa, cumbia, samba, afro…) cuando tu loop no tiene. Acústica y Máquina son "
+                            "samples, Creada sale de tus sonidos y Apagada la quita. No actúa en Caos."));
     percBox.onChange = [this] { processor.setPercSource ((bs::PercSource) (percBox.getSelectedId() - 1)); };
     addAndMakeVisible (percBox);
-    styleCaption (percLabel, "PERCUSION");
+    setUpLabel (percLabel, u8 ("Percusión"));
     addAndMakeVisible (percLabel);
-    styleCaption (tomLabel, "TOMS");
-    addAndMakeVisible (tomLabel);
-
-    for (int bars : { 2, 4, 8, 16 })
-        evolveBox.addItem (juce::String (bars) + " compases", bars);
-    evolveBox.setTooltip ("Cada cuantos compases cambia el patron con EVOLUCIONAR");
-    evolveBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.evolveBars = evolveBox.getSelectedId(); }); };
-    evolveButton.setTooltip ("EVOLUCIONAR: mientras suena, el dado tira solo cada N compases (al empezar el compas)");
-    evolveButton.onClick = [this] { changeGenerator ([] (auto& s) { s.evolve = ! s.evolve; }); };
-    evolveButton.setColour (juce::TextButton::buttonOnColourId, bs::Palette::accent2);
-    addAndMakeVisible (evolveBox);
-    addAndMakeVisible (evolveButton);
-    styleCaption (evolveLabel, "EN DIRECTO");
-    addAndMakeVisible (evolveLabel);
 
     candidatesBar.onAudition = [this] (int i) { processor.auditionCandidate (i); };
     candidatesBar.onAccept = [this] { processor.acceptCandidate(); };
     candidatesBar.onCancel = [this] { processor.cancelCandidates(); };
     addChildComponent (candidatesBar);
 
-    legend.onToggleLock = [this] (bs::DrumClass c) { processor.toggleLock (c); };
+    // --- En directo ----------------------------------------------------------
+    for (int bars : { 2, 4, 8, 16 })
+        evolveBox.addItem (juce::String (bars) + " compases", bars);
+    evolveBox.setTooltip (u8 ("Cada cuántos compases cambia el patrón mientras Evolucionar está encendido."));
+    evolveBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.evolveBars = evolveBox.getSelectedId(); }); };
+    evolveButton.setTooltip (u8 ("Mientras el DAW suena, el dado tira solo: el patrón cambia al empezar un compás, con el modo, el género y la intensidad "
+                                 "del dado. Otro clic lo para y se queda el patrón que suena."));
+    evolveButton.onClick = [this] { changeGenerator ([] (auto& s) { s.evolve = ! s.evolve; }); };
+    addAndMakeVisible (evolveBox);
+    addAndMakeVisible (evolveButton);
+    setUpLabel (evolveLabel, u8 ("El dado, solo"));
+    setUpLabel (evolveBoxLabel, "Cambia cada");
+    addAndMakeVisible (evolveLabel);
+    addAndMakeVisible (evolveBoxLabel);
 
-    // --- Barra de edicion ----------------------------------------------------
-    viewWave.setTooltip ("ONDA: todos los golpes en una sola linea");
-    viewLanes.setTooltip ("CARRILES: una fila por instrumento. Arrastra un golpe a otra fila para cambiarle el instrumento");
+    // --- Patron --------------------------------------------------------------
+    viewWave.setTooltip (u8 ("Todos los golpes en una sola línea, como un sample troceado. Es la vista más cómoda para cambiar el orden."));
+    viewLanes.setTooltip (u8 ("Una fila por instrumento, con su silencio (M), su solo (S) y su candado. Arrastra un golpe a otra fila para cambiarle "
+                              "el instrumento."));
     viewWave.onClick  = [this] { patternView.startViewTransition(); processor.setViewMode (BeatShufflerProcessor::ViewMode::Wave);  updateEditButtons(); patternView.sessionChanged(); };
     viewLanes.onClick = [this] { patternView.startViewTransition(); processor.setViewMode (BeatShufflerProcessor::ViewMode::Lanes); updateEditButtons(); patternView.sessionChanged(); };
     addAndMakeVisible (viewWave);
@@ -258,7 +321,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     for (int d = 0; d < (int) bs::GridDivision::Count; ++d)
         gridBox.addItem (bs::getGridName ((bs::GridDivision) d), d + 1);
-    gridBox.setTooltip ("Rejilla: a que pasos se ajustan los golpes al moverlos");
+    gridBox.setTooltip (u8 ("Los pasos a los que se ajustan los golpes al moverlos a mano. T son tresillos; «Libre» no ajusta nada. "
+                            "No cambia lo que ya está puesto."));
     gridBox.onChange = [this]
     {
         auto g = processor.getGroove();
@@ -267,16 +331,12 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         updateGrooveControls();
     };
     addAndMakeVisible (gridBox);
-    styleCaption (gridLabel, "REJILLA");
-    gridLabel.setJustificationType (juce::Justification::centredRight);
+    setUpLabel (gridLabel, "Rejilla", juce::Justification::centredRight);
     addAndMakeVisible (gridLabel);
 
-    swing.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    swing.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    swing.setRange (0.0, 1.0, 0.01);
-    swing.setDoubleClickReturnValue (true, 0.0);
-    swing.setColour (juce::Slider::rotarySliderFillColourId, bs::Palette::accent2);
-    swing.setTooltip ("Swing: retrasa los contratiempos. 67 % = sensacion de tresillo. Doble clic: 0");
+    setUpKnob (swing, 0.0, 1.0, 0.0);
+    swing.setTooltip (u8 ("Retrasa los contratiempos de todo el patrón. Con 67 % suena a tresillo. Doble clic: 0 %.\n"
+                          "Con la rejilla en 1/4 o 1/8 mueve las corcheas; en las demás, las semicorcheas. No actúa con las rejillas de tresillo (T)."));
     swing.onValueChange = [this]
     {
         auto g = processor.getGroove();
@@ -285,34 +345,37 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
         updateGrooveControls();
     };
     addAndMakeVisible (swing);
-    swingLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-    swingLabel.setColour (juce::Label::textColourId, textDim);
+    setUpLabel (swingLabel, {}, juce::Justification::centredLeft);
     addAndMakeVisible (swingLabel);
 
     undoButton.onClick = [this] { processor.undo(); };
     redoButton.onClick = [this] { processor.redo(); };
     deleteButton.onClick = [this] { patternView.deleteSelection(); };
-    originalButton.setTooltip ("ORIGINAL: volver al patron tal como lo grabaste (se puede deshacer)");
+    originalButton.setTooltip (u8 ("Vuelve al patrón tal como lo grabaste, con todos sus golpes en su sitio. Se puede deshacer."));
     originalButton.onClick = [this] { processor.resetToOriginal(); };
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
     addAndMakeVisible (deleteButton);
     addAndMakeVisible (originalButton);
 
-    zoneLabel.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-    zoneLabel.setJustificationType (juce::Justification::centredRight);
-    zoneLabel.setTooltip ("Zona: la parte del loop que cambia el dado. Arrastra en la regla (o Mayus + arrastrar en un hueco). Doble clic en la regla: todo el loop. Esc: quitar");
+    setUpLabel (zoneLabel, {}, juce::Justification::centredRight);
+    zoneLabel.setInterceptsMouseClicks (true, false);
+    zoneLabel.setTooltip (u8 ("La parte del loop que cambia el dado. Arrastra en la regla para marcarla; doble clic en la regla, todo el loop. "
+                              "Esc la quita."));
     addAndMakeVisible (zoneLabel);
 
-    // --- Arrastrar al DAW / exportar ----------------------------------------
-    styleCaption (exportLabel, "ARRASTRA AL DAW");
-    exportLabel.setJustificationType (juce::Justification::centredLeft);
-    addAndMakeVisible (exportLabel);
+    legend.onToggleLock = [this] (bs::DrumClass c) { processor.toggleLock (c); };
+    addAndMakeVisible (waveform);
+    addChildComponent (patternView);
+    patternView.onSelectionChanged = [this] { updateEditButtons(); };
+    addAndMakeVisible (legend);
 
-    dragAudio.setTooltip ("AUDIO: arrastra al DAW el patron como WAV (dura el loop exacto)");
-    dragMidi.setTooltip ("MIDI: arrastra a una pista MIDI o a un Drum Rack. Una nota por golpe (C1 kick, D1 caja...)");
-    dragOrigMidi.setTooltip ("MIDI ORIGINAL: el MIDI de lo que grabaste, sin tus cambios");
-    dragStems.setTooltip ("STEMS: un WAV por instrumento (kick, caja, hats...). En Ableton, manten Ctrl al soltar para crear una pista por instrumento");
+    // --- Llevar al DAW -------------------------------------------------------
+    dragAudio.setTooltip (u8 ("Arrástralo a una pista de audio: tu patrón en un WAV que dura el loop exacto, con el silencio, el solo y la salida que tengas puestos."));
+    dragMidi.setTooltip (u8 ("Arrástralo a una pista MIDI o a un Drum Rack: tu patrón, con una nota por golpe (C1 kick, D1 caja, F#1 hat…) y su fuerza."));
+    dragOrigMidi.setTooltip (u8 ("Arrástralo a una pista MIDI: lo que grabaste, sin tus cambios. Sirve para doblar la batería original con otros sonidos."));
+    dragStems.setTooltip (u8 ("Arrástralo al DAW: un WAV por instrumento, todos de la misma duración. En Ableton, mantén Ctrl al soltar para que cada uno "
+                              "caiga en su pista."));
 
     dragAudio.createFiles    = [this] { return exportForDrag (bs::Exporter::Audio); };
     dragMidi.createFiles     = [this] { return exportForDrag (bs::Exporter::Midi); };
@@ -323,28 +386,35 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     {
         chip->onDragged = [this] (const juce::StringArray& files)
         {
-            flash (files.size() == 1 ? "Arrastrado: " + juce::File (files[0]).getFileName()
-                                     : "Arrastrados " + juce::String (files.size()) + " archivos");
+            flash (files.size() == 1 ? "arrastrado " + juce::File (files[0]).getFileName()
+                                     : "arrastrados " + juce::String (files.size()) + " archivos");
         };
         addAndMakeVisible (*chip);
     }
 
-    exportButton.setTooltip ("Guarda audio, MIDI, MIDI original y stems en la carpeta que elijas");
+    exportButton.setTooltip (u8 ("Guarda de una vez el audio, los dos MIDI y los stems en la carpeta que elijas."));
     exportButton.onClick = [this] { exportAllTo(); };
-    folderButton.setTooltip ("Abrir la carpeta donde se guardan los archivos que arrastras");
+    folderButton.setTooltip (u8 ("Abre la carpeta donde se guarda lo que arrastras (Documentos\\BeatShuffler\\Exports)."));
     folderButton.onClick = [] { auto f = bs::Exporter::defaultFolder(); f.createDirectory(); f.revealToUser(); };
     addAndMakeVisible (exportButton);
     addAndMakeVisible (folderButton);
 
-    // --- Vistas --------------------------------------------------------------
-    addAndMakeVisible (waveform);
-    addChildComponent (patternView);
-    patternView.onSelectionChanged = [this] { updateEditButtons(); };
-    addAndMakeVisible (legend);
-
-    // Guia rapida (encima de todo)
-    guide.onFinished = [] { bs::UserSettings::get().setGuideShown (true); };
+    // Las guias, encima de todo
     addChildComponent (guide);
+
+    // Nombres para las pruebas y para las marcas numeradas del manual (docs/manual)
+    for (const auto& [control, id] : std::initializer_list<std::pair<juce::Component*, const char*>> {
+             { &status, "estado" }, { &meter, "medidores" }, { &settingsButton, "ajustes" }, { &helpButton, "ayuda" },
+             { &recordButton, "grabar" }, { &barButtons[0], "compases" }, { &sensitivity, "sensibilidad" },
+             { &separationButtons[0], "separar" }, { &listenPattern, "escuchar" }, { &outputKnob, "salida" },
+             { &dice, "dado" }, { &modeButtons[0], "modo" }, { &styleBox, "genero" }, { &intensity, "intensidad" },
+             { &fillBox, "fill" }, { &tomBox, "toms" }, { &percBox, "percusion" }, { &candidatesBar, "propuestas" },
+             { &evolveButton, "evolucionar" }, { &evolveBox, "cada" },
+             { &viewWave, "onda" }, { &viewLanes, "carriles" }, { &gridBox, "rejilla" }, { &swing, "swing" },
+             { &undoButton, "deshacer" }, { &originalButton, "original" }, { &zoneLabel, "zona" }, { &patternView, "patron" }, { &legend, "instrumentos" },
+             { &dragAudio, "audio" }, { &dragMidi, "midi" }, { &dragOrigMidi, "midi-original" }, { &dragStems, "stems" },
+             { &exportButton, "exportar" }, { &folderButton, "carpeta" } })
+        control->setComponentID (id);
 
     updateBarButtons();
     updateListenButtons();
@@ -352,6 +422,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     updateGrooveControls();
     updateGeneratorControls();
     updateEditButtons();
+    applyColours();
 
     setOpaque (true);   // pinta todo su fondo: asi mover el cursor no recompone la ventana entera
     setSize (baseWidth, baseHeight);
@@ -359,91 +430,94 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     refreshFromProcessor();
     startTimerHz (framesPerSecond);   // cursor, golpes que se iluminan y medidores
 
-    if (! bs::UserSettings::get().wasGuideShown())
+    // Como en toda la familia: el tour se abre solo en cada instancia nueva hasta que se marca que no
+    if (! processor.wasTourShown() && ! bs::UserSettings::get().isTourDisabled())
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<BeatShufflerMainView> (this)]
-                                         { if (safe != nullptr) safe->showGuide(); });
-}
-
-void BeatShufflerMainView::showGuide()
-{
-    // Pasos con la zona que senalan (en coordenadas de esta vista).
-    guide.setSteps ({
-        { "1. Graba tu bateria",
-          "Elige 2, 4, 8 o 16 compases y pulsa el boton rojo. Dale a Play en el DAW: "
-          "BeatShuffler graba desde el siguiente compas y separa cada golpe.",
-          recordButton.getBounds().getUnion (barButtons.back().getBounds()).expanded (8) },
-        { "2. Tira el dado",
-          "Elige genero, modo e intensidad y pulsa el dado. Mayus + clic: 4 propuestas para escuchar. "
-          "Mueve, duplica o borra golpes a mano en la vista de abajo.",
-          dice.getBounds().getUnion (evolveBox.getBounds()).expanded (8) },
-        { "3. Arrastralo a tu DAW",
-          "Arrastra AUDIO, MIDI o STEMS directamente a una pista de Ableton. "
-          "Pasa el raton por encima de cualquier control para ver que hace.",
-          dragAudio.getBounds().getUnion (folderButton.getBounds()).expanded (8) },
-    });
-    guide.setBounds (getLocalBounds());
-    guide.start();
-}
-
-void BeatShufflerMainView::showSettingsMenu()
-{
-    juce::PopupMenu themes, sizes, menu;
-
-    for (int t = 0; t < (int) bs::ThemeId::Count; ++t)
-        themes.addItem (100 + t, bs::getThemeName ((bs::ThemeId) t), true, bs::getCurrentTheme() == (bs::ThemeId) t);
-
-    const float current = getScale ? getScale() : 1.0f;
-    for (int s : { 75, 100, 125, 150 })
-        sizes.addItem (200 + s, juce::String (s) + " %", true, std::abs (current * 100.0f - (float) s) < 2.0f);
-
-    menu.addSectionHeader ("BeatShuffler");
-    menu.addSubMenu ("Tema", themes);
-    menu.addSubMenu ("Tamano de la ventana", sizes);
-    menu.addSeparator();
-    menu.addItem (1, "Ver la guia rapida");
-    menu.addSeparator();
-    const int learned = processor.getLearnedCount();
-    menu.addItem (2, "Olvidar lo aprendido de mis correcciones (" + juce::String (learned) + ")", learned > 0);
-
-    juce::Component::SafePointer<BeatShufflerMainView> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton), [safe] (int result)
-    {
-        if (safe == nullptr || result == 0)
-            return;
-
-        if (result == 1)                          safe->showGuide();
-        else if (result == 2)                     safe->processor.forgetLearning();
-        else if (result >= 200)                   { if (safe->onScaleRequest) safe->onScaleRequest ((float) (result - 200) / 100.0f); }
-        else if (result >= 100)                   safe->setTheme ((bs::ThemeId) (result - 100));
-    });
-}
-
-void BeatShufflerMainView::setTheme (bs::ThemeId t)
-{
-    bs::applyTheme (t);
-    bs::UserSettings::get().setTheme (t);
-    lookAndFeel.refreshColours();
-
-    // Colores que se fijaron al crear los controles.
-    for (auto* child : getChildren())
-        if (auto* label = dynamic_cast<juce::Label*> (child))
-            label->setColour (juce::Label::textColourId, label == &zoneLabel ? bs::Palette::text : bs::Palette::textDim);
-
-    swing.setColour (juce::Slider::rotarySliderFillColourId, bs::Palette::accent2);
-    evolveButton.setColour (juce::TextButton::buttonOnColourId, bs::Palette::accent2);
-    dragAudio.setChipColour (bs::Palette::accent);
-    dragStems.setChipColour (bs::Palette::accent2);
-
-    // Repintar todo con los colores nuevos.
-    sendLookAndFeelChange();
-    patternView.sessionChanged();
-    repaint();
+                                         { if (safe != nullptr && ! safe->guide.isRunning()) safe->startTour (true); });
 }
 
 BeatShufflerMainView::~BeatShufflerMainView()
 {
     stopTimer();
     setLookAndFeel (nullptr);
+}
+
+//==============================================================================
+void BeatShufflerMainView::showSettingsMenu()
+{
+    juce::PopupMenu sizes, menu;
+    const float current = getScale ? getScale() : 1.0f;
+    for (int s : { 75, 100, 125, 150 })
+        sizes.addItem (200 + s, juce::String (s) + " %", true, std::abs (current * 100.0f - (float) s) < 2.0f);
+
+    menu.addSubMenu (u8 ("Tamaño de la ventana"), sizes);
+    menu.addItem (1, u8 ("Modo día"), true, Palette::isDayMode());
+    menu.addSeparator();
+    const int learned = processor.getLearnedCount();
+    menu.addItem (2, "Olvidar lo aprendido de mis correcciones (" + juce::String (learned) + ")", learned > 0);
+
+    juce::Component::SafePointer<BeatShufflerMainView> safe (this);
+    menu.setLookAndFeel (&lookAndFeel);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton), [safe] (int result)
+    {
+        if (safe == nullptr || result == 0)
+            return;
+
+        if (result == 1)            safe->setDayMode (! Palette::isDayMode());
+        else if (result == 2)       safe->processor.forgetLearning();
+        else if (safe->onScaleRequest)
+            safe->onScaleRequest ((float) (result - 200) / 100.0f);
+    });
+}
+
+void BeatShufflerMainView::setDayMode (bool day)
+{
+    Palette::setDayMode (day);
+    bs::UserSettings::get().setDayMode (day);
+    applyColours();
+}
+
+void BeatShufflerMainView::scaleChanged()
+{
+    // La letra pequena depende de la escala: los titulos cambian de ancho y las etiquetas de cuerpo
+    resized();
+    sendLookAndFeelChange();
+    repaint();
+}
+
+void BeatShufflerMainView::applyColours()
+{
+    lookGeneration = Palette::generation();
+    lookAndFeel.refreshColours();
+
+    for (auto& b : barButtons)          tint (b, sectionColour (Section::Record));
+    for (auto& b : separationButtons)   tint (b, sectionColour (Section::Separate));
+    for (auto& b : modeButtons)         tint (b, sectionColour (Section::Dice));
+    for (auto* b : { &listenPattern, &listenInput })   tint (*b, sectionColour (Section::Listen));
+    for (auto* b : { &viewWave, &viewLanes })          tint (*b, sectionColour (Section::Pattern));
+    tint (evolveButton, sectionColour (Section::Live));
+
+    sensitivity.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Record));
+    outputKnob.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Listen));
+    intensity.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Dice));
+    swing.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Pattern));
+
+    for (auto* child : getChildren())
+        if (auto* label = dynamic_cast<juce::Label*> (child))
+            label->setColour (juce::Label::textColourId, Palette::dim);
+    for (auto* value : { &sensitivityValue, &outputValue, &intensityValue, &zoneLabel, &separationText })
+        value->setColour (juce::Label::textColourId, Palette::text);
+
+    for (int i = 0; i < numSections; ++i)
+        helpDots[(size_t) i].setTint (sectionColour ((Section) i));
+
+    candidatesBar.recolour();
+    guide.recolour();
+    lastSessionVersion = -1;      // la leyenda y el patron, con sus colores nuevos
+    sendLookAndFeelChange();
+    patternView.sessionChanged();
+    refreshFromProcessor();
+    repaint();
 }
 
 //==============================================================================
@@ -464,6 +538,7 @@ void BeatShufflerMainView::updateSeparationButtons()
 {
     for (int m = 0; m < (int) bs::SeparationMode::Count; ++m)
         separationButtons[(size_t) m].setToggleState (processor.getSeparation() == (bs::SeparationMode) m, juce::dontSendNotification);
+    separationText.setText (describeSeparation (processor.getSeparation()), juce::dontSendNotification);
 }
 
 void BeatShufflerMainView::updateEditButtons()
@@ -487,9 +562,7 @@ void BeatShufflerMainView::updateGrooveControls()
 
     const bool swingAvailable = g.swingStep() > 0.0;
     swing.setEnabled (swingAvailable);
-    swingLabel.setText (swingAvailable ? "SWING " + juce::String (juce::roundToInt (g.swing * 100.0f)) + "%"
-                                       : "SWING -",
-                        juce::dontSendNotification);
+    swingLabel.setText (swingAvailable ? "Swing " + percent (g.swing) : u8 ("Swing —"), juce::dontSendNotification);
 }
 
 juce::StringArray BeatShufflerMainView::exportForDrag (int what)
@@ -512,7 +585,7 @@ juce::StringArray BeatShufflerMainView::exportForDrag (int what)
         paths.add (f.getFullPathName());
 
     if (paths.isEmpty())
-        flash ("No se pudo crear el archivo en " + bs::Exporter::defaultFolder().getFullPathName());
+        flash ("no se pudo crear el archivo en " + bs::Exporter::defaultFolder().getFullPathName(), true);
 
     return paths;
 }
@@ -535,7 +608,7 @@ void BeatShufflerMainView::exportAllTo()
                                                                          folder, bs::Exporter::All, safe->processor.getExportMix());
                               const int count = (files.audio.existsAsFile() ? 1 : 0) + (files.midi.existsAsFile() ? 1 : 0)
                                               + (files.midiOriginal.existsAsFile() ? 1 : 0) + files.stems.size();
-                              safe->flash ("Exportados " + juce::String (count) + " archivos en " + folder.getFileName());
+                              safe->flash ("exportados " + juce::String (count) + " archivos en " + folder.getFileName());
                           });
 }
 
@@ -582,12 +655,13 @@ void BeatShufflerMainView::loadDropped (const juce::StringArray& paths)
 
     const auto error = processor.loadAudioFile (file);
     flash (error.isNotEmpty() ? error
-                              : "Cargando " + file.getFileName() + (paths.size() > 1 ? " (se carga un archivo cada vez)" : ""));
+                              : "cargando " + file.getFileName() + (paths.size() > 1 ? " (se carga un archivo cada vez)" : ""), error.isNotEmpty());
 }
 
-void BeatShufflerMainView::flash (const juce::String& message)
+void BeatShufflerMainView::flash (const juce::String& message, bool warning)
 {
     flashText = message;
+    flashWarning = warning;
     flashUntil = juce::Time::getMillisecondCounter() + 4000;
     refreshFromProcessor();
 }
@@ -610,7 +684,7 @@ void BeatShufflerMainView::updateGeneratorControls()
 
     styleBox.setSelectedId ((int) s.style + 1, juce::dontSendNotification);
     intensity.setValue (s.intensity, juce::dontSendNotification);
-    intensityLabel.setText ("INTENSIDAD " + juce::String (juce::roundToInt (s.intensity * 100.0f)) + "%", juce::dontSendNotification);
+    intensityValue.setText (percent (s.intensity), juce::dontSendNotification);
     fillBox.setSelectedId ((int) s.fillLength + 1, juce::dontSendNotification);
     fillBox.setEnabled (s.mode == bs::GenMode::Fill);
     tomBox.setSelectedId ((int) processor.getTomSource() + 1, juce::dontSendNotification);
@@ -642,10 +716,10 @@ juce::String BeatShufflerMainView::describeZone() const
         return {};
 
     if (! s.hasSelection())
-        return "ZONA: todo el loop";
+        return "Zona: todo el loop";
 
     const double qpb = s.recording.quartersPerBar();
-    return "ZONA: " + formatPosition (s.selectionStart, qpb) + "  a  " + formatPosition (s.selectionEnd, qpb);
+    return "Zona: de " + formatPosition (s.selectionStart, qpb) + " a " + formatPosition (s.selectionEnd, qpb);
 }
 
 //==============================================================================
@@ -655,6 +729,11 @@ void BeatShufflerMainView::timerCallback()
     // veces: se repasa al momento si pasa algo y, si no, 10 veces por segundo.
     using State = bs::SyncRecorder::State;
     const auto state = processor.getRecorder().getState();
+
+    // Otra ventana ha cambiado de dia a noche: esta tambien
+    if (lookGeneration != Palette::generation())
+        applyColours();
+
     const bool active = state == State::Armed || state == State::Recording || processor.isAnalyzing()
                      || lastSessionVersion != processor.getSessionVersion();
 
@@ -685,6 +764,7 @@ void BeatShufflerMainView::refreshFromProcessor()
     if (const auto loadError = processor.takeLoadError(); loadError.isNotEmpty())
     {
         flashText = loadError;
+        flashWarning = true;
         flashUntil = juce::Time::getMillisecondCounter() + 4000;
     }
 
@@ -693,16 +773,18 @@ void BeatShufflerMainView::refreshFromProcessor()
 
     updateBarButtons();
 
-    juce::String newStatus;
-    juce::Colour newColour = textDim;
+    // Una palabra en su color y, al lado, lo que significa
+    juce::String code, meaning;
+    juce::Colour colour = Palette::dim;
+    const auto say = [&] (const juce::String& c, const juce::String& m, juce::Colour col) { code = c; meaning = m; colour = col; };
+    const auto dot = u8 ("  ·  ");
     bool showPattern = false;
 
     if (state == State::Armed)
     {
         recordButton.setMode (bs::RecordButton::Mode::Armed, 0.0f);
-        newStatus = "Armado: dale a Play en el DAW. Graba desde el siguiente compas.";
-        newColour = bs::Palette::record;
-        waveform.showEmpty ("Esperando al siguiente compas...\n" + juce::String (recorder.getArmedBars()) + " compases");
+        say ("ARMADO", u8 ("dale a Play en el DAW: graba desde el siguiente compás"), Palette::danger);
+        waveform.showEmpty (u8 ("Esperando al siguiente compás…\n") + juce::String (recorder.getArmedBars()) + " compases");
         lastSessionVersion = -1;
     }
     else if (state == State::Recording)
@@ -713,6 +795,7 @@ void BeatShufflerMainView::refreshFromProcessor()
         const float progress = target > 0 ? (float) recorded / (float) target : 0.0f;
 
         recordButton.setMode (bs::RecordButton::Mode::Recording, progress);
+        say ("GRABANDO", {}, Palette::danger);
 
         if (target > 0)
         {
@@ -720,11 +803,10 @@ void BeatShufflerMainView::refreshFromProcessor()
             const double spq = (double) target / (numBars * qpb);
             const int bar = juce::jlimit (1, numBars, (int) (recorded / (spq * qpb)) + 1);
 
-            newStatus = "Grabando compas " + juce::String (bar) + " de " + juce::String (numBars);
+            meaning = u8 ("compás ") + juce::String (bar) + " de " + juce::String (numBars);
             waveform.showLive (recorder.getLiveBuffer(), recorded, target, spq, qpb, numBars);
         }
 
-        newColour = bs::Palette::record;
         lastSessionVersion = -1;
     }
     else
@@ -733,14 +815,11 @@ void BeatShufflerMainView::refreshFromProcessor()
 
         switch (recorder.getLastError())
         {
-            case Error::TooLong:           newStatus = "La grabacion es demasiado larga para este tempo."; break;
-            case Error::TransportStopped:  newStatus = "Grabacion cancelada: el DAW se paro antes de terminar."; break;
-            case Error::SampleRateChanged: newStatus = "Grabacion cancelada: cambio la frecuencia de muestreo."; break;
+            case Error::TooLong:           say ("AVISO", u8 ("la grabación es demasiado larga para este tempo"), Palette::warning); break;
+            case Error::TransportStopped:  say ("AVISO", u8 ("grabación cancelada: el DAW se paró antes de terminar"), Palette::warning); break;
+            case Error::SampleRateChanged: say ("AVISO", u8 ("grabación cancelada: cambió la frecuencia de muestreo"), Palette::warning); break;
             case Error::None:              break;
         }
-
-        if (newStatus.isNotEmpty())
-            newColour = bs::Palette::record;
 
         if (session.recording.isValid())
         {
@@ -753,6 +832,10 @@ void BeatShufflerMainView::refreshFromProcessor()
                 legend.update (session.slices, session.pattern, processor.getGeneratorSettings().lockedClasses);
                 updateGrooveControls();
                 updateGeneratorControls();
+                updateSeparationButtons();
+                updateListenButtons();
+                sensitivity.setValue (processor.getSensitivity(), juce::dontSendNotification);
+                sensitivityValue.setText (percent (processor.getSensitivity()), juce::dontSendNotification);
 
                 // Evolucionar ha cambiado el patron: el dado lo celebra.
                 if (processor.getEvolveGeneration() != lastEvolveGeneration)
@@ -764,31 +847,32 @@ void BeatShufflerMainView::refreshFromProcessor()
                 zoneLabel.setText (describeZone(), juce::dontSendNotification);
             }
 
-            if (newStatus.isEmpty())
+            if (code.isEmpty())
             {
                 const auto& rec = session.recording;
 
                 if (processor.isAnalyzing())
                 {
                     const auto what = processor.getAnalysisStatus();
-                    newStatus = (what.isNotEmpty() ? what : juce::String ("Analizando golpes")) + "... "
-                              + juce::String (juce::roundToInt (processor.getAnalysisProgress() * 100.0f)) + " %";
-                    newColour = accent;
+                    say ("ANALIZANDO", (what.isNotEmpty() ? what.toLowerCase().replace ("(hq)", "(HQ)") : juce::String ("detectando golpes")) + u8 ("…  ")
+                                           + percent (processor.getAnalysisProgress()), Palette::accent);
                 }
                 else
                 {
-                    newStatus = juce::String ((int) processor.getPattern().hits.size()) + " golpes  |  "
-                              + juce::String (rec.bars) + " compases  |  "
-                              + juce::String (rec.bpm, 1) + " BPM";
+                    const int hits = (int) processor.getPattern().hits.size();
+                    say (juce::String (hits) + (hits == 1 ? " GOLPE" : " GOLPES"),
+                         juce::String (rec.bars) + (rec.bars == 1 ? u8 (" compás") : juce::String (" compases")) + dot + juce::String (rec.bpm, 1) + " BPM", Palette::good);
                     if (processor.getTempoSource().isNotEmpty())
-                        newStatus << " (" << processor.getTempoSource() << ")";
+                        meaning << " (" << processor.getTempoSource() << ")";
                     if (processor.getSeparatedHits() > 0)
-                        newStatus << "  |  " << processor.getSeparatedHits() << " con capas separadas";
+                        meaning << dot << processor.getSeparatedHits() << " con capas separadas";
                     if (processor.getFalseHitsRemoved() > 0)
-                        newStatus << "  |  " << processor.getFalseHitsRemoved() << " golpes falsos quitados";
+                        meaning << dot << processor.getFalseHitsRemoved() << " falsos quitados";
                     if (processor.getAnalysisNote().isNotEmpty())
-                        newStatus << "  |  " << processor.getAnalysisNote();
-                    newColour = bs::Palette::text;
+                    {
+                        meaning << dot << processor.getAnalysisNote();
+                        colour = Palette::warning;
+                    }
                 }
             }
 
@@ -796,16 +880,24 @@ void BeatShufflerMainView::refreshFromProcessor()
         }
         else
         {
-            if (newStatus.isEmpty())
-                newStatus = processor.isAnalyzing() ? "Cargando audio..." : "Listo para grabar";
+            if (code.isEmpty())
+            {
+                if (processor.isAnalyzing())
+                    say ("CARGANDO", u8 ("leyendo el audio…"), Palette::accent);
+                else
+                    say ("LISTO", u8 ("graba la pista o suelta aquí un clip de audio"), Palette::good);
+            }
 
-            waveform.showEmpty ("Pulsa el boton rojo y dale a Play en tu DAW\n"
-                                "para grabar 2, 4, 8 o 16 compases de bateria,\n"
-                                "o suelta aqui un clip de audio.");
-            legend.update ({}, {}, 0);
-            updateGeneratorControls();
-            zoneLabel.setText ({}, juce::dontSendNotification);
-            lastSessionVersion = -1;
+            waveform.showEmpty (u8 ("Pulsa el botón rojo y dale a Play en tu DAW\n"
+                                    "Graba 2, 4, 8 o 16 compases de batería desde el siguiente compás.\n"
+                                    "O suelta aquí un clip de audio."));
+            if (lastSessionVersion != -2)
+            {
+                legend.update ({}, {}, 0);
+                updateGeneratorControls();
+                zoneLabel.setText ({}, juce::dontSendNotification);
+                lastSessionVersion = -2;
+            }
         }
     }
 
@@ -820,19 +912,11 @@ void BeatShufflerMainView::refreshFromProcessor()
         c->setEnabled (canExport);
 
     if (juce::Time::getMillisecondCounter() < flashUntil)
-    {
-        newStatus = flashText;
-        newColour = bs::Palette::success;
-    }
+        say (flashWarning ? "AVISO" : "HECHO", flashText, flashWarning ? Palette::warning : Palette::good);
 
     updateEditButtons();
-
-    if (newStatus != statusText || newColour != statusColour)
-    {
-        statusText = newStatus;
-        statusColour = newColour;
-        repaint (0, 0, getWidth(), headerHeight);
-    }
+    status.set (code, meaning, colour);
+    status.setTooltip (code + ": " + meaning);
 }
 
 bool BeatShufflerMainView::keyPressed (const juce::KeyPress& key)
@@ -848,75 +932,52 @@ void BeatShufflerMainView::paintOverChildren (juce::Graphics& g)
         return;
 
     const auto r = getLocalBounds().toFloat().reduced (10.0f);
-    g.setColour (bs::Palette::bgBottom.withAlpha (0.72f));
+    g.setColour (Palette::bg.withAlpha (0.78f));
     g.fillAll();
-    g.setColour (accent);
-    g.drawRoundedRectangle (r, 12.0f, 3.0f);
-    g.setColour (bs::Palette::text);
-    g.setFont (juce::FontOptions (26.0f, juce::Font::bold));
-    g.drawText ("Suelta aqui el audio", r, juce::Justification::centred);
+    g.setColour (Palette::accent.withAlpha (0.10f));
+    g.fillRoundedRectangle (r, 9.0f);
+    g.setColour (Palette::accent);
+    g.drawRoundedRectangle (r, 9.0f, 2.0f);
+    g.setColour (Palette::text);
+    g.setFont (bs::uiFont (26.0f, true));
+    g.drawText (u8 ("Suelta aquí el audio"), r, juce::Justification::centred);
 }
 
 void BeatShufflerMainView::paint (juce::Graphics& g)
 {
-    const auto bounds = getLocalBounds().toFloat();
+    // Cabecera de la familia: una franja con su linea debajo
+    g.fillAll (Palette::bg);
+    g.setGradientFill (juce::ColourGradient (Palette::panelTop, 0.0f, 0.0f, Palette::isDayMode() ? Palette::panel : Palette::bg, 0.0f, (float) headerHeight, false));
+    g.fillRect (0, 0, getWidth(), headerHeight - 1);
+    g.setColour (Palette::panelEdge);
+    g.fillRect (0, headerHeight - 1, getWidth(), 1);
+    bs::drawLogo (g, juce::Rectangle<float> (17.0f, 3.0f, 230.0f, 50.0f));
 
-    g.setGradientFill (juce::ColourGradient (bs::Palette::bgTop, 0.0f, 0.0f,
-                                             bs::Palette::bgBottom, 0.0f, bounds.getBottom(), false));
-    g.fillAll();
-
-    g.setGradientFill (juce::ColourGradient (accent.withAlpha (0.10f), 120.0f, 10.0f,
-                                             accent.withAlpha (0.0f), 420.0f, 120.0f, true));
-    g.fillRect (bounds.withHeight (160.0f));
-
-    // Logo
-    bs::drawLogo (g, juce::Rectangle<float> (18.0f, 8.0f, 330.0f, 50.0f));
-
-    // Estado (a la izquierda de los botones de ajustes y ayuda)
-    g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    g.setColour (statusColour);
-    g.drawText (statusText, juce::Rectangle<float> (360.0f, 14.0f, bounds.getWidth() - 360.0f - 100.0f, 30.0f),
-                juce::Justification::centredRight, true);
-
-    // Paneles
-    auto drawPanel = [&] (juce::Rectangle<float> r)
+    for (int i = 0; i < numSections; ++i)
     {
-        g.setColour (bs::Palette::panel.withAlpha (0.7f));
-        g.fillRoundedRectangle (r, 10.0f);
-        g.setColour (bs::Palette::panelEdge);
-        g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
-    };
+        const auto section = (Section) i;
+        const auto area = sectionArea (section);
+        bs::drawPanel (g, area.toFloat(), sectionTitle (section), sectionColour (section),
+                       section == Section::Export ? (float) (area.getHeight() - 18) * 0.5f : section == Section::Pattern ? 11.0f : 6.0f);
+    }
 
-    const float generatorY = (float) (headerHeight + controlsHeight + panelGap);
-    const float toolbarY = generatorY + (float) (generatorHeight + panelGap);
-    drawPanel ({ 14.0f, (float) headerHeight, bounds.getWidth() - 28.0f, (float) controlsHeight });
-    drawPanel ({ 14.0f, generatorY, bounds.getWidth() - 28.0f, (float) generatorHeight });
-    drawPanel ({ 14.0f, toolbarY, bounds.getWidth() - 28.0f, (float) toolbarHeight });
+    // Barra de ayuda: explica lo que hay bajo el raton (o los atajos basicos).
+    auto footer = getLocalBounds().removeFromBottom (footerHeight).reduced (margin + 6, 0).toFloat();
+    g.setFont (bs::uiFont (12.0f));
 
-    drawPanel ({ 14.0f, bounds.getBottom() - 24.0f - (float) exportHeight, bounds.getWidth() - 28.0f, (float) exportHeight });
-
-    // Acento del generador: brillo violeta detras del dado
-    g.setGradientFill (juce::ColourGradient (bs::Palette::accent2.withAlpha (0.14f), 70.0f, generatorY + generatorHeight * 0.5f,
-                                             bs::Palette::accent2.withAlpha (0.0f), 260.0f, generatorY + generatorHeight * 0.5f, true));
-    g.fillRect (juce::Rectangle<float> (15.0f, generatorY + 1.0f, 300.0f, (float) generatorHeight - 2.0f));
-
-    // Barra de informacion: explica lo que hay bajo el raton (o los atajos basicos).
-    auto footer = getLocalBounds().removeFromBottom (24).reduced (20, 0).toFloat();
     if (hoverHelp.isNotEmpty())
     {
-        g.setColour (accent.withAlpha (0.9f));
+        g.setColour (Palette::accent);
         g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ footer.getX() + 3.0f, footer.getCentreY() }));
-        footer.removeFromLeft (12.0f);
-        g.setColour (bs::Palette::text.withAlpha (0.9f));
-        g.setFont (juce::FontOptions (12.0f));
+        footer.removeFromLeft (13.0f);
+        g.setColour (Palette::text);
         g.drawText (hoverHelp.replaceCharacter ('\n', ' '), footer, juce::Justification::centredLeft, true);
     }
     else
     {
-        g.setColour (textDim.withAlpha (0.8f));
-        g.setFont (juce::FontOptions (11.5f));
-        g.drawText ("Pasa el raton por encima de cualquier control para ver que hace  |  Arrastrar: mover  |  Alt: duplicar  |  "
-                    "Mayus: volumen  |  Doble clic: borrar  |  Ctrl + rueda: zoom",
+        g.setColour (Palette::dim);
+        g.drawText (u8 ("En el patrón:  arrastrar mueve  ·  Alt duplica  ·  Mayús cambia el volumen  ·  doble clic borra  ·  "
+                        "clic derecho cambia el instrumento  ·  Ctrl + rueda acerca"),
                     footer, juce::Justification::centredLeft, true);
     }
 }
@@ -946,135 +1007,176 @@ void BeatShufflerMainView::updateHoverHelp()
     if (text != hoverHelp)
     {
         hoverHelp = text;
-        repaint (getLocalBounds().removeFromBottom (24));
+        repaint (getLocalBounds().removeFromBottom (footerHeight));
+    }
+}
+
+juce::Rectangle<int> BeatShufflerMainView::sectionArea (Section section) const
+{
+    auto area = getLocalBounds().withTrimmedTop (headerHeight + gap).withTrimmedBottom (footerHeight).reduced (margin, 0);
+    auto top = area.removeFromTop (rowHeight);
+    area.removeFromTop (gap);
+    auto middle = area.removeFromTop (rowHeight);
+    area.removeFromTop (gap);
+    const auto bottom = area.removeFromBottom (exportHeight);
+    area.removeFromBottom (gap);
+
+    switch (section)
+    {
+        case Section::Record:    return top.removeFromLeft (404);
+        case Section::Separate:  return top.withTrimmedLeft (404 + gap).withWidth (344);
+        case Section::Listen:    return top.withTrimmedLeft (404 + 344 + 2 * gap);
+        case Section::Dice:      return middle.removeFromLeft (866);
+        case Section::Live:      return middle.withTrimmedLeft (866 + gap);
+        case Section::Pattern:   return area;
+        case Section::Export:    return bottom;
+        case Section::Count:     break;
+    }
+    return {};
+}
+
+void BeatShufflerMainView::placeHelpDots()
+{
+    for (int i = 0; i < numSections; ++i)
+    {
+        const auto section = (Section) i;
+        const auto area = sectionArea (section);
+        const int y = section == Section::Export ? (area.getHeight() - 18) / 2 : section == Section::Pattern ? 11 : 6;
+        helpDots[(size_t) i].setTopLeftPosition (area.getX() + 20 + juce::roundToInt (std::ceil (bs::panelTitleWidth (sectionTitle (section)))) + 5, area.getY() + y);
     }
 }
 
 void BeatShufflerMainView::resized()
 {
-    auto area = getLocalBounds();
-    auto header = area.removeFromTop (headerHeight).reduced (16, 14);
-    helpButton.setBounds (header.removeFromRight (34));
+    placeHelpDots();
+
+    // Cabecera
+    auto header = getLocalBounds().removeFromTop (headerHeight).reduced (margin + 4, 0);
+    helpButton.setBounds (header.removeFromRight (32).withSizeKeepingCentre (32, 30));
     header.removeFromRight (6);
-    settingsButton.setBounds (header.removeFromRight (34));
+    settingsButton.setBounds (header.removeFromRight (32).withSizeKeepingCentre (32, 30));
+    header.removeFromRight (14);
+    meter.setBounds (header.removeFromRight (250).withSizeKeepingCentre (250, 36));
+    header.removeFromRight (16);
+    header.removeFromLeft (226);
+    status.setBounds (header.withSizeKeepingCentre (header.getWidth(), 32));
 
-    // Fila de grabacion
-    auto controls = area.removeFromTop (controlsHeight).reduced (24, 10);
+    // Dentro de un panel, debajo del titulo
+    const auto inside = [this] (Section s) { return sectionArea (s).withTrimmedTop (titleHeight - 2).reduced (12, 0).withTrimmedBottom (8); };
 
-    recordButton.setBounds (controls.removeFromLeft (72));
-    controls.removeFromLeft (6);
-    meter.setBounds (controls.removeFromLeft (34).reduced (0, 2));
-    controls.removeFromLeft (14);
-
-    auto barsArea = controls.removeFromLeft (4 * 52);
-    barsLabel.setBounds (barsArea.removeFromTop (18));
-    barsArea = barsArea.withSizeKeepingCentre (barsArea.getWidth(), 36);
-    for (auto& b : barButtons)
-        b.setBounds (barsArea.removeFromLeft (52).reduced (3, 0));
-
-    controls.removeFromLeft (30);
-    auto sensArea = controls.removeFromLeft (90);
-    sensitivityLabel.setBounds (sensArea.removeFromBottom (14));
-    sensitivity.setBounds (sensArea);
-
-    controls.removeFromLeft (30);
-    auto listenArea = controls.removeFromLeft (190);
-    listenLabel.setBounds (listenArea.removeFromTop (18));
-    listenArea = listenArea.withSizeKeepingCentre (listenArea.getWidth(), 36);
-    listenPattern.setBounds (listenArea.removeFromLeft (95).reduced (3, 0));
-    listenInput.setBounds (listenArea.removeFromLeft (95).reduced (3, 0));
-
-    controls.removeFromLeft (30);
-    auto sepArea = controls.removeFromLeft ((int) separationButtons.size() * 50);
-    separationLabel.setBounds (sepArea.removeFromTop (18));
-    sepArea = sepArea.withSizeKeepingCentre (sepArea.getWidth(), 36);
-    for (auto& b : separationButtons)
-        b.setBounds (sepArea.removeFromLeft (50).reduced (2, 0));
-
-    auto outputArea = controls.removeFromRight (100);
-    outputLabel.setBounds (outputArea.removeFromBottom (14));
-    outputKnob.setBounds (outputArea);
-
-    // Generador
-    area.removeFromTop (panelGap);
-    auto gen = area.removeFromTop (generatorHeight).reduced (22, 8);
-
-    dice.setBounds (gen.removeFromLeft (76));
-    gen.removeFromLeft (18);
-
-    auto captioned = [] (juce::Rectangle<int>& row, int width, juce::Label& caption)
+    // El nombre encima, el control en medio
+    const auto captioned = [] (juce::Rectangle<int>& row, int width, juce::Label& caption, int height = 30)
     {
         auto col = row.removeFromLeft (width);
-        caption.setBounds (col.removeFromTop (18));
-        return col.withSizeKeepingCentre (col.getWidth(), 34);
+        caption.setBounds (col.removeFromTop (captionHeight));
+        return col.withTrimmedTop (4).withHeight (height);
     };
 
-    // Cada boton del ancho de su palabra: VARIACION no cabe en un tercio
-    auto modes = captioned (gen, 258, modeLabel);
-    constexpr int modeWidths[] = { 108, 70, 80 };
-    for (size_t m = 0; m < modeButtons.size(); ++m)
-        modeButtons[m].setBounds (modes.removeFromLeft (modeWidths[m]).reduced (3, 0));
-    gen.removeFromLeft (10);
-
-    styleBox.setBounds (captioned (gen, 122, styleLabel).reduced (2, 2));
-    gen.removeFromLeft (8);
-
+    // Un mando: nombre arriba, valor debajo
+    const auto knob = [] (juce::Rectangle<int> col, juce::Label& caption, juce::Slider& slider, juce::Label& value)
     {
-        auto col = gen.removeFromLeft (84);
-        intensityLabel.setBounds (col.removeFromBottom (14));
-        intensity.setBounds (col);
+        caption.setBounds (col.removeFromTop (captionHeight));
+        value.setBounds (col.removeFromBottom (captionHeight - 2));
+        slider.setBounds (col.withSizeKeepingCentre (juce::jmin (col.getWidth(), 48), col.getHeight()));
+    };
+
+    // Grabar
+    {
+        auto r = inside (Section::Record);
+        recordButton.setBounds (r.removeFromLeft (70).withSizeKeepingCentre (70, 70));
+        r.removeFromLeft (14);
+        auto row = captioned (r, 4 * 50, barsLabel);
+        for (auto& b : barButtons)
+            b.setBounds (row.removeFromLeft (50).reduced (2, 0));
+        r.removeFromLeft (10);
+        knob (r, sensitivityLabel, sensitivity, sensitivityValue);
     }
-    gen.removeFromLeft (8);
 
-    fillBox.setBounds (captioned (gen, 98, fillLabel).reduced (2, 2));
-    tomBox.setBounds (captioned (gen, 88, tomLabel).reduced (2, 2));
-    percBox.setBounds (captioned (gen, 92, percLabel).reduced (2, 2));
-    gen.removeFromLeft (8);
+    // Separar capas
+    {
+        auto r = inside (Section::Separate);
+        auto row = r.removeFromTop (32).withTrimmedTop (2);
+        const int width = row.getWidth() / (int) separationButtons.size();
+        for (auto& b : separationButtons)
+            b.setBounds (row.removeFromLeft (width).reduced (2, 0));
+        separationText.setBounds (r.withTrimmedTop (6).reduced (2, 0));
+    }
 
-    auto live = captioned (gen, gen.getWidth(), evolveLabel);
-    evolveButton.setBounds (live.removeFromLeft (112).reduced (2, 0));
-    evolveBox.setBounds (live.reduced (2, 2));
+    // Escuchar
+    {
+        auto r = inside (Section::Listen);
+        knob (r.removeFromRight (84), outputLabel, outputKnob, outputValue);
+        r.removeFromRight (12);
+        auto row = captioned (r, r.getWidth(), listenLabel);
+        listenPattern.setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (2, 0));
+        listenInput.setBounds (row.reduced (2, 0));
+    }
 
-    // Barra de edicion
-    area.removeFromTop (panelGap);
-    auto bar = area.removeFromTop (toolbarHeight).reduced (22, 7);
+    // Dado
+    {
+        auto r = inside (Section::Dice);
+        dice.setBounds (r.removeFromLeft (76).withSizeKeepingCentre (76, 76));
+        r.removeFromLeft (12);
+        auto modes = captioned (r, 224, modeLabel);
+        constexpr int modeWidths[] = { 92, 62, 70 };      // cada uno del ancho de su palabra
+        for (size_t m = 0; m < modeButtons.size(); ++m)
+            modeButtons[m].setBounds (modes.removeFromLeft (modeWidths[m]).reduced (2, 0));
+        r.removeFromLeft (8);
+        styleBox.setBounds (captioned (r, 150, styleLabel).reduced (2, 0));
+        r.removeFromLeft (4);
+        knob (r.removeFromLeft (76), intensityLabel, intensity, intensityValue);
+        r.removeFromLeft (4);
+        fillBox.setBounds (captioned (r, 98, fillLabel).reduced (2, 0));
+        tomBox.setBounds (captioned (r, 94, tomLabel).reduced (2, 0));
+        percBox.setBounds (captioned (r, r.getWidth(), percLabel).reduced (2, 0));
+    }
 
-    viewWave.setBounds (bar.removeFromLeft (70).reduced (2, 0));
-    viewLanes.setBounds (bar.removeFromLeft (92).reduced (2, 0));
-    bar.removeFromLeft (16);
+    // En directo
+    {
+        auto r = inside (Section::Live);
+        evolveButton.setBounds (captioned (r, r.getWidth() / 2, evolveLabel).reduced (2, 0));
+        evolveBox.setBounds (captioned (r, r.getWidth(), evolveBoxLabel).reduced (2, 0));
+    }
 
-    gridLabel.setBounds (bar.removeFromLeft (58));
-    gridBox.setBounds (bar.removeFromLeft (84).reduced (2, 1));
-    bar.removeFromLeft (10);
+    // Patron: la barra de edicion a la altura del titulo, la vista y la leyenda
+    {
+        const auto area = sectionArea (Section::Pattern);
+        auto r = area.reduced (10, 0).withTrimmedBottom (4);
+        auto bar = r.removeFromTop (40).withTrimmedLeft (100).withSizeKeepingCentre (r.getWidth() - 100, 28);
 
-    swing.setBounds (bar.removeFromLeft (36).withSizeKeepingCentre (36, 32));
-    bar.removeFromLeft (4);
-    swingLabel.setBounds (bar.removeFromLeft (80));
-    bar.removeFromLeft (8);
+        viewWave.setBounds (bar.removeFromLeft (68).reduced (2, 0));
+        viewLanes.setBounds (bar.removeFromLeft (92).reduced (2, 0));
+        bar.removeFromLeft (12);
+        gridLabel.setBounds (bar.removeFromLeft (50));
+        bar.removeFromLeft (6);
+        gridBox.setBounds (bar.removeFromLeft (84).reduced (0, 1));
+        bar.removeFromLeft (14);
+        swing.setBounds (bar.removeFromLeft (36).withSizeKeepingCentre (36, 36));
+        bar.removeFromLeft (6);
+        swingLabel.setBounds (bar.removeFromLeft (84));
+        bar.removeFromLeft (8);
+        for (auto* b : { &undoButton, &redoButton, &deleteButton })
+            b->setBounds (bar.removeFromLeft (36).reduced (2, 0));
+        bar.removeFromLeft (6);
+        originalButton.setBounds (bar.removeFromLeft (84).reduced (2, 0));
+        zoneLabel.setBounds (bar.reduced (4, 0));
 
-    undoButton.setBounds (bar.removeFromLeft (36).reduced (2, 0));
-    redoButton.setBounds (bar.removeFromLeft (36).reduced (2, 0));
-    deleteButton.setBounds (bar.removeFromLeft (36).reduced (2, 0));
-    bar.removeFromLeft (6);
-    originalButton.setBounds (bar.removeFromLeft (92).reduced (2, 0));
+        legend.setBounds (r.removeFromBottom (32).reduced (0, 2));
+        r.removeFromBottom (2);
+        waveform.setBounds (r);
+        patternView.setBounds (r);
+        candidatesBar.setBounds (r.getRight() - 354, r.getY() + 30, 344, 40);
+    }
 
-    zoneLabel.setBounds (bar.reduced (4, 0));
+    // Llevar al DAW
+    {
+        auto r = sectionArea (Section::Export).reduced (10, 7);
+        r.removeFromLeft (150);
+        for (auto* chip : { &dragAudio, &dragMidi, &dragOrigMidi, &dragStems })
+            chip->setBounds (r.removeFromLeft (174).reduced (3, 0));
+        folderButton.setBounds (r.removeFromRight (84).withSizeKeepingCentre (80, 30));
+        exportButton.setBounds (r.removeFromRight (130).withSizeKeepingCentre (126, 30));
+    }
 
-    // Arrastrar al DAW
-    area.removeFromBottom (24);
-    auto exportRow = area.removeFromBottom (exportHeight).reduced (24, 7);
-    exportLabel.setBounds (exportRow.removeFromLeft (126));
-    for (auto* chip : { &dragAudio, &dragMidi, &dragOrigMidi, &dragStems })
-        chip->setBounds (exportRow.removeFromLeft (164).reduced (4, 0));
-    folderButton.setBounds (exportRow.removeFromRight (92).reduced (3, 3));
-    exportButton.setBounds (exportRow.removeFromRight (150).reduced (3, 3));
-    area.removeFromBottom (panelGap);
-
-    // Vistas
-    legend.setBounds (area.removeFromBottom (32).reduced (16, 2));
-    const auto viewArea = area.reduced (14, 8);
-    waveform.setBounds (viewArea);
-    patternView.setBounds (viewArea);
-    candidatesBar.setBounds (viewArea.getRight() - 340, viewArea.getY() + 30, 330, 38);
     guide.setBounds (getLocalBounds());
 }

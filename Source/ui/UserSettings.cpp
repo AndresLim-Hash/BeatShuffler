@@ -1,4 +1,5 @@
 #include "ui/UserSettings.h"
+#include "dsp/UserData.h"
 
 namespace bs
 {
@@ -16,17 +17,22 @@ UserSettings::UserSettings()
     options.filenameSuffix = ".settings";
     options.folderName = "BeatShuffler";
     options.osxLibrarySubFolder = "Application Support";
-    file = std::make_unique<juce::PropertiesFile> (options);
+
+    if (const auto folder = userDataOverride(); folder != juce::File())
+        file = std::make_unique<juce::PropertiesFile> (folder.getChildFile ("BeatShuffler.settings"), options);
+    else
+        file = std::make_unique<juce::PropertiesFile> (options);
 }
 
-ThemeId UserSettings::getTheme() const
+bool UserSettings::isDayMode() const
 {
-    return (ThemeId) juce::jlimit (0, (int) ThemeId::Count - 1, file->getIntValue ("theme", 0));
+    // Hasta la ronda 15 habia cuatro temas: quien usaba el claro (el 3) pasa al modo dia, los demas a la noche
+    return file->getBoolValue ("dayMode", file->getIntValue ("theme", 0) == 3);
 }
 
-void UserSettings::setTheme (ThemeId t)
+void UserSettings::setDayMode (bool day)
 {
-    file->setValue ("theme", (int) t);
+    file->setValue ("dayMode", day);
     file->saveIfNeeded();
 }
 
@@ -41,14 +47,14 @@ void UserSettings::setScale (float s)
     file->saveIfNeeded();
 }
 
-bool UserSettings::wasGuideShown() const
+bool UserSettings::isTourDisabled() const
 {
-    return file->getBoolValue ("guideShown", false);
+    return file->getBoolValue ("tourNever", false);
 }
 
-void UserSettings::setGuideShown (bool shown)
+void UserSettings::setTourDisabled (bool disabled)
 {
-    file->setValue ("guideShown", shown);
+    file->setValue ("tourNever", disabled);
     file->saveIfNeeded();
 }
 

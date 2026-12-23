@@ -37,6 +37,12 @@ void BeatShufflerEditor::resized()
     view.setBounds (0, 0, BeatShufflerMainView::baseWidth, BeatShufflerMainView::baseHeight);
     view.setTransform (juce::AffineTransform::scale (scale));
 
+    if (std::abs (bs::uiScale() - scale) > 0.001f || ! constructed)
+    {
+        bs::uiScale() = scale;
+        view.scaleChanged();
+    }
+
     if (constructed)
         bs::UserSettings::get().setScale (scale);
 }

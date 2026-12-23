@@ -3,7 +3,9 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
+#include "OwnUserData.h"
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/HitListener.h"
 #include "export/Exporter.h"
 #include "ui/UserSettings.h"
 #include <iostream>
@@ -146,12 +148,14 @@ namespace
 
         bool record (const juce::AudioBuffer<float>& loop, bs::SeparationMode mode)
         {
+            const auto before = plugin->getSession().recording.audio;
             plugin->setBars (loopBars);
             plugin->setSeparation (mode);
             plugin->startRecording();
             run (loop, 0, loopSamples (sr) + block);
-            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
-            return waitFor ([&] { return plugin->isAnalyzing(); }, 3.0)
+            // La grabacion entra y su analisis empieza en el mismo mensaje. No vale esperar a verlo en marcha:
+            // sin nada que separar puede acabar antes de la primera mirada
+            return waitFor ([&] { return plugin->getSession().recording.audio != before; }, 10.0)
                 && waitFor ([&] { return ! plugin->isAnalyzing(); }, 300.0);
         }
 
@@ -422,6 +426,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
+    const OwnUserData ownData;   // nunca los datos de quien la pasa
     juce::ScopedJuceInitialiser_GUI gui;
 
     if (argc > 1 && juce::String (argv[1]) == "--rendimiento")
@@ -429,6 +434,9 @@ int main (int argc, char* argv[])
         performance();
         return 0;
     }
+
+    // Sin ellas el plugin analiza en FAST y con un solo oido, y las pruebas de HQ no probarian HQ
+    report (bs::StemSeparator::isModelAvailable() && bs::HitListener::isAvailable(), "las redes estan junto al programa");
 
     std::cout << "Latencia que declara el plugin y paso directo" << std::endl;
     for (const double sr : { 44100.0, 48000.0, 96000.0 })

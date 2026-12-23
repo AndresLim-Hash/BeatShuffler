@@ -163,7 +163,7 @@ juce::String check (const juce::File& file)
         return file.getFileName() + " es demasiado corto";
 
     if (seconds > maxSeconds)
-        return file.getFileName() + " dura mas de 10 minutos";
+        return file.getFileName() + juce::String::fromUTF8 (" dura más de 10 minutos");
 
     return {};
 }
@@ -304,7 +304,7 @@ juce::String load (const juce::File& file, const Context& c, Recording& out, juc
     auto audio = std::make_shared<juce::AudioBuffer<float>> (numChannels, length);
 
     if (! reader->read (audio.get(), 0, length, 0, true, numChannels > 1))
-        return "El archivo esta danado: " + file.getFileName();
+        return juce::String::fromUTF8 ("El archivo está dañado: ") + file.getFileName();
 
     // Un valor no valido llegaria tal cual a la salida del plugin
     for (int ch = 0; ch < numChannels; ++ch)
@@ -316,7 +316,7 @@ juce::String load (const juce::File& file, const Context& c, Recording& out, juc
     }
 
     if (audio->getMagnitude (0, length) <= 0.0f)
-        return file.getFileName() + " esta en silencio";
+        return file.getFileName() + juce::String::fromUTF8 (" está en silencio");
 
     // A la frecuencia del proyecto, como una grabacion: el reproductor no tiene que convertir nada
     if (c.hostSampleRate > 0.0 && std::abs (rate - c.hostSampleRate) > 0.5)

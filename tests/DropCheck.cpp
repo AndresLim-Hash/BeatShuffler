@@ -8,6 +8,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/AudioFileLoader.h"
+#include "OwnUserData.h"
 #include <iostream>
 #include <random>
 
@@ -290,6 +291,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
+    const OwnUserData ownData;   // nunca los datos de quien la pasa
     juce::File loops;
     double hostBpm = 120.0;
     int maxFiles = 200, barsToCut = 0;

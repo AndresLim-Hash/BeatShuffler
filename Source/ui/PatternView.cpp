@@ -510,19 +510,12 @@ void PatternView::paintStatic (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat();
 
     // Es opaca, para que cada movimiento del cursor no repinte tambien la ventana de debajo: las esquinas
-    // llevan el mismo fondo que hay detras.
-    if (const auto* parent = getParentComponent())
-        g.setGradientFill (juce::ColourGradient (Palette::bgTop, 0.0f, (float) -getY(),
-                                                 Palette::bgBottom, 0.0f, (float) (parent->getHeight() - getY()), false));
-    else
-        g.setColour (Palette::bgBottom);
-    g.fillAll();
-
-    g.setGradientFill (juce::ColourGradient (Palette::panel.brighter (0.05f), 0.0f, 0.0f,
-                                             Palette::panel.darker (0.35f), 0.0f, bounds.getBottom(), false));
-    g.fillRoundedRectangle (bounds, 10.0f);
+    // llevan el color del panel que hay detras.
+    g.fillAll (Palette::panel);
+    g.setColour (Palette::well);
+    g.fillRoundedRectangle (bounds, 4.0f);
     g.setColour (Palette::panelEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 10.0f, 1.0f);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 4.0f, 1.0f);
 
     if (! processor.getSession().recording.isValid())
         return;
@@ -678,7 +671,7 @@ void PatternView::paintLive (juce::Graphics& g)
             juce::Path head;
             head.startNewSubPath (x, content.getY() - 4.0f);
             head.lineTo (x, content.getBottom());
-            strokeWithGlow (g, head, Palette::accent, 1.5f, 7.0f);
+            strokeWithGlow (g, head, Palette::text, 1.8f, 5.0f);
         }
     }
 
@@ -708,7 +701,7 @@ void PatternView::paintGrid (juce::Graphics& g) const
 
     if (step > 0.0 && quarterToX (step) - quarterToX (0.0) >= 5.0f)
     {
-        g.setColour (Palette::panelEdge.withAlpha (0.35f));
+        g.setColour (Palette::panelEdge.withAlpha (0.45f));
         for (double q = step; q < length - 1.0e-9; q += step)
             g.drawVerticalLine ((int) quarterToX (groove.warp (q)), content.getY(), content.getBottom());
     }
@@ -716,7 +709,7 @@ void PatternView::paintGrid (juce::Graphics& g) const
     for (int q = 0; q <= (int) std::round (length); ++q)
     {
         const bool isBar = std::fmod ((double) q, qpb) < 1.0e-6;
-        g.setColour (isBar ? Palette::panelEdge.brighter (0.4f) : Palette::panelEdge.withAlpha (0.8f));
+        g.setColour (isBar ? Palette::lift (Palette::panelEdge, 0.4f) : Palette::panelEdge);
         g.drawVerticalLine ((int) quarterToX (q), content.getY(), content.getBottom());
     }
 
@@ -741,7 +734,7 @@ void PatternView::paintRuler (juce::Graphics& g) const
     const double length = loopLength();
     const auto& groove = processor.getGroove();
 
-    g.setColour (Palette::bgBottom.withAlpha (0.35f));
+    g.setColour (Palette::panel.withAlpha (0.6f));
     g.fillRect (ruler);
 
     if (session.hasSelection())
@@ -752,33 +745,33 @@ void PatternView::paintRuler (juce::Graphics& g) const
         g.fillRoundedRectangle (juce::Rectangle<float> (x0, ruler.getY() + 3.0f, x1 - x0, ruler.getHeight() - 6.0f), 3.0f);
     }
 
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.setFont (uiFont (12.0f, true));
     const int numBars = (int) std::round (length / qpb);
     const bool showBeats = quarterToX (1.0) - quarterToX (0.0) > 70.0f;   // con zoom: tambien los tiempos
 
     for (int b = 0; b < numBars; ++b)
     {
         const float x = quarterToX (b * qpb);
-        g.setColour (Palette::textDim.brighter (0.2f));
+        g.setColour (Palette::text);
         g.drawText (juce::String (b + 1), juce::Rectangle<float> (x + 4.0f, ruler.getY(), 30.0f, ruler.getHeight()),
                     juce::Justification::centredLeft, false);
-        g.setColour (Palette::panelEdge.brighter (0.4f));
+        g.setColour (Palette::lift (Palette::panelEdge, 0.4f));
         g.drawVerticalLine ((int) x, ruler.getY() + 4.0f, ruler.getBottom());
 
         if (showBeats)
         {
-            g.setFont (juce::FontOptions (10.0f));
+            g.setFont (uiFont (11.0f));
             for (int beat = 1; beat < (int) std::round (qpb); ++beat)
             {
                 const float bx = quarterToX (b * qpb + beat);
-                g.setColour (Palette::textDim.withAlpha (0.7f));
+                g.setColour (Palette::dim);
                 g.drawText (juce::String (b + 1) + "." + juce::String (beat + 1),
                             juce::Rectangle<float> (bx + 3.0f, ruler.getY(), 40.0f, ruler.getHeight()),
                             juce::Justification::centredLeft, false);
                 g.setColour (Palette::panelEdge);
                 g.drawVerticalLine ((int) bx, ruler.getY() + 9.0f, ruler.getBottom());
             }
-            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.setFont (uiFont (12.0f, true));
         }
     }
 
@@ -792,8 +785,8 @@ void PatternView::paintRuler (juce::Graphics& g) const
         g.setColour (Palette::accent.withAlpha (0.8f));
         g.fillRoundedRectangle (juce::Rectangle<float> (x0, ruler.getY(), w, 3.0f), 1.5f);
 
-        g.setColour (Palette::textDim);
-        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.setColour (Palette::dim);
+        g.setFont (uiFont (11.0f, true));
         g.drawText ("ZOOM x" + juce::String (length / visibleLength(), 1) + "  (Ctrl+0)", ruler.withTrimmedRight (6.0f),
                     juce::Justification::centredRight, false);
     }
@@ -807,7 +800,6 @@ void PatternView::paintLaneLabels (juce::Graphics& g) const
     const auto labels = getLaneLabelArea();
     const auto& pattern = displayedPattern();
     const auto& slices = processor.getSession().slices;
-    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
 
     for (int i = 0; i < (int) lanes.size(); ++i)
     {
@@ -835,34 +827,34 @@ void PatternView::paintLaneLabels (juce::Graphics& g) const
 
         auto drawToggle = [&g] (juce::Rectangle<float> r, const char* text, bool on, juce::Colour onColour)
         {
-            g.setColour (on ? onColour : Palette::panel.brighter (0.12f));
+            g.setColour (on ? onColour : Palette::panel);
             g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (on ? onColour.brighter (0.3f) : Palette::panelEdge.brighter (0.3f));
+            g.setColour (on ? onColour : Palette::panelEdge);
             g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
-            g.setColour (on ? juce::Colour (0xff0b0d12) : Palette::textDim);
-            g.setFont (juce::FontOptions (juce::jmin (11.0f, r.getHeight() * 0.7f), juce::Font::bold));
+            g.setColour (on ? textOn (onColour) : Palette::dim);
+            g.setFont (uiFont (juce::jmin (12.0f, r.getHeight() * 0.8f), true));
             g.drawText (text, r, juce::Justification::centred, false);
         };
 
-        drawToggle (buttons.mute, "M", mix.isMuted (cls), juce::Colour (0xffffb02e));
+        drawToggle (buttons.mute, "M", mix.isMuted (cls), Palette::warning);
         drawToggle (buttons.solo, "S", mix.isSolo (cls), Palette::accent);
-        drawLock (g, buttons.lock.reduced (1.0f), locked, locked ? Palette::text : Palette::textDim.withAlpha (0.4f));
+        drawLock (g, buttons.lock.reduced (1.0f), locked, locked ? Palette::text : Palette::dim.withAlpha (0.5f));
 
-        const bool tall = row.getHeight() > 30.0f;
+        const bool tall = row.getHeight() > 36.0f;
         const auto nameArea = row.withTrimmedLeft (9.0f).withRight (buttons.mute.getX() - 2.0f);
-        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.setFont (uiFont (13.0f, true));
         g.setColour (Palette::text.withAlpha (audible ? 1.0f : 0.45f));
-        g.drawFittedText (getInfo (cls).name, nameArea.toNearestInt(),
-                          tall ? juce::Justification::bottomLeft : juce::Justification::centredLeft, 1);
+        // Fila alta: el nombre y debajo cuantos golpes, los dos centrados en la fila
+        const auto lines = nameArea.withSizeKeepingCentre (nameArea.getWidth(), 34.0f);
+        g.drawFittedText (getInfo (cls).name, (tall ? lines.withHeight (18.0f) : nameArea).toNearestInt(),
+                          juce::Justification::centredLeft, 1);
 
         if (tall)
         {
-            g.setColour (Palette::textDim);
-            g.setFont (juce::FontOptions (10.0f));
+            g.setColour (Palette::dim);
+            g.setFont (uiFont (11.0f));
             g.drawText (juce::String (count) + (count == 1 ? " golpe" : " golpes"),
-                        nameArea.withTrimmedBottom (row.getHeight() * 0.5f + 1.0f),
-                        juce::Justification::bottomLeft, false);
-            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                        lines.withTrimmedTop (18.0f), juce::Justification::centredLeft, false);
         }
     }
 }
@@ -917,26 +909,26 @@ void PatternView::paintHit (juce::Graphics& g, const HitGeometry& hit, float dis
     {
         juce::Path outline;
         outline.addRoundedRectangle (r.reduced (0.5f), 3.0f);
-        strokeWithGlow (g, outline, colour, 1.2f, 5.0f);
+        strokeWithGlow (g, outline, colour, 1.4f, 3.5f);
     }
 
     // Etiqueta (solo en la vista de onda; en carriles ya la da la fila)
     if (! isLanes() && r.getWidth() >= 26.0f)
     {
         const auto chip = juce::Rectangle<float> (r.getX() + 3.0f, r.getY() + 3.0f, juce::jmin (36.0f, r.getWidth() - 6.0f), 14.0f);
-        g.setColour (colour.withAlpha (0.9f));
+        g.setColour (colour);
         g.fillRoundedRectangle (chip, 3.0f);
-        g.setColour (juce::Colour (0xff0b0d12));   // texto oscuro sobre la etiqueta de color
-        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-        g.drawText (getInfo (hit.cls).shortName, chip, juce::Justification::centred, false);
+        g.setColour (textOn (colour));
+        g.setFont (uiFont (11.0f, true));
+        g.drawFittedText (getInfo (hit.cls).shortName, chip.toNearestInt(), juce::Justification::centred, 1, 0.6f);
     }
 
     // Volumen, si no es el original
     if (std::abs (hit.gain - 1.0f) > 0.01f && r.getWidth() >= 52.0f && r.getHeight() >= 30.0f)
     {
-        const auto db = hit.gain <= 0.0f ? juce::String ("-inf") : juce::String (juce::Decibels::gainToDecibels (hit.gain), 1);
+        const auto db = hit.gain <= 0.0f ? u8 ("−∞") : juce::String (juce::Decibels::gainToDecibels (hit.gain), 1);
         g.setColour (Palette::text.withAlpha (0.9f));
-        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.setFont (uiFont (11.0f, true));
         g.drawText (db + " dB", r.reduced (4.0f, 3.0f), juce::Justification::bottomRight, false);
     }
 
@@ -1279,14 +1271,14 @@ void PatternView::showRelabelMenu (int sliceIndex)
     if (same > 1)
     {
         addClasses (all, 101);
-        menu.addSectionHeader ("Tipo de sonido (el plugin aprende de tu correccion)");
+        menu.addSectionHeader (u8 ("Qué suena aquí (el plugin aprende de ti)"));
         menu.addSubMenu ("Todos los iguales (" + juce::String (same) + " golpes)", all);
         menu.addSeparator();
         menu.addSectionHeader ("Solo este golpe");
     }
     else
     {
-        menu.addSectionHeader ("Tipo de sonido (el plugin aprende de tu correccion)");
+        menu.addSectionHeader (u8 ("Qué suena aquí (el plugin aprende de ti)"));
     }
     addClasses (menu, 1);
 
@@ -1315,21 +1307,22 @@ juce::String PatternView::getTooltip()
     const auto& s = slices[(size_t) h->sliceIndex];
     juce::String tip = getClassName (s.cls);
 
-    // Lo que sabe la IA: variante, origen y el sample mas parecido de la biblioteca.
+    const auto separator = u8 ("  ·  ");
+
+    // Lo que ha reconocido: variante, origen, seguridad y el sample mas parecido de la biblioteca
     if (s.variant != DrumVariant::None)
         tip << " (" << getVariantInfo (s.variant).name << ")";
     if (s.electronic >= 0.0f)
-        tip << "  |  " << (s.electronic >= 0.5f ? "electronico" : "acustico");
+        tip << separator << (s.electronic >= 0.5f ? u8 ("electrónico") : u8 ("acústico"));
     if (! s.userLabelled && s.confidence > 0.0f)
-        tip << "  |  seguridad " << juce::roundToInt (s.confidence * 100.0f) << " %";
+        tip << separator << "seguridad " << juce::roundToInt (s.confidence * 100.0f) << " %";
+    if (std::abs (h->gain - 1.0f) > 0.01f)
+        tip << separator << (h->gain <= 0.0f ? u8 ("−∞") : juce::String (juce::Decibels::gainToDecibels (h->gain), 1)) << " dB";
     if (const auto& refs = ReferenceLibrary::get(); refs.isLoaded() && juce::isPositiveAndBelow (s.reference, refs.size()))
         tip << "\nSe parece a: " << refs.describe (s.reference);
 
-    if (std::abs (h->gain - 1.0f) > 0.01f)
-        tip << "  |  " << (h->gain <= 0.0f ? juce::String ("-inf") : juce::String (juce::Decibels::gainToDecibels (h->gain), 1)) << " dB";
-
-    tip << "\nArrastrar: mover  |  Alt + arrastrar: duplicar  |  Mayus + arrastrar: volumen"
-        << "\nDoble clic: borrar  |  Clic derecho: cambiar instrumento";
+    tip << u8 ("\nArrastra para moverlo, con Alt para duplicarlo, con Mayús para su volumen."
+               "\nDoble clic lo borra. Clic derecho cambia el instrumento.");
     return tip;
 }
 

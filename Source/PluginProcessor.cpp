@@ -25,6 +25,7 @@ namespace
     const juce::Identifier separationId  { "separation" };
     const juce::Identifier tomSourceId   { "tomSource" };
     const juce::Identifier outputId      { "output" };
+    const juce::Identifier tourId        { "tourShown" };
     const juce::Identifier percSourceId  { "percSource" };
 
     constexpr float silenceDb = -60.0f, loudestDb = 6.0f;
@@ -174,7 +175,7 @@ juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
     const auto state = recorder.getState();
 
     if (state == bs::SyncRecorder::State::Armed || state == bs::SyncRecorder::State::Recording)
-        return "Para la grabacion antes de cargar un audio";
+        return juce::String::fromUTF8 ("Para la grabación antes de cargar un audio");
 
     // Lo que no sirve se rechaza antes de tocar nada: lo que hay sigue como estaba.
     if (const auto error = bs::AudioFileLoader::check (file); error.isNotEmpty())
@@ -971,7 +972,8 @@ void BeatShufflerProcessor::getStateInformation (juce::MemoryBlock& destData)
         .setProperty (separationId, (int) separation, nullptr)
         .setProperty (tomSourceId, (int) tomSource, nullptr)
         .setProperty (percSourceId, (int) percSource, nullptr)
-        .setProperty (outputId, outputLevel->get(), nullptr);
+        .setProperty (outputId, outputLevel->get(), nullptr)
+        .setProperty (tourId, tourShown, nullptr);
 
     tree.appendChild (bs::SessionIO::toValueTree (session), nullptr);
 
@@ -993,6 +995,7 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
                                                    (int) tree.getProperty (gridId, (int) bs::GridDivision::Sixteenth));
     groove.swing = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty (swingId, 0.0f));
     viewMode = (ViewMode) juce::jlimit (0, 1, (int) tree.getProperty (viewId, 0));
+    tourShown = (bool) tree.getProperty (tourId, true);   // un proyecto anterior al tour no es una instancia nueva
 
     // Evolucionar no se reanuda solo al abrir el proyecto.
     stopEvolving();

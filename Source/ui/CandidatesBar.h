@@ -13,6 +13,8 @@ public:
     CandidatesBar();
 
     void setState (int numCandidates, int active);
+    /** Toma los colores de la paleta en uso. */
+    void recolour();
 
     std::function<void (int)> onAudition;
     std::function<void()> onAccept;

@@ -49,19 +49,25 @@ void WaveformView::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
 
-    g.setGradientFill (juce::ColourGradient (Palette::panel.brighter (0.05f), 0.0f, 0.0f,
-                                             Palette::panel.darker (0.35f), 0.0f, bounds.getBottom(), false));
-    g.fillRoundedRectangle (bounds, 10.0f);
+    g.setColour (Palette::well);
+    g.fillRoundedRectangle (bounds, 4.0f);
     g.setColour (Palette::panelEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 10.0f, 1.0f);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 4.0f, 1.0f);
 
     const auto area = getWaveArea();
 
     if (! live)
     {
-        g.setColour (Palette::textDim);
-        g.setFont (juce::FontOptions (16.0f));
-        g.drawFittedText (emptyMessage, area.toNearestInt(), juce::Justification::centred, 3);
+        // La primera linea, el que hacer; debajo, en pequeño, el como
+        const auto title = emptyMessage.upToFirstOccurrenceOf ("\n", false, false);
+        const auto rest = emptyMessage.fromFirstOccurrenceOf ("\n", false, false);
+        const auto middle = area.withSizeKeepingCentre (area.getWidth(), 100.0f);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (22.0f, true));
+        g.drawFittedText (title, middle.withHeight (36.0f).toNearestInt(), juce::Justification::centred, 1);
+        g.setColour (Palette::dim);
+        g.setFont (uiFont (15.0f));
+        g.drawFittedText (rest, middle.withTrimmedTop (40.0f).toNearestInt(), juce::Justification::centredTop, 3);
         return;
     }
 
@@ -71,19 +77,19 @@ void WaveformView::paint (juce::Graphics& g)
     if (samplesPerQuarter > 0.0)
     {
         const int totalQuarters = (int) std::round (bars * quartersPerBar);
-        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        g.setFont (uiFont (12.0f, true));
 
         for (int q = 0; q <= totalQuarters; ++q)
         {
             const float x = sampleToX (q * samplesPerQuarter);
             const bool isBar = std::fmod ((double) q, quartersPerBar) < 1.0e-6;
 
-            g.setColour (isBar ? Palette::panelEdge.brighter (0.35f) : Palette::panelEdge.withAlpha (0.6f));
+            g.setColour (isBar ? Palette::lift (Palette::panelEdge, 0.35f) : Palette::panelEdge.withAlpha (0.6f));
             g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
 
             if (isBar && q < totalQuarters)
             {
-                g.setColour (Palette::textDim);
+                g.setColour (Palette::dim);
                 g.drawText (juce::String (q / (int) std::round (quartersPerBar) + 1),
                             juce::Rectangle<float> (x + 3.0f, area.getY() - rulerHeight, 40.0f, rulerHeight),
                             juce::Justification::centredLeft, false);
@@ -94,7 +100,7 @@ void WaveformView::paint (juce::Graphics& g)
     const float midY = area.getCentreY();
     const float displayGain = 1.0f / juce::jlimit (0.05f, 1.0f, peaks.getMaxAbs() * 1.05f);
     const float halfH = (area.getHeight() * 0.5f - 2.0f) * displayGain;
-    const auto colour = Palette::record.interpolatedWith (Palette::text, 0.35f);
+    const auto colour = Palette::danger.interpolatedWith (Palette::text, 0.15f);
     const int width = (int) area.getWidth();
 
     for (int px = 0; px < width; ++px)
@@ -108,8 +114,6 @@ void WaveformView::paint (juce::Graphics& g)
         const float yTop = midY - r.getEnd() * halfH;
         const float yBot = midY - r.getStart() * halfH;
 
-        g.setColour (colour.withAlpha (0.18f));
-        g.fillRect (x - 1.0f, yTop - 1.5f, 3.0f, yBot - yTop + 3.0f);
         g.setColour (colour);
         g.drawVerticalLine ((int) x, yTop, juce::jmax (yTop + 1.0f, yBot));
     }
@@ -118,13 +122,13 @@ void WaveformView::paint (juce::Graphics& g)
     if ((double) available < totalSamples)
     {
         const float xr = sampleToX ((double) available);
-        g.setColour (Palette::bgBottom.withAlpha (0.45f));
+        g.setColour (Palette::panel.withAlpha (0.45f));
         g.fillRect (juce::Rectangle<float> (xr, area.getY(), area.getRight() - xr, area.getHeight()));
 
         juce::Path head;
         head.startNewSubPath (xr, area.getY());
         head.lineTo (xr, area.getBottom());
-        strokeWithGlow (g, head, Palette::record, 1.5f, 6.0f);
+        strokeWithGlow (g, head, Palette::danger, 1.5f, 4.0f);
     }
 }
 

@@ -26,8 +26,8 @@ juce::String getPercSourceName (PercSource s)
 {
     switch (s)
     {
-        case PercSource::Acoustic: return "Acustica";
-        case PercSource::Machine:  return "Maquina";
+        case PercSource::Acoustic: return juce::String::fromUTF8 ("Acústica");
+        case PercSource::Machine:  return juce::String::fromUTF8 ("Máquina");
         case PercSource::Made:     return "Creada";
         case PercSource::Off:      return "Apagada";
         case PercSource::Count:    break;

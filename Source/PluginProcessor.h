@@ -122,6 +122,10 @@ public:
     void setGeneratorSettings (const bs::GeneratorSettings&);
     void toggleLock (bs::DrumClass);
 
+    /** El tour de bienvenida se abre solo una vez en cada instancia nueva; se guarda con el proyecto. */
+    bool wasTourShown() const noexcept                   { return tourShown; }
+    void setTourShown() noexcept                         { tourShown = true; }
+
     /** Toms de los fills cuando la grabacion no tiene. */
     bs::TomSource getTomSource() const noexcept          { return tomSource; }
     void setTomSource (bs::TomSource);
@@ -191,6 +195,7 @@ private:
     bs::Groove groove;
     bs::MixState mix;
     ViewMode viewMode = ViewMode::Wave;
+    bool tourShown = false;
     juce::UndoManager undoManager { 0, 200 };
 
     bs::GeneratorSettings genSettings;

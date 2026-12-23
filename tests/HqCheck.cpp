@@ -7,6 +7,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/DrumAnalyzer.h"
+#include "OwnUserData.h"
 #include "dsp/DemucsNet.h"
 #include "dsp/StemSeparator.h"
 #include "export/Exporter.h"
@@ -479,6 +480,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
+    const OwnUserData ownData;   // nunca los datos de quien la pasa
     juce::File loops;
     bool quick = false, onlyCpu = false;
     for (int i = 1; i + 1 < argc; i += 2)

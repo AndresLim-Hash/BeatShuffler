@@ -1,4 +1,5 @@
 #include "dsp/UserLearning.h"
+#include "dsp/UserData.h"
 
 namespace bs
 {
@@ -11,8 +12,10 @@ namespace
 
 UserLearning& UserLearning::getDefault()
 {
-    static UserLearning instance (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                      .getChildFile ("BeatShuffler").getChildFile ("learned.bin"));
+    static UserLearning instance ((userDataOverride() != juce::File()
+                                       ? userDataOverride()
+                                       : juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("BeatShuffler"))
+                                      .getChildFile ("learned.bin"));
     return instance;
 }
 

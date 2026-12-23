@@ -5,7 +5,7 @@
 namespace bs
 {
 
-/** Logo de BeatShuffler: emblema de onda troceada y reordenada + nombre. */
+/** Nombre de BeatShuffler con la marca y la version debajo, como en los demas plugins de la familia. */
 void drawLogo (juce::Graphics& g, juce::Rectangle<float> area);
 
 } // namespace bs

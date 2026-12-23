@@ -33,7 +33,7 @@ Role getRole (DrumClass c)
 
 namespace
 {
-    constexpr const char* electronic = "Electronica";
+    constexpr const char* electronic = "Electrónica";
     constexpr const char* urban      = "Hip hop y urbano";
     constexpr const char* latin      = "Latino";
     constexpr const char* band       = "Rock, pop, funk y otros";
@@ -43,7 +43,7 @@ namespace
 
     const Style styles[] = {
         // key            nombre                 categoria    aprox  fijas  nucleo  keep    fant.  rolls  flams  crash  bpm
-        { "none",         "Sin genero",          "",          false, "",    "",     "",     0.25f, 0.10f, 0.10f, true,  60, 180, "Lo grabado" },
+        { "none",         "Sin género",          "",          false, "",    "",     "",     0.25f, 0.10f, 0.10f, true,  60, 180, "Lo grabado" },
 
         { "house",        "House",               electronic,  false, "K",   "SC",   "K",    0.10f, 0.05f, 0.05f, true,  118, 128, po },
         { "deephouse",    "Deep House",          electronic,  false, "K",   "C",    "K",    0.05f, 0.05f, 0.00f, false, 115, 124, po },
@@ -71,7 +71,7 @@ namespace
         { "phonk",        "Phonk",               urban,       true,  "K",   "SC",   "",     0.05f, 0.30f, 0.00f, false, 130, 160, "Guias de produccion (Memphis y drift)" },
         { "reggaeton",    "Reggaeton",           urban,       false, "KS",  "",     "K",    0.00f, 0.15f, 0.00f, false, 88, 100, po },
         { "dembow",       "Dembow dominicano",   urban,       false, "KS",  "",     "K",    0.00f, 0.25f, 0.00f, false, 115, 135, "Wikipedia (Dominican dembow): mismo ritmo, mas rapido" },
-        { "funkbr",       "Funk brasileno",      urban,       false, "KS",  "",     "K",    0.10f, 0.10f, 0.05f, false, 125, 150, "Wikipedia (funk carioca, tamborzao)" },
+        { "funkbr",       "Funk brasileño",      urban,       false, "KS",  "",     "K",    0.10f, 0.10f, 0.05f, false, 125, 150, "Wikipedia (funk carioca, tamborzao)" },
         { "dancehall",    "Dancehall",           urban,       true,  "K",   "C",    "",     0.05f, 0.10f, 0.00f, false, 85, 105, "DancehallMag (patron con notacion)" },
         { "reggae",       "Reggae / Dub",        urban,       false, "KS",  "",     "",     0.10f, 0.10f, 0.05f, false, 60, 90, po },
         { "afrobeats",    "Afrobeats",           urban,       true,  "K",   "C",    "",     0.15f, 0.05f, 0.00f, false, 98, 115, "Guias de produccion (kick 3+3+2, shaker a semicorcheas)" },
@@ -110,7 +110,7 @@ const Style& getStyle (StyleId id)
 juce::String getStyleName (StyleId id)
 {
     const auto& s = getStyle (id);
-    return juce::String (s.name) + (s.approx ? " (aprox.)" : "");
+    return juce::String::fromUTF8 (s.name) + (s.approx ? " (aprox.)" : "");
 }
 
 StyleId findStyle (const juce::String& key)

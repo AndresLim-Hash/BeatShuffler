@@ -15,9 +15,9 @@ juce::String getModeName (GenMode m)
 {
     switch (m)
     {
-        case GenMode::Variation: return "VARIACION";
-        case GenMode::Fill:      return "FILL";
-        case GenMode::Chaos:     return "CAOS";
+        case GenMode::Variation: return juce::String::fromUTF8 ("Variación");
+        case GenMode::Fill:      return "Fill";
+        case GenMode::Chaos:     return "Caos";
         case GenMode::Count:     break;
     }
     return {};
@@ -29,7 +29,7 @@ juce::String getFillLengthName (FillLength f)
     {
         case FillLength::OneBeat:  return "1 tiempo";
         case FillLength::TwoBeats: return "2 tiempos";
-        case FillLength::OneBar:   return "1 compas";
+        case FillLength::OneBar:   return juce::String::fromUTF8 ("1 compás");
         case FillLength::Count:    break;
     }
     return {};

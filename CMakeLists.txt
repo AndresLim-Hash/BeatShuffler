@@ -21,8 +21,9 @@ if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
 endif()
 
+add_compile_definitions(BEATSHUFFLER_VERSION="${PROJECT_VERSION}")     # la que se lee en la cabecera
+
 juce_add_plugin(BeatShuffler
-    COMPANY_NAME "BeatShuffler"
     BUNDLE_ID "com.beatshuffler.beatshuffler"
     PLUGIN_MANUFACTURER_CODE Btsf
     PLUGIN_CODE Bsh1
@@ -81,7 +82,8 @@ set(BEATSHUFFLER_UI_SOURCES
     Source/ui/MainView.cpp
     Source/ui/UserSettings.cpp
     Source/ui/LevelMeter.cpp
-    Source/ui/QuickGuide.cpp
+    Source/ui/Guide.cpp
+    Source/ui/EditorHelp.cpp
     Source/ui/Logo.cpp)
 
 target_sources(BeatShuffler PRIVATE ${BEATSHUFFLER_UI_SOURCES} ${BEATSHUFFLER_ENGINE_SOURCES})
@@ -104,12 +106,16 @@ target_link_libraries(BeatShuffler
         juce::juce_recommended_warning_flags)
 
 # Recursos que van dentro del plugin (Contents/Resources): nuestra red de separacion HQ,
-# los toms sampleados y la biblioteca de referencias de la IA.
+# los toms sampleados, la biblioteca de referencias de la IA y los manuales.
 set(BEATSHUFFLER_RESOURCES)
 foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt adtof_drums.bsnn ADTOF_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt perc_machine.flac perc_acoustic.flac)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
         list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
     endif()
+endforeach()
+# Los manuales que abre el boton ? (docs/manual/construir.py)
+foreach(guide BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf)
+    list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/docs/manual/${guide}")
 endforeach()
 
 if(BEATSHUFFLER_RESOURCES)

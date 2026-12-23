@@ -15,11 +15,11 @@ void IconButton::paintButton (juce::Graphics& g, bool isMouseOver, bool isButton
     auto bounds = getLocalBounds().toFloat().reduced (1.5f);
     const bool enabled = isEnabled();
 
-    getLookAndFeel().drawButtonBackground (g, *this, Palette::panel, isMouseOver && enabled, isButtonDown && enabled);
+    getLookAndFeel().drawButtonBackground (g, *this, Palette::well, isMouseOver && enabled, isButtonDown && enabled);
 
-    const auto colour = ! enabled ? Palette::textDim.withAlpha (0.35f)
+    const auto colour = ! enabled ? Palette::dim.withAlpha (0.4f)
                       : isMouseOver ? Palette::text
-                                    : Palette::textDim.brighter (0.3f);
+                                    : Palette::dim;
 
     const float s = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
     const auto c = bounds.getCentre();
@@ -78,12 +78,14 @@ void IconButton::paintButton (juce::Graphics& g, bool isMouseOver, bool isButton
 
         case Icon::Help:
         {
-            const float r = s * 0.6f;
-            g.setColour (colour);
-            g.drawEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f, 1.6f);
-            g.setFont (juce::FontOptions (r * 1.45f, juce::Font::bold));
-            g.drawText ("?", juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c.translated (0.0f, 0.5f)),
-                        juce::Justification::centred, false);
+            // El "?" de la cabecera, encendido en azul como en toda la familia
+            g.setColour (Palette::accent.withAlpha (isMouseOver ? 0.42f : 0.30f));
+            g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 4.0f);
+            g.setColour (Palette::accent.withAlpha (isMouseOver ? 1.0f : 0.7f));
+            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 4.0f, 1.0f);
+            g.setColour (Palette::text);
+            g.setFont (uiFont (15.0f, true));
+            g.drawText ("?", getLocalBounds(), juce::Justification::centred, false);
             break;
         }
 

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>BeatShuffler — Guía completa</title><link rel="stylesheet" href="estilo.css"></head><body>
+<section class="portada">
+  <div class="franja"></div><div class="marco"></div>
+  <div class="sello">BLACKPANDA · EFECTO VST3 · AU</div>
+  <h1>BeatShuffler<b>Guía completa</b></h1>
+  <p class="bajada">Todo BeatShuffler: cada sección y cada control, el editor golpe a golpe, el dado y sus géneros, la exportación y los datos técnicos.</p>
+  <img class="captura" src="capturas/carriles.png" alt="La ventana de BeatShuffler en la vista de carriles">
+  <div class="pie"><span>Versión 0.1</span><span>¿Tienes prisa? BeatShuffler — Guía rápida</span></div>
+</section>
+<nav class="indice"><h2 id="indice">Contenido</h2><ol><!--INDICE--></ol></nav>
+
+<h2 class="cap" id="que-es"><span class="n">1</span>Qué es BeatShuffler</h2>
+<p class="entradilla">Un efecto de audio que graba un loop de batería, reconoce cada golpe y te deja tocar otra cosa con los mismos sonidos.</p>
+<p>No es un secuenciador con samples ajenos: el kick, la caja y los hats de tu patrón son los que grabaste, con su sala y su cola. Lo que cambia es cuándo suenan. Puedes
+decidirlo tú, moviendo los golpes en pantalla, o dejar que lo proponga un dado que conoce 43 géneros.</p>
+<div class="tarjetas">
+<div class="tarjeta" style="border-color:var(--violeta)"><h4>Salir del bloqueo</h4><p>El loop que llevas una hora oyendo, con otro ritmo en un clic.</p></div>
+<div class="tarjeta" style="border-color:var(--verde)"><h4>Variar una canción</h4><p>Misma batería, un patrón para la estrofa, otro para el estribillo y un fill para el paso.</p></div>
+<div class="tarjeta" style="border-color:var(--plata)"><h4>Desmontar un loop</h4><p>Cada instrumento en su pista y el ritmo en MIDI.</p></div>
+</div>
+<h3>El recorrido</h3>
+<div class="flujo"><div style="border-color:var(--naranja)"><b>Graba</b>La pista o un clip que sueltes.</div><i>→</i><div style="border-color:var(--turquesa)"><b>Separa</b>Lo que suena a la vez.</div><i>→</i><div style="border-color:var(--violeta)"><b>Reordena</b>Con el dado o a mano.</div><i>→</i><div style="border-color:var(--plata)"><b>Llévatelo</b>Audio, MIDI o stems.</div></div>
+<p>Todo ocurre en tu ordenador: el plugin no se conecta a internet ni envía nada.</p>
+
+<h2 class="cap" id="ventana"><span class="n">2</span>La ventana</h2>
+<figure class="anotada"><img src="capturas/carriles.png" alt="La ventana completa con sus controles numerados">
+<!--MARCAS estado:1:i medidores:2:i ajustes:3:b ayuda:4:b grabar:5:4,62 compases:6:i sensibilidad:7:i separar:8:i escuchar:9:i salida:10:i dado:11:4,66 modo:12:i genero:13:i intensidad:14:i fill:15:i toms:16 percusion:17 evolucionar:18:i cada:19 onda:20:i rejilla:21:50,-2 swing:22:i deshacer:23:i original:24 zona:25:246,14 patron:26 instrumentos:27:586,14 audio:28:i exportar:29:i-->
+<figcaption>La vista de carriles, con el kick bajo candado y el segundo compás marcado como zona.</figcaption></figure>
+<ul class="leyenda">
+<li><b class="k">1</b>En qué está el plugin</li><li><b class="k">2</b>Entrada y salida</li><li><b class="k">3</b>Ajustes: tamaño, modo día, lo aprendido</li><li><b class="k">4</b>Tour, guías y manuales</li>
+<li><b class="k">5</b>Grabar</li><li><b class="k">6</b>Compases</li><li><b class="k">7</b>Sensibilidad</li><li><b class="k">8</b>Separar capas</li><li><b class="k">9</b>Qué suena</li><li><b class="k">10</b>Volumen de salida</li>
+<li><b class="k">11</b>El dado</li><li><b class="k">12</b>Modo</li><li><b class="k">13</b>Género</li><li><b class="k">14</b>Intensidad</li><li><b class="k">15</b>Duración del fill</li><li><b class="k">16</b>Toms</li><li><b class="k">17</b>Percusión</li>
+<li><b class="k">18</b>Evolucionar</li><li><b class="k">19</b>Cada cuántos compases</li><li><b class="k">20</b>Las dos vistas</li><li><b class="k">21</b>Rejilla</li><li><b class="k">22</b>Swing</li><li><b class="k">23</b>Deshacer, rehacer, borrar</li><li><b class="k">24</b>Volver al original</li>
+<li><b class="k">25</b>La zona</li><li><b class="k">26</b>Tu patrón</li><li><b class="k">27</b>Los instrumentos y sus candados</li><li><b class="k">28</b>Fichas para arrastrar</li><li><b class="k">29</b>Exportar todo</li></ul>
+<h3>Tamaño y modo día</h3>
+<p>Estira la ventana por la esquina, del 60 al 200 %, o elige un tamaño en la rueda dentada. La letra pequeña nunca baja de lo legible. <strong>Modo día</strong> (en el botón <kbd>?</kbd> y en la rueda dentada)
+cambia a fondo claro para trabajar con mucha luz; vale para todas las ventanas de BeatShuffler y se recuerda.</p>
+<figure class="media"><img src="capturas/dia.png" alt="La misma ventana en modo día"><figcaption>La misma ventana en modo día.</figcaption></figure>
+<h3>Lo que dice el estado</h3>
+<table><thead><tr><th>Ves</th><th>Significa</th></tr></thead><tbody>
+<tr><td class="m">LISTO</td><td>Aún no hay nada grabado</td></tr><tr><td class="m">ARMADO</td><td>Espera a que des a Play; empieza en el siguiente compás</td></tr>
+<tr><td class="m">GRABANDO</td><td>Con el compás por el que va</td></tr><tr><td class="m">ANALIZANDO</td><td>Separa y reconoce los golpes, con su porcentaje</td></tr>
+<tr><td class="m">N GOLPES</td><td>Patrón listo: compases, tempo y de dónde lo ha sacado, y cuántos golpes ha separado</td></tr><tr><td class="m">HECHO</td><td>Lo último que has arrastrado, cargado o exportado</td></tr>
+<tr><td class="m">AVISO</td><td>Algo no ha podido ser; al lado dice qué</td></tr></tbody></table>
+
+<h2 class="cap" id="grabar"><span class="n">3</span>Grabar</h2>
+<p class="entradilla">Todo lo demás usa los golpes de esta grabación. Cuanto más limpia y variada, más material tendrás.</p>
+<table class="ref"><tbody>
+<tr><td>Botón rojo</td><td>Espera al siguiente compás del DAW, graba los compases elegidos y para solo. Otro clic cancela y deja lo que hubiera.</td></tr>
+<tr><td>Compases</td><td>2, 4, 8 o 16. Se elige antes de grabar. Dos bastan para un ritmo que se repite; con ocho entran los fills.</td></tr>
+<tr><td>Sensibilidad</td><td>Lo suave que puede ser un golpe para contar. Más alta, también hats flojos y notas fantasma; más baja, solo los golpes claros. Al cambiarla se analiza otra vez y el patrón vuelve al original.</td></tr>
+</tbody></table>
+<h3>Soltar un clip</h3>
+<p>Arrastra un archivo WAV, AIFF, FLAC u OGG a cualquier parte de la ventana, desde el explorador o desde el DAW. Puede durar hasta 10 minutos; si sueltas varios, se carga el primero que sirva. El tempo sale, por este orden, del nombre del archivo
+(«Loop_92.wav», «92bpm»), de lo que diga el propio archivo, del proyecto o de un cálculo; el estado te dice cuál ha usado.</p>
+<div class="caja consejo"><span class="et">Para que salga bien</span><p>Graba la batería sola y sin efectos de mezcla encima. Si el loop lleva bajo o voces, los golpes se reconocen peor.</p></div>
+<h3>Lo que reconoce</h3>
+<p>23 familias de instrumentos: kick, caja, palmas, aro, tom, hat cerrado y abierto, ride, crash, cencerro, conga, bongo, shaker, pandereta, bloque, timbal, agogó, triángulo, chasquido, güiro, tambores del mundo, efectos y otras percusiones. Pasa el ratón
+por un golpe para ver qué cree que es, con qué seguridad y a qué sample se parece.</p>
+
+<h2 class="cap" id="separar"><span class="n">4</span>Separar capas</h2>
+<p class="entradilla">En una batería casi nada suena solo: el hat va encima del kick y el crash encima de la caja. Aquí decides qué hacer con eso.</p>
+<table><thead><tr><th>Modo</th><th>Qué hace</th><th>Cuándo</th></tr></thead><tbody>
+<tr><td class="m">NO</td><td>Cada golpe queda entero, con todo lo que sonaba a la vez</td><td>Solo quieres cambiar el orden, con el sonido intacto</td></tr>
+<tr><td class="m">FAST</td><td>Busca un kick limpio y un hat limpio en tu grabación y con ellos separa los que suenan juntos. Inmediato</td><td>Probar ideas y cajas de ritmos con golpes iguales</td></tr>
+<tr><td class="m">HQ</td><td>Una red neuronal saca kick, caja, toms, hats y platos a su pista, de principio a fin</td><td>El resultado final, los stems y la batería tocada</td></tr>
+<tr><td class="m">STEM</td><td>La pista ya es un solo instrumento: no separa y todos los golpes son de ese instrumento</td><td>La caja o los toms de una multipista</td></tr>
+</tbody></table>
+<ul><li>HQ trabaja en segundo plano y suele tardar menos de lo que dura la grabación. Usa la mitad del procesador, para dejar el resto al DAW.</li>
+<li>Al volver a un modo ya usado recuperas al instante su patrón, con tus cambios. Al reabrir el proyecto, solo se conserva el modo activo.</li>
+<li>El historial de deshacer se vacía al cambiar de modo.</li></ul>
+<div class="caja limite"><span class="et">Límite conocido</span><p>En batería tocada, parte del hat que coincide con una caja se queda en la pista de la caja. Si mueves esa caja, puede oírse un resto del hat.</p></div>
+
+<h2 class="cap sigue" id="escuchar"><span class="n">5</span>Escuchar</h2>
+<table class="ref"><tbody>
+<tr><td>Tu patrón</td><td>Suena tu patrón editado, siempre a tempo con el DAW, aunque arranques a mitad del loop.</td></tr>
+<tr><td>La entrada</td><td>Suena la pista tal como llega. Para comparar y para grabar otra cosa.</td></tr>
+<tr><td>Salida</td><td>De silencio a +6 dB. Cambia lo que oyes y lo que exportas. Es el parámetro que el DAW puede automatizar. Doble clic: 0 dB.</td></tr>
+<tr><td>ENTRADA / SALIDA</td><td>El pico de lo que llega y de lo que sale: amarillo desde −6 dB, rojo al llegar a 0. Un clic los pone a cero.</td></tr>
+</tbody></table>
+
+<h2 class="cap" id="patron"><span class="n">6</span>Tu patrón</h2>
+<figure><img src="capturas/onda.png" alt="La vista de onda"><figcaption>La vista ONDA: los golpes uno detrás de otro, cada uno con el color de su instrumento.</figcaption></figure>
+<p><span class="ctl">ONDA</span> enseña los golpes en una línea, como un sample troceado. <span class="ctl">CARRILES</span> da una fila a cada instrumento.</p>
+<h3>Con el ratón</h3>
+<table><thead><tr><th>Quieres…</th><th>Haz esto</th></tr></thead><tbody>
+<tr><td class="m">Mover un golpe</td><td>Arrástralo. Se ajusta a la rejilla; encima de otro, se intercambian</td></tr>
+<tr><td class="m">Duplicarlo</td><td><kbd>Alt</kbd> + arrastrar</td></tr>
+<tr><td class="m">Cambiar su volumen</td><td><kbd>Mayús</kbd> + arrastrar arriba o abajo</td></tr>
+<tr><td class="m">Borrarlo</td><td>Doble clic, o elegirlo y <kbd>Supr</kbd></td></tr>
+<tr><td class="m">Cambiar qué instrumento suena</td><td>En CARRILES, arrástralo a otra fila</td></tr>
+<tr><td class="m">Corregir lo que ha reconocido</td><td>Clic derecho. Puedes corregir solo ese golpe o todos los que suenan igual</td></tr>
+<tr><td class="m">Elegir varios</td><td>Arrastra un recuadro en un hueco, o <kbd>Ctrl</kbd> + clic</td></tr>
+<tr><td class="m">Marcar una zona</td><td>Arrastra en la regla de los compases. Doble clic en la regla: todo el loop</td></tr>
+<tr><td class="m">Acercar</td><td><kbd>Ctrl</kbd> + rueda; con la rueda te desplazas y <kbd>Ctrl</kbd>+<kbd>0</kbd> lo enseña entero</td></tr>
+</tbody></table>
+<h3>Silencio, solo y candado</h3>
+<p>En la vista de carriles, cada fila tiene tres botones. <span class="ctl">M</span> calla el instrumento. <span class="ctl">S</span> lo deja solo; con <kbd>Ctrl</kbd> + clic (<kbd>Cmd</kbd> en Mac) se suman otros. El candado impide que el dado lo cambie, y es el
+mismo que se abre y se cierra en la fila de instrumentos de abajo. El silencio y el solo también cuentan al exportar.</p>
+<h3>Rejilla, swing y zona</h3>
+<table class="ref"><tbody>
+<tr><td>Rejilla</td><td>Los pasos a los que se ajusta lo que mueves: Libre, 1/4, 1/8, 1/16, 1/32 y tresillos (T). No cambia lo ya colocado.</td></tr>
+<tr><td>Swing</td><td>Retrasa los contratiempos de todo el patrón al sonar. Con 67 % es un tresillo. Al quitarlo vuelven a estar rectos. No actúa con las rejillas de tresillo.</td></tr>
+<tr><td>Zona</td><td>Limita el dado y los fills a una parte del loop. <kbd>Esc</kbd> la quita.</td></tr>
+<tr><td>Original</td><td>Devuelve la grabación tal cual. Se puede deshacer.</td></tr>
+</tbody></table>
+<h3>Aprende de ti</h3>
+<p>Cuando corriges un instrumento, BeatShuffler guarda cómo suena. La próxima vez que lo grabes, saldrá ya bien. Lo aprendido se queda en tu ordenador; en la rueda dentada puedes hacer que lo olvide.</p>
+
+<h2 class="cap" id="dado"><span class="n">7</span>El dado</h2>
+<p class="entradilla">Un clic, un patrón nuevo con tus sonidos. No repite lo que acaba de salir, respeta los candados y solo toca la zona, si la hay.</p>
+<figure><img src="capturas/propuestas.png" alt="La barra de propuestas"><figcaption>Con Mayús + clic, o manteniendo pulsado el dado, aparecen cuatro propuestas. Cada letra suena al pulsarla; OK se la queda y X las descarta.</figcaption></figure>
+<h3>Los modos</h3>
+<table><thead><tr><th>Modo</th><th>Qué cambia</th><th>Qué hace la intensidad</th></tr></thead><tbody>
+<tr><td class="m">Variación</td><td>El ritmo entero, siguiendo el género</td><td>Baja: el ritmo del género más parecido al tuyo. Alta: más variantes, adornos y fills</td></tr>
+<tr><td class="m">Fill</td><td>Solo el final de la zona o del loop</td><td>De un remate sencillo a uno cargado</td></tr>
+<tr><td class="m">Caos</td><td>Baraja los golpes sin reglas</td><td>Cuántos golpes se mueven</td></tr>
+</tbody></table>
+<h3>Los géneros</h3>
+<table class="ref"><tbody>
+<tr><td>Electrónica</td><td>House, Deep House, Techno, Trance, Hardstyle, Disco, Electro, Miami Bass, UK Garage, Dubstep, Drum &amp; Bass, Jungle, Breakbeat, Footwork, Jersey Club, Synthwave, Amapiano</td></tr>
+<tr><td>Hip hop y urbano</td><td>Hip Hop, Trap, UK Drill, Reggaeton, Dembow, Funk brasileño, Dancehall, Reggae, Soca</td></tr>
+<tr><td>Latino</td><td>Salsa, Cha-cha-cha, Bolero, Merengue, Cumbia, Bossa Nova, Samba</td></tr>
+<tr><td>Rock, pop, funk y otros</td><td>Pop, Rock, Indie, Punk, Metal, Funk, Afrobeat, Jazz, Blues, Afro tradicional</td></tr>
+<tr><td>Pendientes</td><td>Afro House, Gqom, Phonk, Afrobeats, Neo Mambo y Bachata están en la lista pero apagados hasta tener ritmos fiables</td></tr>
+</tbody></table>
+<p>Lo que define a un género no se toca: el kick a negras del house, el dembow, la clave de la salsa. Con <strong>Sin género</strong>, el dado parte de los apoyos de lo que grabaste y mezcla ideas de varios estilos que los comparten.</p>
+<h3>Fills, toms y percusión</h3>
+<table class="ref"><tbody>
+<tr><td>Duración del fill</td><td>1 tiempo, 2 tiempos o 1 compás, contados desde el final. Solo en el modo Fill.</td></tr>
+<tr><td>Toms</td><td>Para los fills de un loop sin toms. Creados nace de tu caja y tu kick; Estudio, Grandes y Vintage son baterías grabadas. Si tu loop tiene toms, se usan los tuyos.</td></tr>
+<tr><td>Percusión</td><td>La de los géneros que la llevan, cuando tu loop no la tiene. Acústica y Máquina son samples, Creada sale de tus sonidos y Apagada la quita.</td></tr>
+</tbody></table>
+<p>Los sonidos añadidos se tocan con golpes distintos y acentos, y se igualan en tono y sala a tu grabación para que parezcan de la misma toma.</p>
+
+<h2 class="cap sigue" id="directo"><span class="n">8</span>En directo</h2>
+<p>Con <span class="ctl">Evolucionar</span> encendido, el dado tira solo cada 2, 4, 8 o 16 compases mientras el DAW suena. El cambio llega siempre al empezar un compás. Usa el modo, el género y la intensidad del dado, y respeta los candados y la zona.
+Al apagarlo te quedas con el patrón que suena; deshacer vuelve al que tenías antes de empezar.</p>
+<div class="caja consejo"><span class="et">Para grabar una toma larga</span><p>Cierra el candado del kick y de la caja, pon la intensidad al 30 %, 8 compases, y graba la salida en otra pista.</p></div>
+
+<h2 class="cap" id="exportar"><span class="n">9</span>Llevar al DAW</h2>
+<table class="ref"><tbody>
+<tr><td>Audio</td><td>Tu patrón en un WAV del largo exacto del loop, tal como suena: con silencios, solos, swing y salida.</td></tr>
+<tr><td>MIDI</td><td>Una nota por golpe, con su fuerza. Los sonidos principales siguen el estándar: C1 kick, D1 caja, F#1 hat cerrado, A#1 hat abierto.</td></tr>
+<tr><td>MIDI original</td><td>Las notas de lo que grabaste, sin tus cambios.</td></tr>
+<tr><td>Stems</td><td>Un WAV por instrumento, todos del mismo largo. En Ableton, mantén <kbd>Ctrl</kbd> al soltar para que cada uno vaya a su pista.</td></tr>
+<tr><td>Exportar todo…</td><td>Guarda las cuatro cosas en la carpeta que elijas.</td></tr>
+<tr><td>Carpeta</td><td>Abre <em>Documentos\BeatShuffler\Exports</em>, donde queda lo que arrastras.</td></tr>
+</tbody></table>
+<ul><li>Con la salida a 0 dB, los stems del patrón original suman tu grabación.</li>
+<li>Con HQ, los stems llevan la cola y el ambiente de cada instrumento; con FAST son más secos y con más restos.</li>
+<li>En Ableton Live, <em>Recopilar todo y guardar</em> copia los archivos arrastrados dentro del proyecto.</li></ul>
+
+<h2 class="cap sigue" id="guardar"><span class="n">10</span>Guardar con el proyecto</h2>
+<p>El proyecto del DAW guarda la grabación, los golpes, tu patrón, las capas separadas y todos los ajustes. No depende del archivo que soltaste ni de la carpeta de exportación. Lo que vale para todos los proyectos (tamaño de la ventana, modo día, no volver a mostrar el tour y lo
+aprendido de tus correcciones) se guarda aparte, en tu usuario.</p>
+
+<h2 class="cap" id="atajos"><span class="n">11</span>Teclado y ratón</h2>
+<table class="ref"><tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Deshacer y rehacer</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Elegir todos los golpes</td></tr>
+<tr><td><kbd>Supr</kbd></td><td>Borrar los elegidos</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Quitar la selección y la zona. Con una guía abierta, la cierra</td></tr>
+<tr><td><kbd>Ctrl</kbd> + rueda, <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Acercar y ver el patrón entero</td></tr>
+<tr><td><kbd>Alt</kbd> + arrastrar</td><td>Duplicar un golpe</td></tr>
+<tr><td><kbd>Mayús</kbd> + arrastrar</td><td>Volumen de un golpe; en un hueco, marcar una zona</td></tr>
+<tr><td><kbd>Mayús</kbd> + clic en el dado</td><td>Cuatro propuestas</td></tr>
+<tr><td>Doble clic en un mando</td><td>Volver a su valor inicial</td></tr>
+</tbody></table>
+<p>En Mac, <kbd>Cmd</kbd> en lugar de <kbd>Ctrl</kbd>.</p>
+
+<h2 class="cap sigue" id="problemas"><span class="n">12</span>Solución de problemas</h2>
+<table class="ref"><tbody>
+<tr><td>No aparece en el DAW</td><td>Ciérralo, vuelve a abrirlo y escanea los plugins. Es un efecto de audio: no sale entre los instrumentos.</td></tr>
+<tr><td>ENTRADA no se mueve</td><td>El plugin tiene que ir en la pista de la batería, y el DAW estar sonando.</td></tr>
+<tr><td>«Grabación cancelada»</td><td>El DAW se paró o cambió la frecuencia de muestreo antes de terminar. Vuelve a grabar.</td></tr>
+<tr><td>Hay golpes de más</td><td>Baja la Sensibilidad. Una cola larga o un ruido pueden pasar por un golpe.</td></tr>
+<tr><td>Faltan golpes</td><td>Sube la Sensibilidad. Si falta un hat que va encima de una caja, prueba HQ.</td></tr>
+<tr><td>El tempo no es el mío</td><td>Escribe el tempo en el nombre del archivo («Loop_92.wav») y suéltalo otra vez, o grábalo desde el DAW.</td></tr>
+<tr><td>«Falta el archivo del modelo»</td><td>La copia del plugin está incompleta. Vuelve a instalarlo entero, con su carpeta Contents.</td></tr>
+<tr><td>Al mover una caja se oye un hat</td><td>Sonaban a la vez y no se han separado del todo. HQ lo reduce mucho; en batería tocada puede quedar un resto.</td></tr>
+<tr><td>El tour se abre solo</td><td>Marca «No volver a mostrar este tour» en el propio tour.</td></tr>
+</tbody></table>
+
+<h2 class="cap" id="tecnica"><span class="n">13</span>Datos técnicos y licencias</h2>
+<table class="ref"><tbody>
+<tr><td>Formatos</td><td>VST3 en Windows 10 y 11 de 64 bits. VST3 y AU en macOS 11 o posterior, Apple Silicon e Intel.</td></tr>
+<tr><td>Canales</td><td>Mono y estéreo</td></tr>
+<tr><td>Latencia</td><td>Ninguna</td></tr>
+<tr><td>Parámetros del DAW</td><td>Uno: Salida, de silencio a +6 dB</td></tr>
+<tr><td>Grabación</td><td>2, 4, 8 o 16 compases; clips de hasta 10 minutos</td></tr>
+<tr><td>Separación HQ</td><td>Red Hybrid Transformer Demucs con inferencia propia. Trabaja a 44,1 kHz y vuelve a la frecuencia del proyecto</td></tr>
+</tbody></table>
+<h3>Con qué está hecho</h3>
+<ul>
+<li>Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa y A. Défossez, 2023), entrenada para este proyecto. Uso personal y de investigación.</li>
+<li>Segundo detector de golpes: ADTOF (M. Zehren, M. Alunno y P. Bientinesi, 2023), licencia CC BY-NC-SA 4.0, solo para uso no comercial.</li>
+<li>Fills reales: Groove MIDI Dataset (J. Gillick, A. Roberts, J. Engel, D. Eck y D. Bamman, Google LLC, 2019), licencia CC BY 4.0.</li>
+<li>Toms sampleados: StemGMD, licencia CC BY 4.0.</li>
+<li>Hecho con JUCE. VST es una marca registrada de Steinberg Media Technologies GmbH.</li></ul>
+<div class="caja atencion"><span class="et">Uso privado</span><p>Esta copia lleva grooves y pesos con licencias que no permiten repartirla. Úsala tú; no la distribuyas.</p></div>
+</body></html>

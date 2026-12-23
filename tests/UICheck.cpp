@@ -3,12 +3,15 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
+#include "OwnUserData.h"
 #include "PluginEditor.h"
 #include <set>
 #include <tuple>
 #include "dsp/HitClassifier.h"
 #include "dsp/DrumAnalyzer.h"
+#include "dsp/HitListener.h"
 #include "ui/UserSettings.h"
+#include "ui/StatusDisplay.h"
 #include "export/Exporter.h"
 #include <iostream>
 #include <random>
@@ -93,25 +96,27 @@ public:
         outDir = commandLine.unquoted().isNotEmpty() ? juce::File (commandLine.unquoted()) : exeDir.getChildFile ("ui-check");
         outDir.createDirectory();
 
+        // Sin ellas HQ se probaria en FAST y con un solo oido
+        report (bs::StemSeparator::isModelAvailable() && bs::HitListener::isAvailable(), "las redes estan junto al programa");
+
         song = makeSong (8);
         processor = std::make_unique<BeatShufflerProcessor>();
         processor->setPlayHead (&playHead);
         processor->setPlayConfigDetails (2, 2, sr, blockSize);
         processor->prepareToPlay (sr, blockSize);
 
-        // Guardar los ajustes del usuario (la prueba cambia tema, tamano y guia) para restaurarlos al final.
-        auto& settings = bs::UserSettings::get();
-        savedTheme = settings.getTheme();
-        savedScale = settings.getScale();
-        savedGuide = settings.wasGuideShown();
-        settings.setTheme (bs::ThemeId::Neon);
-        settings.setGuideShown (true);   // que la guia no tape las capturas (se prueba aparte)
-
+        if (forManual)
+            bs::UserSettings::get().setTourDisabled (true);   // antes de abrir la ventana: en las capturas no sale el tour
         editor.reset (processor->createEditor());
         editor->setSize (1150, 816);
+        if (! forManual)
+            welcomeTour();
 
-        snapshot ("1-vacio.png");
-        knobSheet();
+        if (! forManual)
+        {
+            snapshot ("1-vacio.png");
+            knobSheet();
+        }
         processor->setBars (2);
         processor->startRecording();
         playHead.samplePos = (juce::int64) (1.3 * spq);   // play a mitad del compas 1
@@ -121,12 +126,26 @@ public:
     {
         editor = nullptr;
         processor = nullptr;
-
-        auto& settings = bs::UserSettings::get();
-        settings.setTheme (savedTheme);
-        settings.setScale (savedScale);
-        settings.setGuideShown (savedGuide);
     }
+
+    /** Solo una de las pruebas largas, sin la sesion con capturas: asi se pueden pasar a la vez. */
+    void runAlone (const juce::String& part, const juce::File& folder)
+    {
+        outDir = folder;
+        outDir.createDirectory();
+        bs::UserSettings::get().setTourDisabled (true);
+
+        if (part == "soltar")         dropping();
+        else if (part == "memoria")   modeMemory();
+        else if (part == "toms")      addedToms();
+        else                          report (false, "no existe la parte " + part);
+        writeSummary();
+    }
+
+    /** Las capturas y la revision de la interfaz, sin las pruebas largas. */
+    bool onlyLook = false;
+    /** Solo las imagenes del manual. */
+    bool forManual = false;
 
     /** La vista principal (todos los controles estan dentro de ella). */
     BeatShufflerMainView* root() const
@@ -150,7 +169,10 @@ public:
             && processor->getRecorder().getNumRecorded() > processor->getRecorder().getTargetLength() * 6 / 10)
         {
             pumpEditor();
-            snapshot ("2-grabando.png");
+            if (forManual)
+                save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "grabando.png");
+            else
+                snapshot ("2-grabando.png");
             tookRecordingShot = true;
         }
 
@@ -273,6 +295,35 @@ private:
         return nullptr;
     }
 
+    /** Deja en el patron solo lo que toca el loop de prueba (makeSong), para que las pruebas de edicion no
+        dependan de si el analisis oye un hat de mas en una caja hecha de ruido. Devuelve cuantos sobraban. */
+    int keepWhatWasPlayed()
+    {
+        const auto& s = processor->getSession();
+        const auto played = [] (double q, bs::DrumClass cls)
+        {
+            const auto any = [beat = std::fmod (q + 0.02, 4.0) - 0.02] (std::initializer_list<double> at)
+            { return std::any_of (at.begin(), at.end(), [beat] (double x) { return std::abs (beat - x) < 0.03; }); };
+            switch (cls)
+            {
+                case bs::DrumClass::Kick:      return any ({ 0.0, 2.0, 2.75 });
+                case bs::DrumClass::Snare:     return any ({ 1.0, 3.0 });
+                case bs::DrumClass::ClosedHat: return any ({ 0.5, 1.5, 3.5 });
+                case bs::DrumClass::OpenHat:   return any ({ 2.5 });
+                case bs::DrumClass::Tom:       return any ({ 3.25, 3.5 });
+                default:                       return any ({ 1.75 });   // el cencerro
+            }
+        };
+        auto pattern = processor->getPattern();
+        const auto before = pattern.hits.size();
+        pattern.hits.erase (std::remove_if (pattern.hits.begin(), pattern.hits.end(), [&] (const bs::PatternHit& h)
+                                            { return ! played (h.ppq, s.slices[(size_t) h.sliceIndex].cls); }), pattern.hits.end());
+        const int extra = (int) (before - pattern.hits.size());
+        if (extra > 0)
+            processor->applyPatternEdit (pattern, "Prueba");
+        return extra;
+    }
+
     template <typename ComponentType>
     ComponentType* find() const
     {
@@ -322,8 +373,68 @@ private:
         failures += ok ? 0 : 1;
     }
 
+    /** Las imagenes del manual (docs/manual/capturas), al doble de tamano, y donde esta cada control. */
+    void manualStep (int n)
+    {
+        const auto shot = [this] (const juce::String& name) { save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), name + ".png"); };
+        auto settings = processor->getGeneratorSettings();
+
+        switch (n)
+        {
+            case 1:
+            {
+                shot ("onda");
+                juce::DynamicObject::Ptr places = new juce::DynamicObject();
+                for (auto* c : root()->getChildren())
+                    if (c->getComponentID().isNotEmpty())
+                        places->setProperty (c->getComponentID(), juce::Array<juce::var> { c->getX(), c->getY(), c->getWidth(), c->getHeight() });
+                outDir.getChildFile ("controles.json").replaceWithText (juce::JSON::toString (juce::var (places.get())), false, false, "\n");
+                findButton ("CARRILES")->onClick();
+                settings.style = bs::findStyle ("funk");
+                processor->setGeneratorSettings (settings);
+                processor->toggleLock (bs::DrumClass::Kick);
+                processor->rollDice();
+                processor->setSelection (4.0, 8.0);
+                break;
+            }
+            case 3:
+                shot ("carriles");
+                processor->makeCandidates (4);
+                break;
+            case 5:
+                shot ("propuestas");
+                processor->acceptCandidate();
+                root()->setDayMode (true);
+                break;
+            case 7:
+                shot ("dia");
+                root()->setDayMode (false);
+                root()->startTour (true);
+                root()->getGuide().showStep (7);
+                break;
+            case 9:
+                shot ("tour");
+                root()->startSectionGuide (BeatShufflerMainView::Section::Dice);
+                root()->getGuide().showStep (3);
+                break;
+            case 11:
+                shot ("guia");
+                root()->getGuide().stop();
+                quit();
+                break;
+            default:
+                break;
+        }
+    }
+
     void runEditStep (int n)
     {
+        if (forManual)
+        {
+            manualStep (n);
+            return;
+        }
+
         const bool lanes = processor->getViewMode() == BeatShufflerProcessor::ViewMode::Lanes;
         auto* pv = findPatternView();
         const auto c = contentArea (lanes);
@@ -378,7 +489,12 @@ private:
                     }
                 }
 
-                log << "\n\nEdicion con el raton (vista de onda)\n";
+                log << "\n";
+                const int extra = keepWhatWasPlayed();
+                report (countAt (0.0, bs::DrumClass::Kick) == 1 && countAt (2.0, bs::DrumClass::Kick) == 1 && countAt (1.0, bs::DrumClass::Snare) == 1
+                            && countAt (3.0, bs::DrumClass::Snare) == 1 && countAt (0.5, bs::DrumClass::ClosedHat) == 1,
+                        "encuentra lo que toca el loop de prueba (y " + juce::String (extra) + " golpes de mas, que se quitan antes de editar)");
+                log << "\nEdicion con el raton (vista de onda)\n";
                 break;
             }
 
@@ -693,21 +809,39 @@ private:
                 report (! findPatternView()->isZoomed(), "Ctrl+0 quita el zoom");
                 break;
 
-            case 14: case 15: case 16: case 17:
-            {
-                // Temas: captura del anterior y cambio al siguiente.
-                if (n > 14)
-                    snapshot ("11-tema-" + bs::getThemeName (bs::getCurrentTheme()) + ".png");
-
-                const auto theme = n == 17 ? bs::ThemeId::Neon : (bs::ThemeId) (n - 13);
-                root()->setTheme (theme);
-                if (n < 17)
-                    report (bs::getCurrentTheme() == theme, "tema " + bs::getThemeName (theme));
+            case 14:
+                root()->setDayMode (true);
+                report (bs::Palette::isDayMode() && bs::UserSettings::get().isDayMode(), "modo dia: se pone y se guarda");
+                contrastCheck ("dia");
                 break;
-            }
+
+            case 15:
+                snapshot ("11-dia-carriles.png");
+                findButton ("ONDA")->onClick();
+                break;
+
+            case 16:
+                snapshot ("11-dia-onda.png");
+                helpSheet ("11-dia-ayuda.png");
+                for (const auto section : { BeatShufflerMainView::Section::Dice, BeatShufflerMainView::Section::Pattern })
+                {
+                    root()->startSectionGuide (section);
+                    root()->getGuide().showStep (section == BeatShufflerMainView::Section::Dice ? 0 : 5);
+                    snapshot ("11-dia-guia-" + BeatShufflerMainView::sectionName (section).retainCharacters ("abcdefghijklmnopqrstuvwxyzD") + ".png");
+                }
+                root()->getGuide().stop();
+                findButton ("CARRILES")->onClick();
+                root()->setDayMode (false);
+                break;
+
+            case 17:
+                report (! bs::Palette::isDayMode() && ! bs::UserSettings::get().isDayMode(), "modo noche otra vez");
+                contrastCheck ("noche");
+                break;
 
             case 18:
             {
+                helpSheet ("15-ayuda.png");
                 // Textos de ayuda: todos los controles visibles tienen uno, corto y sin jerga.
                 int controls = 0, missing = 0, longOnes = 0, jargon = 0;
                 juce::String missingNames;
@@ -745,41 +879,37 @@ private:
             }
 
             case 19:
+                // Nada se pisa ni se corta, de la ventana mas pequena a la mas grande
+                for (const int percent : { 60, 69, 75, 100, 150 })
+                    layoutCheck (percent);
                 break;
+
             case 20:
-                // Escala: la ventana al 75 % mantiene todo en su sitio
-                editor->setSize (795, 612);
-                report (std::abs (editor->getWidth() - 795) <= 1, "tamano de ventana al 75 %");
+                editor->setSize (795, 565);
+                report (std::abs (editor->getWidth() - 795) <= 1, "tamano de ventana al 70 %");
                 break;
 
             case 21:
-                snapshot ("12-escala-75.png");
+                snapshot ("12-escala-70.png");
+                root()->startTour (false);
+                root()->getGuide().showStep (7);
+                snapshot ("13-tour-70.png");
+                guideCheck (795);
+                editor->setSize (690, 490);
+                guideCheck (690);
                 editor->setSize (1150, 816);
-                root()->showGuide();
                 break;
 
             case 22:
-            {
-                auto* guide = find<bs::QuickGuide>();
-                report (guide != nullptr && guide->isVisible(), "la guia rapida se muestra");
-                snapshot ("13-guia.png");
+                guideCheck (1150);
+                guideSheets();
                 break;
-            }
 
             case 23:
-            {
-                // Pasar los 3 pasos con SIGUIENTE / EMPEZAR
-                auto* guide = find<bs::QuickGuide>();
-                for (int i = 0; i < 3; ++i)
-                    for (auto* guideChild : guide->getChildren())
-                        if (auto* b = dynamic_cast<juce::TextButton*> (guideChild); b != nullptr && b->getButtonText() != "SALTAR" && guide->isVisible())
-                        {
-                            b->onClick();
-                            break;
-                        }
-                report (! guide->isVisible(), "la guia se recorre en 3 pasos y se cierra");
+                guideKeys();
+                if (onlyLook)
+                    finish();
                 break;
-            }
 
             case 24:
                 dropping();
@@ -794,11 +924,257 @@ private:
                 break;
 
             default:
-                log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
-                outDir.getChildFile ("resumen.txt").replaceWithText (log);
-                quit();
+                finish();
                 break;
         }
+    }
+
+    void writeSummary()
+    {
+        log << "\n" << (failures == 0 ? "TODO CORRECTO" : juce::String (failures) + " FALLO(S)") << "\n";
+        outDir.getChildFile ("resumen.txt").replaceWithText (log);
+    }
+
+    void finish()
+    {
+        writeSummary();
+        quit();
+    }
+
+    //==============================================================================
+    // La ayuda y el aspecto
+
+    static void pump (int milliseconds = 60)    { juce::MessageManager::getInstance()->runDispatchLoopUntil (milliseconds); }
+
+    bs::Guide& guide() const                    { return root()->getGuide(); }
+
+    juce::TextButton* guideButton (const juce::String& text) const
+    {
+        for (auto* c : guide().getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == text)
+                return b;
+        return nullptr;
+    }
+
+    /** El tour se abre solo en cada instancia nueva, una vez, hasta que se marca que no. */
+    void welcomeTour()
+    {
+        log << "Tour de bienvenida\n";
+        pump();
+        report (guide().isRunning() && guide().tourName() == "Tour de BeatShuffler" && guide().dontShowButton().isVisible(),
+                "en una instancia nueva se abre solo");
+        snapshot ("1-tour.png");
+        guideButton ("Cerrar")->onClick();
+        report (! guide().isRunning() && ! bs::UserSettings::get().isTourDisabled(), "Cerrar lo cierra sin desactivarlo");
+
+        const auto opens = [] (BeatShufflerProcessor& p)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> window (p.createEditor());
+            pump();
+            auto& view = dynamic_cast<BeatShufflerEditor&> (*window).getMainView();
+            const bool running = view.getGuide().isRunning();
+            if (running)
+            {
+                view.getGuide().dontShowButton().setToggleState (true, juce::dontSendNotification);
+                view.getGuide().stop();
+            }
+            return running;
+        };
+        report (! opens (*processor), "al volver a abrir la ventana ya no sale");
+
+        juce::MemoryBlock saved;
+        processor->getStateInformation (saved);
+        {
+            BeatShufflerProcessor reopened;
+            reopened.setStateInformation (saved.getData(), (int) saved.getSize());
+            report (! opens (reopened), "ni al abrir el proyecto guardado");
+        }
+        {
+            BeatShufflerProcessor second;
+            report (opens (second), "en otra instancia si; se marca no volver a mostrarlo");
+        }
+        BeatShufflerProcessor third;
+        report (bs::UserSettings::get().isTourDisabled() && ! opens (third), "desde entonces, en ninguna");
+        log << "\n";
+    }
+
+    using GuideStart = std::pair<juce::String, std::function<void()>>;
+    std::vector<GuideStart> allGuides() const
+    {
+        std::vector<GuideStart> all { { "tour", [this] { root()->startTour (true); } }, { "rapida", [this] { root()->startQuickGuide(); } } };
+        for (int i = 0; i < BeatShufflerMainView::numSections; ++i)
+            all.push_back ({ BeatShufflerMainView::sectionName ((BeatShufflerMainView::Section) i),
+                             [this, i] { root()->startSectionGuide ((BeatShufflerMainView::Section) i); } });
+        return all;
+    }
+
+    /** Todos los pasos de todas las guias: la burbuja cabe entera y no tapa lo que explica. */
+    void guideCheck (int width)
+    {
+        juce::String problems;
+        int steps = 0;
+        const auto window = root()->getLocalBounds().toFloat();
+
+        for (const auto& [name, start] : allGuides())
+        {
+            start();
+            for (int i = 0; i < guide().stepCount(); ++i)
+            {
+                guide().showStep (i);
+                ++steps;
+                const auto bubble = guide().bubbleArea(), spot = guide().spotArea();
+                const auto& step = guide().stepAt (i);
+                const auto where = " [" + name + " " + juce::String (i + 1) + "]";
+                if (! window.contains (bubble))                                  problems << "se sale" << where;
+                if (step.target && spot.isEmpty())                               problems << "sin objetivo" << where;
+                // Solo algo tan grande como el patron puede quedar en parte debajo de la burbuja
+                if (bubble.intersects (spot) && spot.getHeight() < window.getHeight() * 0.4f)   problems << "tapa" << where;
+                if (step.title.isEmpty() || step.text.length() < 30)             problems << "vacio" << where;
+                for (const auto& b : { "Cerrar", "Anterior" })
+                    if (! bubble.contains (guideButton (b)->getBounds().toFloat()))   problems << "botones" << where;
+            }
+            guide().stop();
+        }
+        report (problems.isEmpty() && steps > 45, "guias a " + juce::String (width) + " px: " + juce::String (steps) + " pasos" + (problems.isEmpty() ? juce::String() : ": " + problems));
+    }
+
+    /** Una hoja con todos los pasos de cada guia, para leerlos. */
+    void guideSheets()
+    {
+        for (const auto& [name, start] : allGuides())
+        {
+            start();
+            const int n = guide().stepCount(), columns = 4, rows = (n + columns - 1) / columns;
+            const int w = 690, h = 490;
+            juce::Image sheet (juce::Image::RGB, w * columns, h * rows, true);
+            {
+                juce::Graphics g (sheet);
+                for (int i = 0; i < n; ++i)
+                {
+                    guide().showStep (i);
+                    g.drawImageWithin (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f), (i % columns) * w, (i / columns) * h, w - 6, h - 6,
+                                       juce::RectanglePlacement::stretchToFit);
+                }
+            }
+            guide().stop();
+            save (sheet, "13-guia-" + name.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") + ".png");
+        }
+    }
+
+    void guideKeys()
+    {
+        root()->startQuickGuide();
+        const int n = guide().stepCount();
+        guide().keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+        const bool forward = guide().currentStep() == 1;
+        guide().keyPressed (juce::KeyPress (juce::KeyPress::leftKey));
+        const bool backward = guide().currentStep() == 0;
+
+        // Lo iluminado sigue funcionando; lo oscurecido no
+        guide().showStep (1);
+        const auto lit = guide().spotArea().getCentre().toInt();
+        const bool usable = ! guide().hitTest (lit.x, lit.y) && guide().hitTest (5, 5);
+
+        for (int i = guide().currentStep(); i < n && guide().isRunning(); ++i)
+            (i + 1 < n ? guideButton ("Siguiente") : guideButton ("Terminar"))->onClick();
+        const bool finishedAtEnd = ! guide().isRunning();
+
+        root()->startSectionGuide (BeatShufflerMainView::Section::Dice);
+        guide().keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+        report (forward && backward && usable && finishedAtEnd && ! guide().isRunning(),
+                "las guias se recorren con flechas y botones, dejan usar lo iluminado y Esc las cierra");
+    }
+
+    /** Lo que se lee, con contraste suficiente sobre su fondo (WCAG: 4,5 en textos y 3 en dibujos). */
+    void contrastCheck (const juce::String& mode)
+    {
+        namespace P = bs::Palette;
+        const auto luminance = [] (juce::Colour c)
+        {
+            const auto f = [] (float v) { return v <= 0.03928f ? v / 12.92f : std::pow ((v + 0.055f) / 1.055f, 2.4f); };
+            return 0.2126f * f (c.getFloatRed()) + 0.7152f * f (c.getFloatGreen()) + 0.0722f * f (c.getFloatBlue());
+        };
+        const auto ratio = [&] (juce::Colour a, juce::Colour b)
+        {
+            const float x = luminance (a), y = luminance (b);
+            return (juce::jmax (x, y) + 0.05f) / (juce::jmin (x, y) + 0.05f);
+        };
+
+        float text = 99.0f, drawing = 99.0f, onChip = 99.0f;
+        juce::String worst;
+        for (const auto background : { P::bg, P::panel, P::panelTop, P::well })
+            for (const auto colour : { P::text, P::dim })
+                text = juce::jmin (text, ratio (colour, background));
+        for (int c = 0; c < bs::numDrumClasses; ++c)
+        {
+            const auto colour = bs::classColour ((bs::DrumClass) c);
+            if (const float r = ratio (colour, P::well); r < drawing) { drawing = r; worst = bs::getClassName ((bs::DrumClass) c); }
+            onChip = juce::jmin (onChip, ratio (bs::textOn (colour), colour));
+        }
+        report (text >= 4.5f && drawing >= 2.95f && onChip >= 4.5f,
+                "contraste de " + mode + ": textos " + juce::String (text, 1) + ", instrumentos " + juce::String (drawing, 1) + " (" + worst + "), nombre del golpe " + juce::String (onChip, 1));
+    }
+
+    /** A este tamano nada se pisa, nada se sale y todos los textos caben. */
+    void layoutCheck (int percent)
+    {
+        editor->setSize (juce::roundToInt (11.5 * percent), juce::roundToInt (8.16 * percent));
+        pump (40);
+        auto& lnf = dynamic_cast<bs::BeatShufflerLookAndFeel&> (root()->getLookAndFeel());
+        const auto window = root()->getLocalBounds();
+        juce::String problems;
+        std::vector<std::pair<juce::Component*, juce::String>> shown;
+
+        const auto widthOf = [] (const juce::Font& f, const juce::String& t) { return juce::GlyphArrangement::getStringWidth (f, t); };
+
+        for (auto* c : root()->getChildren())
+        {
+            if (! c->isVisible() || dynamic_cast<bs::Guide*> (c) != nullptr || dynamic_cast<juce::TooltipWindow*> (c) != nullptr || dynamic_cast<bs::CandidatesBar*> (c) != nullptr)
+                continue;
+
+            juce::String name = c->getName(), text;
+            float needed = 0.0f, room = 1.0f;
+            if (auto* b = dynamic_cast<juce::TextButton*> (c))
+            {
+                name = text = b->getButtonText();
+                needed = widthOf (lnf.getTextButtonFont (*b, b->getHeight()), text) * 0.75f;
+                room = (float) b->getWidth() - 8.0f;
+            }
+            else if (auto* l = dynamic_cast<juce::Label*> (c))
+            {
+                name = text = l->getText();
+                const auto font = lnf.getLabelFont (*l);
+                const bool twoLines = (float) l->getHeight() > font.getHeight() * 1.9f;
+                needed = widthOf (font, text) * (twoLines ? 0.55f : 0.7f);
+                room = (float) l->getWidth();
+                if (font.getHeight() > (float) l->getHeight() + 1.5f)
+                    problems << " alto de '" << text << "'";
+            }
+            else if (auto* box = dynamic_cast<juce::ComboBox*> (c))
+            {
+                name = "lista " + box->getText();
+                const auto font = bs::uiFont (13.0f);
+                for (int i = 0; i < box->getNumItems(); ++i)
+                    if (const float w = widthOf (font, box->getItemText (i)) * 0.75f; w > needed && box->isItemEnabled (box->getItemId (i)))
+                    {
+                        needed = w;
+                        text = box->getItemText (i);
+                    }
+                room = (float) box->getWidth() - 27.0f;
+            }
+            if (needed > room)
+                problems << " no cabe '" << text << "' (" << juce::roundToInt (needed) << " en " << juce::roundToInt (room) << ")";
+            if (! window.contains (c->getBounds()))
+                problems << " se sale '" << name << "'";
+            shown.push_back ({ c, name });
+        }
+
+        for (size_t a = 0; a < shown.size(); ++a)
+            for (size_t b = a + 1; b < shown.size(); ++b)
+                if (const auto both = shown[a].first->getBounds().getIntersection (shown[b].first->getBounds()); both.getWidth() > 1 && both.getHeight() > 1)
+                    problems << " se pisan '" << shown[a].second << "' y '" << shown[b].second << "'";
+
+        report (problems.isEmpty(), "ventana al " + juce::String (percent) + " %: " + juce::String ((int) shown.size()) + " controles en su sitio" + (problems.isEmpty() ? juce::String() : ":" + problems));
     }
 
     bool waitFor (const std::function<bool()>& done, double seconds)
@@ -1339,7 +1715,7 @@ private:
         block();
 
         std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
-        window->setSize (795, 612);         // al 75 %: la vista va escalada, como en un DAW
+        window->setSize (795, 565);         // al 70 %: la vista va escalada, como en un DAW
         window->addToDesktop (0);
         window->setVisible (true);
         auto* peer = window->getPeer();
@@ -1519,13 +1895,75 @@ private:
     }
 
     /** Pomos de 0 a 100 % (pasos de 10) en dos tamaÃ±os, para revisar el dibujo. */
+    /** Todos los textos de ayuda y un menu, como los dibuja el plugin: no salen en las capturas de la ventana. */
+    void helpSheet (const juce::String& name)
+    {
+        juce::StringArray tips;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            for (auto* child : c.getChildren())
+                if (child->isVisible())
+                {
+                    if (auto* t = dynamic_cast<juce::TooltipClient*> (child))
+                        tips.addIfNotAlreadyThere (t->getTooltip());
+                    walk (*child);
+                }
+        };
+        walk (*editor);
+        tips.removeEmptyStrings();
+
+        auto& lnf = editor->getLookAndFeel();
+        auto* own = root() != nullptr ? &root()->getLookAndFeel() : &lnf;
+        juce::Image sheet (juce::Image::ARGB, 1500, 1500, true);
+        {
+            juce::Graphics g (sheet);
+            g.fillAll (bs::Palette::bg);
+            int x = 10, y = 10;
+            const auto place = [&] (int w, int h)
+            {
+                if (y + h > sheet.getHeight() - 10) { x += 370; y = 10; }
+                const juce::Rectangle<int> r (x, y, w, h);
+                y += h + 8;
+                return r;
+            };
+            {
+                const auto menu = place (280, 9 * 26 + 10);
+                juce::Graphics::ScopedSaveState save (g);
+                g.setOrigin (menu.getPosition());
+                own->drawPopupMenuBackground (g, menu.getWidth(), menu.getHeight());
+                auto item = [&, row = 5] (const juce::String& text, bool active, bool highlighted, bool ticked) mutable
+                {
+                    own->drawPopupMenuItem (g, { 1, row, menu.getWidth() - 2, 26 }, text.isEmpty(), active, highlighted, ticked, false, text, {}, nullptr, nullptr);
+                    row += 26;
+                };
+                item ("Tour de bienvenida", true, false, false);
+                item (juce::String::fromUTF8 ("Guía rápida: tu primer patrón"), true, true, false);
+                own->drawPopupMenuSectionHeader (g, { 1, 5 + 2 * 26, menu.getWidth() - 2, 26 }, juce::String::fromUTF8 ("Guía de cada sección"));
+                g.setOrigin (0, 26);
+                item ("Grabar", true, false, false);
+                item ({}, true, false, false);
+                item (juce::String::fromUTF8 ("Modo día"), true, false, true);
+                item (juce::String::fromUTF8 ("Guía completa (PDF): no está en esta copia"), false, false, false);
+            }
+            for (const auto& tip : tips)
+            {
+                const auto size = own->getTooltipBounds (tip, { 0, 0 }, { 0, 0, 4000, 4000 });
+                const auto r = place (size.getWidth(), size.getHeight());
+                juce::Graphics::ScopedSaveState save (g);
+                g.setOrigin (r.getPosition());
+                own->drawTooltip (g, tip, r.getWidth(), r.getHeight());
+            }
+        }
+        save (sheet, name);
+    }
+
     void knobSheet()
     {
         bs::BeatShufflerLookAndFeel lnf;
         juce::Image sheet (juce::Image::ARGB, 11 * 70, 150, true);
         {
         juce::Graphics g (sheet);   // se vuelca a la imagen al salir de este bloque
-        g.fillAll (bs::Palette::bgBottom);
+        g.fillAll (bs::Palette::panel);
 
         for (int row = 0; row < 2; ++row)
         {
@@ -1553,9 +1991,8 @@ private:
         if (out.openedOk()) { out.setPosition (0); out.truncate(); png.writeImageToStream (sheet, out); }
     }
 
-    void snapshot (const juce::String& name)
+    void save (const juce::Image& image, const juce::String& name) const
     {
-        auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
         juce::PNGImageFormat png;
         juce::FileOutputStream out (outDir.getChildFile (name));
         if (out.openedOk())
@@ -1566,15 +2003,17 @@ private:
         }
     }
 
+    void snapshot (const juce::String& name) const
+    {
+        save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f), name);
+    }
+
     juce::File outDir;
     std::vector<float> song;
     FakePlayHead playHead;
     std::unique_ptr<BeatShufflerProcessor> processor;
     std::unique_ptr<juce::AudioProcessorEditor> editor;
     int ticks = 0, idleTicks = 0, step = 0, failures = 0, waitSteps = 0;
-    bs::ThemeId savedTheme = bs::ThemeId::Neon;
-    float savedScale = 1.0f;
-    bool savedGuide = false;
     std::vector<juce::Image> diceFrames;
 
     /** Hoja con 10 fotogramas de la tirada del dado, de principio a fin. */
@@ -1607,8 +2046,18 @@ private:
 
 int main (int argc, char** argv)
 {
+    const OwnUserData ownData;   // nunca los datos de quien la pasa
     juce::ScopedJuceInitialiser_GUI juceInit;
     UICheck app;
+    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms o manual: solo esa parte
+    if (part.isNotEmpty() && part != "vista" && part != "manual")
+    {
+        app.runAlone (part, juce::File (juce::String (argv[1])));
+        std::cout << juce::File (juce::String (argv[1])).getChildFile ("resumen.txt").loadFileAsString();
+        return 0;
+    }
+    app.onlyLook = part == "vista";
+    app.forManual = part == "manual";
     app.initialise (argc > 1 ? juce::String (argv[1]) : juce::String());
 
     // Bucle propio: audio simulado + mensajes (temporizadores del plugin y del editor).

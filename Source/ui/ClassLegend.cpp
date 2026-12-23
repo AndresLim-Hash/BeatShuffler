@@ -6,11 +6,7 @@ namespace bs
 
 namespace
 {
-    const juce::Font& chipFont()
-    {
-        static const juce::Font font (juce::FontOptions (12.0f, juce::Font::bold));
-        return font;
-    }
+    juce::Font chipFont()    { return uiFont (12.0f, true); }
 
     juce::String chipLabel (DrumClass c, int count, bool compact)
     {
@@ -20,7 +16,8 @@ namespace
 
 ClassLegend::ClassLegend()
 {
-    setTooltip ("Clic en un instrumento: bloquearlo (el dado no lo cambia). Otro clic: desbloquear");
+    setTooltip (u8 ("Los instrumentos del patrón y cuántos golpes tiene cada uno.\n"
+                    "Clic: cierra su candado y el dado ya no lo cambia. Otro clic lo abre."));
 }
 
 void ClassLegend::update (const std::vector<Slice>& slices, const Pattern& pattern, juce::uint32 lockedClasses)
@@ -86,23 +83,21 @@ void ClassLegend::paint (juce::Graphics& g)
         const bool isLocked = (locked >> (int) cls) & 1u;
         const auto colour = classColour (cls);
 
-        g.setColour (colour.withAlpha (isLocked ? 0.05f : 0.12f));
+        g.setColour (colour.withAlpha (isLocked ? 0.05f : 0.14f));
         g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
-        g.setColour (colour.withAlpha (isLocked ? 0.25f : 0.5f));
+        g.setColour (colour.withAlpha (isLocked ? 0.3f : 0.6f));
         g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() * 0.5f, 1.0f);
 
         const auto dot = juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ r.getX() + 13.0f, r.getCentreY() });
-        g.setColour (colour.withAlpha (isLocked ? 0.15f : 0.3f));
-        g.fillEllipse (dot.expanded (3.0f));
         g.setColour (colour.withAlpha (isLocked ? 0.5f : 1.0f));
         g.fillEllipse (dot);
 
         g.setColour (Palette::text.withAlpha (isLocked ? 0.5f : 1.0f));
-        g.drawText (chipLabel (cls, counts[(size_t) cls], compact), r.withTrimmedLeft (22.0f).withTrimmedRight (20.0f),
+        g.drawText (chipLabel (cls, counts[(size_t) cls], compact), r.withTrimmedLeft (22.0f).withTrimmedRight (18.0f),
                     juce::Justification::centredLeft, false);
 
         drawLock (g, juce::Rectangle<float> (r.getRight() - 20.0f, r.getY() + 5.0f, 12.0f, r.getHeight() - 10.0f),
-                  isLocked, isLocked ? Palette::text : Palette::textDim.withAlpha (0.45f));
+                  isLocked, isLocked ? Palette::text : Palette::dim.withAlpha (0.45f));
     }
 }
 
