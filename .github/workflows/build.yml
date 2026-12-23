@@ -27,7 +27,9 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-15
+            # Intel: el 23-12-2026 no habia ningun Mac con Apple Silicon libre (cuatro intentos, "job was not acquired").
+            # El binario es universal igual; las pruebas y auval se ejecutan en la parte x86_64.
+            os: macos-15-intel
           - name: Windows
             os: windows-latest
 
