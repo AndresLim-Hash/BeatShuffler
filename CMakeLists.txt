@@ -42,6 +42,13 @@ juce_add_plugin(BeatShuffler
     AU_MAIN_TYPE kAudioUnitType_Effect
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
+if(WIN32)
+    # JUCE no rehace las propiedades del archivo (.rc) al cambiar la version: decia 0.1.0 en la 0.16.0
+    get_target_property(generated BeatShuffler JUCE_GENERATED_SOURCES_DIRECTORY)
+    get_target_property(info BeatShuffler JUCE_INFO_FILE)
+    add_custom_command(OUTPUT "${generated}/BeatShuffler_resources.rc" APPEND DEPENDS "${info}")
+endif()
+
 # Motor (sin interfaz): tambien lo usan las pruebas.
 set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/SyncRecorder.cpp
