@@ -13,6 +13,9 @@
 
     Uso: BeatShufflerStemEval --stemgmd <carpeta con StemGMD/audio> <salida.md> [--max N] [--fs Hz]
          BeatShufflerStemEval --idmt <carpeta audio de IDMT-SMT-Drums> <salida.md> [--max N] [--fs Hz]
+         --cache <carpeta>: guarda ahi las pistas de la red, para no separar otra vez la misma grabacion
+         --solo hq: solo las filas de HQ. --parte i/n: solo una de cada n grabaciones (para repartir el trabajo)
+         Con --detalle 1, el SDR de cada grabacion con y sin el segundo oido, y los golpes en que difieren.
          BeatShufflerStemEval --carpeta <carpeta prueba5 de ingerir.py> <salida.md> [...]   (cada subcarpeta: kick, snare, hihat, toms, cymbals .flac)
          --fs: pasa todo el audio a esa frecuencia antes de analizarlo, como en una sesion del DAW a esa frecuencia.
 */
@@ -57,6 +60,7 @@ namespace
     struct Acc
     {
         std::array<double, numGroups> e {}, err {};
+        double metalE = 0.0, metalErr = 0.0;   // hats y platos juntos: sin contar si acierta cual de los dos es
         double sumErr = 0.0, mixE = 0.0, seconds = 0.0;
         int items = 0;
     };
@@ -109,6 +113,12 @@ namespace
                 d += x * x;
             }
             if (e > 1.0e-6) { a.e[(size_t) g] += e; a.err[(size_t) g] += d; }
+        }
+        for (size_t i = 0; i < mix.size(); ++i)
+        {
+            const double real = truth[2][i] + truth[4][i], x = est[2][i] + est[4][i] - real;
+            a.metalE += real * real;
+            a.metalErr += x * x;
         }
         for (size_t i = 0; i < mix.size(); ++i)
         {
@@ -205,13 +215,23 @@ int main (int argc, char* argv[])
     const juce::String mode (argv[1]);
     const juce::File folder { juce::String (argv[2]) }, out { juce::String (argv[3]) };
     int maxItems = 0;
-    bool withNetwork = true;
+    bool withNetwork = true, onlyHq = false, detail = false;
+    int part = 0, parts = 1;
+    juce::File cache;
     for (int i = 4; i + 1 < argc; i += 2)
     {
         const juce::String k (argv[i]), v (argv[i + 1]);
         if (k == "--max") maxItems = v.getIntValue();
         else if (k == "--red") withNetwork = v.getIntValue() != 0;
         else if (k == "--fs") forcedRate = v.getDoubleValue();
+        else if (k == "--cache") cache = juce::File (v);
+        else if (k == "--solo") onlyHq = v == "hq";
+        else if (k == "--detalle") detail = v.getIntValue() != 0;
+        else if (k == "--parte")
+        {
+            part = v.upToFirstOccurrenceOf ("/", false, false).getIntValue();
+            parts = juce::jmax (1, v.fromFirstOccurrenceOf ("/", false, false).getIntValue());
+        }
     }
 
     auto items = mode == "--stemgmd" ? stemGmdItems (folder) : mode == "--carpeta" ? folderItems (folder) : idmtItems (folder);
@@ -223,11 +243,18 @@ int main (int argc, char* argv[])
             picked.add (items[(int) ((double) k * items.size() / maxItems)]);
         items = picked;
     }
+    if (parts > 1)
+    {
+        juce::Array<Item> mine;
+        for (int k = part; k < items.size(); k += parts)
+            mine.add (items[k]);
+        items = mine;
+    }
     std::cout << items.size() << " grabaciones\n";
 
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
-    Acc before, now, nowHq, network;
+    Acc before, now, nowHq, network, nowOneEar, nowHqOneEar;
 
     for (const auto& it : items)
     {
@@ -292,10 +319,51 @@ int main (int argc, char* argv[])
         rec.audio = mixBuf;
         const auto mix = monoOf (*mixBuf, n);
 
-        auto pluginStems = [&] (bool continuous, Acc& acc, SeparationMode mode)
+        // La red separa una sola vez: las pistas sirven para todas las filas de HQ
+        StemSeparator::Stems stems;
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        const auto stemFile = [&] (int k) { return cache.getChildFile (juce::File::createLegalFileName (it.name.replaceCharacter ('/', '_')) + "_" + juce::String (n) + "_" + juce::String (k) + ".wav"); };
+        bool separated = withNetwork && cache != juce::File();
+        for (int k = 0; separated && k < StemSeparator::NumStems; ++k)
         {
+            double rate = 0.0;
+            std::unique_ptr<juce::AudioFormatReader> reader (stemFile (k).existsAsFile() ? fm.createReaderFor (stemFile (k)) : nullptr);
+            if (reader == nullptr || (rate = reader->sampleRate) != sr || reader->lengthInSamples != n)
+            {
+                separated = false;
+                break;
+            }
+            auto b = std::make_shared<juce::AudioBuffer<float>> ((int) reader->numChannels, n);
+            reader->read (b.get(), 0, n, 0, true, true);
+            stems[(size_t) k] = b;
+        }
+        if (! separated)
+        {
+            separated = withNetwork && StemSeparator::isModelAvailable() && StemSeparator::separate (*mixBuf, sr, stems);
+            if (separated && cache != juce::File() && cache.createDirectory())
+                for (int k = 0; k < StemSeparator::NumStems; ++k)
+                    if (stems[(size_t) k] != nullptr)
+                    {
+                        stemFile (k).deleteFile();
+                        std::unique_ptr<juce::AudioFormatWriter> writer (juce::WavAudioFormat().createWriterFor (new juce::FileOutputStream (stemFile (k)), sr,
+                                                                                                                (unsigned int) stems[(size_t) k]->getNumChannels(), 32, {}, 0));
+                        if (writer != nullptr)
+                            writer->writeFromAudioSampleBuffer (*stems[(size_t) k], 0, n);
+                    }
+        }
+        const double separationSeconds = (juce::Time::getMillisecondCounterHiRes() - began) / 1000.0;
+
+        auto pluginStems = [&] (bool continuous, Acc& total, SeparationMode mode, bool secondEar = true)
+        {
+            Acc acc;
             AnalysisOptions o;
             o.separation = mode;
+            o.secondEar = secondEar;
+            if (mode == SeparationMode::HQ)
+            {
+                o.knownStems = stems;
+                acc.seconds += separationSeconds;
+            }
             o.continuousStems = continuous;
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             const auto res = DrumAnalyzer::analyze (rec, o);
@@ -317,49 +385,81 @@ int main (int argc, char* argv[])
                 for (int i = 0; i < n; ++i) dst[(size_t) i] += m[(size_t) i];
             }
             evaluate (acc, est, truth, mix, rest);
-        };
-        pluginStems (false, before, SeparationMode::Fast);
-        pluginStems (true, now, SeparationMode::Fast);
-        if (withNetwork && StemSeparator::isModelAvailable())
-            pluginStems (true, nowHq, SeparationMode::HQ);
-
-        if (withNetwork)
-        {
-            StemSeparator::Stems stems;
-            const auto t0 = juce::Time::getMillisecondCounterHiRes();
-            if (StemSeparator::separate (*mixBuf, sr, stems))
+            for (int g = 0; g < numGroups; ++g)
             {
-                network.seconds += (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
-                const int groupOfStem[] = { 0, 1, 3, 2, 4 };   // Kick, Snare, Toms, HiHat, Cymbals
-                std::array<std::vector<float>, numGroups> est;
-                for (auto& e : est) e.assign ((size_t) n, 0.0f);
-                for (int k = 0; k < StemSeparator::NumStems; ++k)
-                    if (stems[(size_t) k] != nullptr)
-                    {
-                        const auto m = monoOf (*stems[(size_t) k], n);
-                        for (int i = 0; i < n; ++i) est[(size_t) groupOfStem[k]][(size_t) i] += m[(size_t) i];
-                    }
-                evaluate (network, est, truth, mix, std::vector<float> ((size_t) n, 0.0f));
+                total.e[(size_t) g] += acc.e[(size_t) g];
+                total.err[(size_t) g] += acc.err[(size_t) g];
             }
+            total.metalE += acc.metalE;
+            total.metalErr += acc.metalErr;
+            total.sumErr += acc.sumErr;
+            total.mixE += acc.mixE;
+            total.seconds += acc.seconds;
+            total.items += acc.items;
+            return std::make_pair (acc, res.slices);
+        };
+        if (! onlyHq)
+        {
+            pluginStems (false, before, SeparationMode::Fast);
+            pluginStems (true, now, SeparationMode::Fast);
+            pluginStems (true, nowOneEar, SeparationMode::Fast, false);
+        }
+        if (separated)
+        {
+            const auto with = pluginStems (true, nowHq, SeparationMode::HQ);
+            const auto without = pluginStems (true, nowHqOneEar, SeparationMode::HQ, false);
+            if (detail)
+            {
+                std::cout << "D " << it.name;
+                for (int g = 0; g < numGroups; ++g)
+                    if (with.first.e[(size_t) g] > 0.0)
+                        std::cout << "  " << g << ": " << juce::String (db (without.first.e[(size_t) g], without.first.err[(size_t) g]), 1) << " -> "
+                                  << juce::String (db (with.first.e[(size_t) g], with.first.err[(size_t) g]), 1);
+                std::cout << "  hat+platos: " << juce::String (db (without.first.metalE, without.first.metalErr), 1) << " -> "
+                          << juce::String (db (with.first.metalE, with.first.metalErr), 1) << "\n";
+                const auto differ = [&] (const std::vector<Slice>& a, const std::vector<Slice>& b, const char* sign)
+                {
+                    for (const auto& x : a)
+                        if (std::none_of (b.begin(), b.end(), [&] (const Slice& y) { return y.cls == x.cls && std::abs (y.start + y.attack - x.start - x.attack) < (juce::int64) (0.02 * sr); }))
+                            std::cout << "    " << sign << " " << juce::String ((double) (x.start + x.attack) / sr, 3) << " " << getInfo (x.cls).name
+                                      << " " << juce::String (x.confidence, 2) << (x.isLayer() ? " capa" : "") << "\n";
+                };
+                differ (without.second, with.second, "-");
+                differ (with.second, without.second, "+");
+            }
+
+            network.seconds += separationSeconds;
+            const int groupOfStem[] = { 0, 1, 3, 2, 4 };   // Kick, Snare, Toms, HiHat, Cymbals
+            std::array<std::vector<float>, numGroups> est;
+            for (auto& e : est) e.assign ((size_t) n, 0.0f);
+            for (int k = 0; k < StemSeparator::NumStems; ++k)
+                if (stems[(size_t) k] != nullptr)
+                {
+                    const auto m = monoOf (*stems[(size_t) k], n);
+                    for (int i = 0; i < n; ++i) est[(size_t) groupOfStem[k]][(size_t) i] += m[(size_t) i];
+                }
+            evaluate (network, est, truth, mix, std::vector<float> ((size_t) n, 0.0f));
         }
         std::cout << "  " << it.name << std::endl;
     }
 
     juce::String md;
-    md << "## " << (mode == "--stemgmd" ? "StemGMD, sesion de evaluacion" : mode == "--carpeta" ? "Carpeta de prueba del usuario" : "IDMT-SMT-Drums (loops con pistas separadas)") << " (" << before.items << " grabaciones)\n\n"
-       << "SDR de cada stem frente a su pista real, en toda la grabacion (dB, mas es mejor). Suma: los stems juntos frente a la mezcla.\n\n"
-       << "| Metodo | Kick | Caja | Hat | Tom | Platos | Suma | Analisis (s por grabacion) |\n|---|---|---|---|---|---|---|---|\n";
+    md << "## " << (mode == "--stemgmd" ? "StemGMD, sesion de evaluacion" : mode == "--carpeta" ? "Carpeta de prueba del usuario" : "IDMT-SMT-Drums (loops con pistas separadas)") << " (" << items.size() << " grabaciones)\n\n"
+       << "SDR de cada stem frente a su pista real, en toda la grabacion (dB, mas es mejor). Hat+platos: los dos juntos, sin contar cual de los dos dice que es. Suma: los stems juntos frente a la mezcla.\n\n"
+       << "| Metodo | Kick | Caja | Hat | Tom | Platos | Hat+platos | Suma | Analisis (s por grabacion) |\n|---|---|---|---|---|---|---|---|---|\n";
     auto row = [&] (const juce::String& name, const Acc& a)
     {
         if (a.items == 0) return;
         md << "| " << name << " | ";
         for (int g = 0; g < numGroups; ++g)
             md << (a.e[(size_t) g] > 0.0 ? juce::String (db (a.e[(size_t) g], a.err[(size_t) g]), 1) : juce::String ("-")) << " | ";
-        md << juce::String (db (a.sumErr, a.mixE), 1) << " dB | " << juce::String (a.seconds / a.items, 1) << " |\n";
+        md << juce::String (db (a.metalE, a.metalErr), 1) << " | " << juce::String (db (a.sumErr, a.mixE), 1) << " dB | " << juce::String (a.seconds / a.items, 1) << " |\n";
     };
     row ("Recortes (antes)", before);
     row ("Stems continuos (hoy, FAST)", now);
+    row ("FAST sin el segundo oido", nowOneEar);
     row ("Stems continuos HQ", nowHq);
+    row ("HQ sin el segundo oido", nowHqOneEar);
     row ("Red HQ (sus pistas tal cual)", network);
     out.replaceWithText (md);
     std::cout << md;

@@ -3,6 +3,7 @@
 #include "dsp/CoincidenceRepair.h"
 #include "dsp/OnsetDetector.h"
 #include "dsp/HitClassifier.h"
+#include "dsp/HitListener.h"
 #include "dsp/UserLearning.h"
 #include "dsp/StemSeparator.h"
 #include "dsp/LayerSeparator.h"
@@ -278,6 +279,30 @@ namespace
                 out[h.cls].clear();
             }
 
+        // La red duda entre hat y plato, y puede poner un ride entero en la pista de los hats (o un hat abierto en
+        // la de platos). Un golpe que ataca en la pista de la otra familia, sin ninguno de los de ella a la vez,
+        // tambien se queda con esa pista: si no, su sonido iba al hat anterior o, sin hats, al kick y a la caja
+        // (medido en un loop de IDMT-SMT-Drums: la caja pasaba de 13,9 a -0,7 dB de SDR).
+        const auto partnerOf = [] (int f) { return f == StemSeparator::HiHat ? (int) StemSeparator::Cymbals : f == StemSeparator::Cymbals ? (int) StemSeparator::HiHat : -1; };
+        const auto hasHit = [&] (int f, juce::int64 at)
+        {
+            const auto& there = own[(size_t) f];
+            return std::any_of (there.begin(), there.end(), [&] (juce::int64 x) { return std::abs (x - at) < (juce::int64) (0.03 * sampleRate); });
+        };
+        const auto attacksIn = [&] (const juce::AudioBuffer<float>& stem, juce::int64 at)
+        {
+            const auto level = [&] (double fromMs, double toMs)
+            {
+                const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) stem.getNumSamples(), at + (juce::int64) (fromMs * 0.001 * sampleRate));
+                const int to = (int) juce::jlimit ((juce::int64) from, (juce::int64) stem.getNumSamples(), at + (juce::int64) (toMs * 0.001 * sampleRate));
+                float sum = 0.0f;
+                for (int ch = 0; to > from && ch < stem.getNumChannels(); ++ch)
+                    sum += stem.getRMSLevel (ch, from, to - from);
+                return sum;
+            };
+            return level (0.0, 30.0) > 2.0f * level (-30.0, -5.0) + 1.0e-4f;
+        };
+
         const auto lead = (juce::int64) (0.003 * sampleRate);   // el cambio, justo antes del ataque
         const int fade = juce::jmax (1, (int) (0.002 * sampleRate));
 
@@ -289,7 +314,7 @@ namespace
 
             std::vector<std::pair<juce::int64, DrumClass>> events;
             for (size_t i = 0; i < hits.size(); ++i)
-                if (family[i] == f)
+                if (family[i] == f || (family[i] == partnerOf (f) && attacksIn (*stem, hits[i].attack) && ! hasHit (f, hits[i].attack)))
                     events.push_back ({ juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, hits[i].attack - lead), hits[i].cls });
             if (events.empty())   // familia sin golpes: su sonido sigue al golpe anterior
                 for (const auto& h : hits)
@@ -449,6 +474,8 @@ namespace
         void separateLayers();
         bool buildContinuousStems();
         void addHitsFromStems();
+        void listenToMix();
+        void fuseWithSecondEar();
         void writeLayers (const std::map<DrumClass, juce::AudioBuffer<float>>& separated);
 
         float learnedNear (juce::int64 at, int family) const;
@@ -477,6 +504,10 @@ namespace
         std::vector<float> learnedAct;   // probabilidad por trama y familia
         std::array<float, OnsetNet::numFamilies> learnedThresholds {};
         std::map<juce::int64, OnsetNet::Onset> learnedAdded;   // golpes que solo vio el detector (por su inicio)
+
+        // Segundo oido: lo que oye en la mezcla y los golpes de cada familia
+        HitListener::Heard inMix;
+        std::array<std::vector<HitListener::Hit>, HitListener::numFamilies> heardHits;
 
         // Pistas de la red
         StemSeparator::Stems stems;
@@ -639,6 +670,354 @@ void Analysis::findOnsets()
     }
 }
 
+/** Union con el segundo oido. Elegido con 14 mezclas del usuario, la particion de validacion del Groove MIDI
+    Dataset y 82 loops de cajas de ritmos; medido con otro material (docs/SEGUNDO_OIDO.md).
+    Orden: kick, caja, hat, tom, platos. */
+namespace SecondEar
+{
+    /** Desde que fuerza cuenta un golpe que solo oye el. */
+    constexpr std::array<float, HitListener::numFamilies> add { 0.22f, 0.24f, 0.34f, 0.32f, 0.35f };
+    constexpr float snareUnderKick = 0.16f;   // ahi es donde la separacion pierde cajas
+    constexpr float snareOnCymbal = 0.5f;     // la campana de un ride le suena a caja
+    /** Un instrumento que el analisis no ha encontrado en toda la grabacion necesita pruebas mas fuertes: en un
+        loop solo de hats, sin nada con que comparar, los acentos le sonaban a caja. */
+    constexpr float newInstrument = 3.0f;
+
+    /** Por debajo de que probabilidad un golpe del analisis no es de verdad (0: nunca se quita). */
+    constexpr std::array<float, HitListener::numFamilies> remove { 0.1f, 0.05f, 0.2f, 0.0f, 0.0f };
+
+    /** Esa red no reconoce algunos sonidos (medido con 80 cajas de ritmos: 1 de cada 4 hats y 1 de cada 13 cajas;
+        todos los kicks). Si no oye ni esta parte de los golpes de una familia, no se quita ninguno. */
+    constexpr std::array<float, HitListener::numFamilies> knownShare { 0.0f, 0.25f, 0.25f, 0.0f, 0.0f };
+
+    /** En un loop asi de electronico el analisis ya encuentra los kicks (se entreno con cajas de ritmos) y a esa
+        red, que se entreno con canciones, otros golpes le suenan a kick: si hay al menos estos, no anade mas. Y un
+        hat que el ritmo pide (otro antes y otro despues, a la misma distancia) no se quita aunque no lo oiga. */
+    constexpr float machineLoop = 0.75f;
+    constexpr int machineKicks = 3;
+
+    /** Otros los confunde: un hat le suena a caja, una caja a kick. Se nota en que pasa en mas de esta parte de
+        los golpes de ese instrumento (0: no se mira) y, en la caja, en que la oye mas floja que las de verdad:
+        si todas caen bajo un kick, las oye igual de claras. */
+    constexpr std::array<float, HitListener::numFamilies> confused { 0.8f, 0.5f, 0.0f, 0.0f, 0.0f };
+    constexpr int confusedMinHits = 4;
+
+    /** Un "hat" cerrado es un plato si lo oye claro como plato y casi nada como hat. Un hat abierto electronico
+        tambien le suena a plato: esos no se cambian. Con una caja encima, un hat de verdad tambien: ahi solo se
+        cambia si la mayoria de los que suenan solos en esa grabacion son platos. Y si son electronicos, no se
+        cambia ninguno: 1 de cada 10 hats cerrados de caja de ritmos le suena a plato. */
+    constexpr float cymbalSure = 0.4f, hatAgainstCymbal = 0.35f, electronicHat = 0.8f;
+    /** Un plato con otro plato a esta distancia o menos (en negras) es un ride: 98 de cada 100 rides del Groove
+        MIDI Dataset lo cumplen; el clasificador, en la mezcla, llamaba crash a casi la mitad. */
+    constexpr double rideRepeats = 1.05;
+}
+
+void Analysis::listenToMix()
+{
+    if (! options.secondEar || ! neural || ! options.continuousStems || (options.separation != SeparationMode::Fast && options.separation != SeparationMode::HQ))
+        return;
+
+    inMix = HitListener::listen (mono.data(), numSamples, recording.sampleRate);
+    const float knob = 1.5f - juce::jlimit (0.0f, 1.0f, options.sensitivity);
+    for (int f = 0; f < HitListener::numFamilies; ++f)
+        heardHits[(size_t) f] = HitListener::pick (inMix, f, (f == OnsetNet::Snare ? SecondEar::snareUnderKick : SecondEar::add[(size_t) f]) * knob);
+}
+
+/** Une lo que oye el segundo oido con los golpes del analisis (AnalysisOptions::secondEar). */
+void Analysis::fuseWithSecondEar()
+{
+    if (! inMix.isValid())
+        return;
+
+    const double sr = recording.sampleRate;
+    const auto samples = [sr] (double msec) { return (juce::int64) std::lround (msec * 0.001 * sr); };
+    const float knob = 1.5f - juce::jlimit (0.0f, 1.0f, options.sensitivity);
+    const auto attackOf = [] (const Slice& s) { return s.start + s.attack; };
+    // La grabacion es un loop: el final esta pegado al principio
+    const auto apart = [&] (juce::int64 a, juce::int64 b)
+    {
+        const auto d = std::abs (a - b);
+        return juce::jmin (d, std::abs ((juce::int64) numSamples - d));
+    };
+    const auto hearing = [&] (juce::int64 at, int family)
+    {
+        const double seconds = (double) at / sr, whole = numSamples / sr, reach = 0.04;
+        float p = inMix.near (seconds, family, reach);
+        if (seconds < reach)
+            p = juce::jmax (p, inMix.near (seconds + whole, family, reach));
+        if (whole - seconds < reach)
+            p = juce::jmax (p, inMix.near (seconds - whole, family, reach));
+        return p;
+    };
+
+    // Ride o crash: lo que mas le suene al clasificador en ese golpe
+    const auto cymbalAt = [&] (juce::int64 at)
+    {
+        Slice s;
+        s.start = juce::jmax ((juce::int64) 0, at - samples (1.0));
+        s.length = juce::jmin ((juce::int64) numSamples - s.start, samples (250.0));
+        HitFeatures f;
+        NeuralClassifier::Output out;
+        NeuralClassifier::Scores sc;
+        score (s, samples (250.0), f, out, sc);
+        return sc[(size_t) DrumClass::Crash] > sc[(size_t) DrumClass::Ride] ? DrumClass::Crash : DrumClass::Ride;
+    };
+    const auto rename = [] (Slice& s, DrumClass cls, float confidence)
+    {
+        s.cls = cls;
+        s.confidence = juce::jlimit (0.0f, 1.0f, confidence);
+        s.midiNote = getInfo (cls).defaultMidiNote;
+        s.group = 1000 + (int) cls;
+        s.variant = DrumVariant::None;
+        s.reference = -1;
+        s.pitchHz = 0.0f;
+    };
+
+    std::vector<juce::int64> named;   // platos a los que se pone nombre aqui
+
+    // --- Hats que son platos ------------------------------------------------------------------------
+    {
+        struct Doubt { size_t index; bool alone; float cymbal; };   // cymbal 0: es un hat
+        std::vector<Doubt> doubts;
+        std::array<int, 2> hats {}, cymbals {};   // acompanados, solos
+        float electronic = 0.0f;
+        int known = 0;
+        for (size_t i = 0; i < slices.size(); ++i)
+        {
+            const auto& s = slices[i];
+            if (HitListener::familyOf (s.cls) != OnsetNet::Hat || s.cls == DrumClass::OpenHat || s.userLabelled)
+                continue;
+            const auto at = attackOf (s);
+            const bool alone = std::none_of (slices.begin(), slices.end(), [&] (const Slice& o)
+                                             { return HitListener::familyOf (o.cls) != OnsetNet::Hat && apart (attackOf (o), at) < samples (30.0); });
+            const float cymbal = hearing (at, OnsetNet::Cymbal);
+            const bool is = cymbal >= SecondEar::cymbalSure && hearing (at, OnsetNet::Hat) < SecondEar::hatAgainstCymbal * cymbal;
+            doubts.push_back ({ i, alone, is ? cymbal : 0.0f });
+            ++hats[alone ? 1 : 0];
+            cymbals[alone ? 1 : 0] += is ? 1 : 0;
+            if (is && s.electronic >= 0.0f)
+            {
+                electronic += s.electronic;
+                ++known;
+            }
+        }
+        const size_t judge = hats[1] > 0 ? 1 : 0;   // los que suenan solos; si no hay, todos
+        const bool most = 2 * cymbals[judge] > hats[judge];
+        const bool drumMachine = known > 0 && electronic >= SecondEar::electronicHat * (float) known;
+        for (const auto& d : doubts)
+            if (d.cymbal > 0.0f && ! drumMachine && (d.alone || most))
+            {
+                auto& s = slices[d.index];
+                rename (s, cymbalAt (attackOf (s)), d.cymbal);
+                named.push_back (attackOf (s));
+            }
+    }
+
+    // --- Golpes que no oye: lo que se cuela de otro instrumento, reverb, colas -------------------
+    // Un plato o un hat abierto le pueden sonar a cualquiera de las dos familias
+    const auto isHeard = [&] (const Slice& s, int f)
+    {
+        const float p = f == OnsetNet::Hat ? juce::jmax (hearing (attackOf (s), f), hearing (attackOf (s), OnsetNet::Cymbal)) : hearing (attackOf (s), f);
+        return p >= SecondEar::remove[(size_t) f] * knob;
+    };
+    std::array<int, HitListener::numFamilies> total {}, heardOf {};
+    std::vector<juce::int64> sureHats;
+    float electronicSum = 0.0f;
+    int electronicCount = 0;
+    for (const auto& s : slices)
+        if (const int f = HitListener::familyOf (s.cls); f >= 0)
+        {
+            const bool heard = isHeard (s, f);
+            ++total[(size_t) f];
+            heardOf[(size_t) f] += heard ? 1 : 0;
+            if (f == OnsetNet::Hat && heard)
+                sureHats.push_back (attackOf (s));
+            if (f <= OnsetNet::Hat && s.electronic >= 0.0f)
+            {
+                electronicSum += s.electronic;
+                ++electronicCount;
+            }
+        }
+    const bool machine = electronicCount > 0 && electronicSum >= SecondEar::machineLoop * (float) electronicCount;
+    const auto rhythmAsks = [&] (juce::int64 at)
+    {
+        auto before = std::numeric_limits<juce::int64>::max(), after = before;
+        for (const auto h : sureHats)
+        {
+            const auto ahead = ((h - at) % numSamples + numSamples) % numSamples, behind = (numSamples - ahead) % numSamples;
+            if (ahead > samples (40.0))  after = juce::jmin (after, ahead);
+            if (behind > samples (40.0)) before = juce::jmin (before, behind);
+        }
+        return sureHats.size() >= 4 && std::abs (after - before) < samples (20.0);
+    };
+    std::vector<Slice> kept;
+    for (const auto& s : slices)
+    {
+        const int f = HitListener::familyOf (s.cls);
+        const auto at = attackOf (s);
+        // Algunos hats no los oye ni cuando suenan solos (medido: en dos de 14 mezclas). Para que un hat sea
+        // lo que se cuela de otro golpe tiene que haber otro golpe
+        const auto source = [&] (const Slice& o) { return HitListener::familyOf (o.cls) != f && apart (attackOf (o), at) < samples (30.0); };
+        const bool unreal = f >= 0 && ! s.userLabelled && ! isHeard (s, f)
+                            && (float) heardOf[(size_t) f] >= SecondEar::knownShare[(size_t) f] * (float) total[(size_t) f]
+                            && ! (f == OnsetNet::Hat && machine && rhythmAsks (at))
+                            && (f != OnsetNet::Hat || std::any_of (slices.begin(), slices.end(), source));
+        if (! unreal)
+            kept.push_back (s);
+    }
+    result.heardRemoved = (int) (slices.size() - kept.size());
+    slices = std::move (kept);
+
+    // --- Golpes que el analisis no tiene ----------------------------------------------------------
+    const auto ownKicks = std::count_if (slices.begin(), slices.end(), [] (const Slice& s) { return HitListener::familyOf (s.cls) == OnsetNet::Kick; });
+    std::vector<Slice> added;
+    for (int f = 0; f < HitListener::numFamilies; ++f)
+    {
+        const bool present = std::any_of (slices.begin(), slices.end(), [f] (const Slice& s) { return HitListener::familyOf (s.cls) == f; });
+        std::vector<Slice> fresh;                                            // los de esta familia...
+        std::vector<std::array<bool, HitListener::numFamilies>> freshWith;   // ...y con que suenan a la vez
+        for (const auto& hit : heardHits[(size_t) f])
+        {
+            const auto at = juce::jlimit ((juce::int64) 0, (juce::int64) numSamples - 1, (juce::int64) std::llround (hit.seconds * sr));
+            const Slice* host = nullptr;
+            const Slice* neighbour = nullptr;
+            bool have = false;
+            std::array<bool, HitListener::numFamilies> with {};   // lo que ya suena en ese momento
+            auto toHost = samples (30.0), toNeighbour = std::numeric_limits<juce::int64>::max();
+            for (const auto& s : slices)
+            {
+                const auto d = apart (attackOf (s), at);
+                const int g = HitListener::familyOf (s.cls);
+                // Ya esta, o lo que oye es un sonido que esa red no conoce (una pandereta le suena a hat)
+                if (d < samples (30.0))
+                {
+                    have = have || g == f || g < 0;
+                    if (g >= 0)
+                        with[(size_t) g] = true;
+                }
+                if (g == f && d < toNeighbour)
+                {
+                    toNeighbour = d;
+                    neighbour = &s;
+                }
+                if (d < toHost)
+                {
+                    toHost = d;
+                    host = &s;
+                }
+            }
+            have = have || (f == OnsetNet::Kick && machine && ownKicks >= SecondEar::machineKicks);
+            // Un hat y un plato, o una caja y un tom, a la vez casi siempre son el mismo golpe con dos nombres
+            have = have || (f == OnsetNet::Hat && with[OnsetNet::Cymbal]) || (f == OnsetNet::Cymbal && with[OnsetNet::Hat])
+                        || (f == OnsetNet::Tom && with[OnsetNet::Snare])
+                        || (f == OnsetNet::Snare && with[OnsetNet::Tom] && hearing (at, OnsetNet::Tom) > hearing (at, OnsetNet::Snare));
+            float needed = SecondEar::add[(size_t) f];
+            if (f == OnsetNet::Snare)
+                needed = with[OnsetNet::Kick] ? SecondEar::snareUnderKick : with[OnsetNet::Cymbal] ? SecondEar::snareOnCymbal : needed;
+            if (have || hit.strength < needed * knob * (present ? 1.0f : SecondEar::newInstrument))
+                continue;
+
+            Slice s;
+            if (host != nullptr)
+            {
+                s = *host;
+                s.layerStart = 0;   // capa: su sitio en el buffer lo pone writeLayers
+            }
+            else
+            {
+                const auto attack = refineOnset (mono, at, sr) + samples (1.0);
+                s.start = juce::jmax ((juce::int64) 0, attack - samples (5.0));
+                s.attack = (int) (attack - s.start);
+            }
+            s.length = juce::jmin ((juce::int64) numSamples - s.start, samples (250.0));
+            s.userLabelled = false;
+            s.rebuiltFrom = -1;
+            s.rebuiltLength = 0;
+
+            // El mismo sonido que el golpe mas cercano de su familia
+            constexpr std::array<DrumClass, HitListener::numFamilies> usual { DrumClass::Kick, DrumClass::Snare, DrumClass::ClosedHat, DrumClass::Tom, DrumClass::Ride };
+            rename (s, f == OnsetNet::Cymbal ? cymbalAt (at) : neighbour != nullptr ? neighbour->cls : usual[(size_t) f], hearing (at, f));
+            if (neighbour != nullptr)
+            {
+                s.velocity = neighbour->velocity;
+                s.electronic = neighbour->electronic;
+                if (neighbour->cls == s.cls)
+                {
+                    s.group = neighbour->group;
+                    s.midiNote = neighbour->midiNote;
+                    s.variant = neighbour->variant;
+                    s.reference = neighbour->reference;
+                    s.pitchHz = neighbour->pitchHz;
+                }
+            }
+            fresh.push_back (s);
+            freshWith.push_back (with);
+        }
+
+        // Lo que en realidad es otro instrumento que le suena a esta familia
+        std::array<bool, HitListener::numFamilies> mistaken {};
+        if (SecondEar::confused[(size_t) f] > 0.0f && ! fresh.empty())
+        {
+            const auto median = [] (std::vector<float> v)
+            {
+                if (v.empty()) return 0.0f;
+                std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) (v.size() / 2), v.end());
+                return v[v.size() / 2];
+            };
+            std::vector<float> own;
+            for (const auto& s : slices)
+                if (HitListener::familyOf (s.cls) == f)
+                    own.push_back (hearing (attackOf (s), f));
+            for (int g = 0; g < HitListener::numFamilies; ++g)
+            {
+                std::vector<float> there;
+                int hits = 0;
+                for (const auto& s : slices)
+                {
+                    const auto close = [&] (const Slice& o) { return HitListener::familyOf (o.cls) == f && apart (attackOf (o), attackOf (s)) < samples (30.0); };
+                    if (g == f || HitListener::familyOf (s.cls) != g || std::any_of (slices.begin(), slices.end(), close))
+                        continue;
+                    there.push_back (hearing (attackOf (s), f));
+                    hits += std::any_of (fresh.begin(), fresh.end(), close) ? 1 : 0;
+                }
+                mistaken[(size_t) g] = (int) there.size() >= SecondEar::confusedMinHits
+                                       && (float) hits > SecondEar::confused[(size_t) f] * (float) there.size()
+                                       && (f != OnsetNet::Snare || median (there) < median (own));
+            }
+        }
+        for (size_t i = 0; i < fresh.size(); ++i)
+        {
+            bool mistake = false;
+            for (size_t g = 0; g < mistaken.size(); ++g)
+                mistake = mistake || (mistaken[g] && freshWith[i][g]);
+            if (mistake)
+                continue;
+            if (f == OnsetNet::Cymbal)
+                named.push_back (attackOf (fresh[i]));
+            added.push_back (fresh[i]);
+        }
+    }
+    result.heardAdded = (int) added.size();
+    slices.insert (slices.end(), added.begin(), added.end());
+
+    // --- Ride o crash: un ride se repite -----------------------------------------------------------
+    const auto isCymbal = [] (const Slice& s) { return HitListener::familyOf (s.cls) == OnsetNet::Cymbal; };
+    const auto reach = recording.bpm > 0.0 ? (juce::int64) (SecondEar::rideRepeats * recording.samplesPerQuarter()) : (juce::int64) 0;
+    for (auto& s : slices)
+        if (isCymbal (s) && std::find (named.begin(), named.end(), attackOf (s)) != named.end())
+            for (const auto& o : slices)
+            {
+                const auto d = apart (attackOf (o), attackOf (s));
+                if (isCymbal (o) && d > samples (50.0) && d <= reach)
+                {
+                    rename (s, DrumClass::Ride, s.confidence);
+                    break;
+                }
+            }
+
+    std::stable_sort (slices.begin(), slices.end(), [] (const Slice& a, const Slice& b) { return a.start < b.start; });
+}
+
 bool Analysis::separateIntoStems()
 {
     const auto& audio = *recording.audio;
@@ -653,7 +1032,7 @@ bool Analysis::separateIntoStems()
     {
         if (! StemSeparator::isModelAvailable())
         {
-            result.note = "Modelo HQ no encontrado: se uso FAST";
+            result.note = juce::String::fromUTF8 ("falta el modelo HQ: se usó FAST");
             separation = SeparationMode::Fast;
         }
         else if (options.knownStems[0] != nullptr)
@@ -672,7 +1051,7 @@ bool Analysis::separateIntoStems()
                 result.stems = stems;
             if (! haveStems)
             {
-                result.note = "HQ fallo (" + error + "): se uso FAST";
+                result.note = juce::String::fromUTF8 ("HQ falló (") + error + juce::String::fromUTF8 ("): se usó FAST");
                 separation = SeparationMode::Fast;
             }
         }
@@ -680,7 +1059,12 @@ bool Analysis::separateIntoStems()
 
     // Los golpes que la red esconde en otra pista cuando suenan a la vez
     if (haveStems && options.repairCoincidences)
-        stems = CoincidenceRepair::repaired (stems, recording.sampleRate, recording.bpm, recording.quartersPerBar(), &repairedHits);
+    {
+        CoincidenceRepair::Heard mix;
+        for (const auto& h : heardHits[OnsetNet::Snare]) mix.snares.push_back ((juce::int64) std::llround (h.seconds * recording.sampleRate));
+        for (const auto& h : heardHits[OnsetNet::Hat])   mix.hats.push_back ((juce::int64) std::llround (h.seconds * recording.sampleRate));
+        stems = CoincidenceRepair::repaired (stems, recording.sampleRate, recording.bpm, recording.quartersPerBar(), &repairedHits, inMix.isValid() ? &mix : nullptr);
+    }
 
     return true;
 }
@@ -2400,6 +2784,7 @@ bool Analysis::buildContinuousStems()
         const auto slicesBefore = slices;   // si al final no hay stem para todos, se quitan
         if (haveStems)
             addHitsFromStems();
+        fuseWithSecondEar();
 
         // Una percusion que solo repite lo que ya tocan otros (el hat de una maquina que ademas sale como
         // triangulo, encima del kick) no tiene sonido propio: en su carril seria un golpe mudo
@@ -2508,6 +2893,7 @@ AnalysisResult Analysis::run()
         return std::move (result);
 
     findOnsets();
+    listenToMix();
     if (! separateIntoStems() || ! report (0.86f, "Clasificando"))
         return std::move (result);
 

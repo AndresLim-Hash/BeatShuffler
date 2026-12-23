@@ -108,6 +108,10 @@ struct AnalysisOptions
         de ese golpe. Los dos siguen la perilla de sensibilidad. */
     bool learnedOnsets = true;
     bool learnedLayers = true;
+    /** FAST y HQ: segundo oido (HitListener), una red que oye la mezcla entera. Crea los golpes que el
+        analisis no vio (cajas bajo un kick...) y quita los que no oye nadie mas: lo que se cuela de un
+        instrumento en la pista de otro. Sigue la perilla de sensibilidad. */
+    bool secondEar = true;
     /** Familias del detector que pueden anadir golpes (bit = OnsetNet::Family): caja y hat.
         Medido en el GMD: los kicks, toms y platos nuevos no mejoraban nada y en la auditoria
         anadian trozos falsos (pistas de tom, reverb). */
@@ -127,6 +131,7 @@ struct AnalysisResult
     std::shared_ptr<juce::AudioBuffer<float>> layers;   // audio de las capas separadas
     int separatedHits = 0;
     int falseHitsRemoved = 0;                          // golpes falsos del detector descartados por la IA
+    int heardAdded = 0, heardRemoved = 0;              // golpes que anadio y quito el segundo oido (HitListener)
     int ghostsAdded = 0;                               // notas fantasma que el detector no habia visto
     int ghostsRelabelled = 0;                          // golpes suaves que pasan a ser la caja (no otro instrumento)
     int kicksRelabelled = 0;                           // "kicks" sin kick de verdad (cajas con cuerpo) que pasan a caja

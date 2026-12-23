@@ -178,7 +178,7 @@ namespace
 
     /** Busca y arregla los golpes de 'target' escondidos en 'host'. */
     void repairPair (Buffer& target, Buffer& host, int targetStem, double lowHz, double highHz, double hostLow, double hostHigh,
-                     const std::vector<juce::int64>& busy, double sr, double barSamples, std::vector<Hit>* found)
+                     const std::vector<juce::int64>& busy, const std::vector<juce::int64>* heard, double sr, double barSamples, std::vector<Hit>* found)
     {
         const auto samples = [sr] (double ms) { return (juce::int64) (ms * 0.001 * sr); };
         const auto targetEnv = envelopeOf ({ &target }, sr, lowHz, highHz);
@@ -210,6 +210,15 @@ namespace
         const auto pulse = gaps[gaps.size() / 2];
         const auto near = samples (15.0);
 
+        // El de fuerza media
+        const auto typical = [&]
+        {
+            auto sorted = clean;
+            std::nth_element (sorted.begin(), sorted.begin() + (std::ptrdiff_t) (sorted.size() / 2), sorted.end(),
+                              [] (const Clean& a, const Clean& b) { return a.level < b.level; });
+            return sorted[sorted.size() / 2];
+        }();
+
         const Buffer source (target);    // los golpes limpios, sin lo que se va moviendo
 
         for (const auto at : hostHits)
@@ -238,8 +247,12 @@ namespace
                 for (const auto* c : { oneBefore, oneAfter })
                     if (c != nullptr) context.push_back (c);
 
-            // El ritmo tiene que pedirlo: el pulso sigue a los dos lados o ese sitio suena en otros compases
-            const bool expected = ! sameSpot.empty() || ((oneBefore != nullptr || twoBefore != nullptr) && (oneAfter != nullptr || twoAfter != nullptr));
+            // El ritmo tiene que pedirlo (el pulso sigue a los dos lados o ese sitio suena en otros compases)
+            // o el segundo oido tiene que oirlo. Si el ritmo no dice con que fuerza, la habitual en la grabacion
+            const bool isHeard = heard != nullptr && anyNear (*heard, at, samples (30.0));
+            const bool expected = isHeard || ! sameSpot.empty() || ((oneBefore != nullptr || twoBefore != nullptr) && (oneAfter != nullptr || twoAfter != nullptr));
+            if (isHeard && context.empty())
+                context.push_back (&typical);
             if (! expected || context.empty())
                 continue;
 
@@ -295,7 +308,7 @@ namespace
     }
 }
 
-StemSeparator::Stems repaired (const StemSeparator::Stems& in, double sr, double bpm, double quartersPerBar, std::vector<Hit>* found)
+StemSeparator::Stems repaired (const StemSeparator::Stems& in, double sr, double bpm, double quartersPerBar, std::vector<Hit>* found, const Heard* heard)
 {
     auto out = in;
     using S = StemSeparator;
@@ -317,9 +330,11 @@ StemSeparator::Stems repaired (const StemSeparator::Stems& in, double sr, double
     kickAndSnare.insert (kickAndSnare.end(), snares.begin(), snares.end());
     std::sort (kickAndSnare.begin(), kickAndSnare.end());
 
-    repairPair (snare, kick, S::Snare, 1200.0, 5000.0, 20.0, 200.0, kicks, sr, barSamples, found);
-    repairPair (hat, snare, S::HiHat, 6000.0, 16000.0, 150.0, 5000.0, kickAndSnare, sr, barSamples, found);
-    repairPair (hat, kick, S::HiHat, 6000.0, 16000.0, 20.0, 200.0, kickAndSnare, sr, barSamples, found);
+    const auto* snaresHeard = heard != nullptr ? &heard->snares : nullptr;
+    const auto* hatsHeard = heard != nullptr ? &heard->hats : nullptr;
+    repairPair (snare, kick, S::Snare, 1200.0, 5000.0, 20.0, 200.0, kicks, snaresHeard, sr, barSamples, found);
+    repairPair (hat, snare, S::HiHat, 6000.0, 16000.0, 150.0, 5000.0, kickAndSnare, hatsHeard, sr, barSamples, found);
+    repairPair (hat, kick, S::HiHat, 6000.0, 16000.0, 20.0, 200.0, kickAndSnare, hatsHeard, sr, barSamples, found);
     return out;
 }
 

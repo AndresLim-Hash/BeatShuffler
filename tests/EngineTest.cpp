@@ -9,6 +9,7 @@
 #include "dsp/NeuralClassifier.h"
 #include "dsp/LayerSeparator.h"
 #include "dsp/UserLearning.h"
+#include "dsp/HitListener.h"
 #include "model/Pattern.h"
 #include "gen/PatternGenerator.h"
 #include "gen/GrooveLibrary.h"
@@ -1357,6 +1358,157 @@ int main()
             auto kickScores = NeuralClassifier::predict (fk);
             check (reloaded.adjust (fk, kickScores) == 0.0f, "un sonido distinto no cambia por esa correccion");
             file.deleteFile();
+        }
+    }
+
+    // --- 12. Segundo oido ------------------------------------------------------------
+    std::cout << "\n12. Segundo oido (HitListener)" << std::endl;
+    check (HitListener::isAvailable(), "la red del segundo oido esta junto al programa");
+    if (HitListener::isAvailable())
+    {
+        const auto familiesAt = [] (const HitListener::Heard& h, int family, float threshold)
+        {
+            std::vector<double> at;
+            for (const auto& hit : HitListener::pick (h, family, threshold)) at.push_back (hit.seconds);
+            return at;
+        };
+        const auto same = [] (const std::vector<double>& a, const std::vector<double>& b, double shift, double period)
+        {
+            if (a.size() != b.size()) return false;
+            for (double t : a)
+            {
+                const double wanted = std::fmod (t + shift, period);
+                if (std::none_of (b.begin(), b.end(), [&] (double u) { const double d = std::abs (u - wanted); return juce::jmin (d, period - d) < 0.0151; }))
+                    return false;
+            }
+            return true;
+        };
+
+        // Dos compases: kick en 1 y 3, caja en 2 y 4, y en el segundo compas una caja encima de un kick
+        const int n = (int) std::llround (8 * spq);
+        const double seconds = n / sr;
+        std::vector<float> loop ((size_t) n, 0.0f);
+        std::mt19937 rng (77);
+        const auto put = [&] (DrumClass c, double ppq, float gain)
+        {
+            const auto s = synth (c, rng);
+            for (size_t i = 0; i < s.size(); ++i)
+                loop[((size_t) std::llround (ppq * spq) + i) % loop.size()] += gain * s[i];
+        };
+        for (double q : { 0.0, 2.0, 4.0, 6.0 }) put (DrumClass::Kick, q, 1.0f);
+        for (double q : { 1.0, 3.0, 5.0, 6.0, 7.0 }) put (DrumClass::Snare, q, 0.8f);
+        for (double q = 0.5; q < 8.0; q += 1.0) put (DrumClass::ClosedHat, q, 0.7f);
+
+        const auto full = HitListener::listen (loop.data(), n, sr);
+        check (full.isValid() && std::abs (full.frames / HitListener::framesPerSecond - seconds) < 0.03, "oye el loop entero (" + juce::String (full.frames) + " tramas)");
+        const auto kicks = familiesAt (full, OnsetNet::Kick, 0.22f), snares = familiesAt (full, OnsetNet::Snare, 0.16f);
+        check (same ({ 0.0, 1.0, 2.0, 3.0 }, kicks, 0.0, seconds), "oye los 4 kicks, tambien el del primer instante (" + juce::String ((int) kicks.size()) + ")");
+        check (same ({ 0.5, 1.5, 2.5, 3.0, 3.5 }, snares, 0.0, seconds), "oye las 5 cajas, tambien la que cae sobre un kick (" + juce::String ((int) snares.size()) + ")");
+
+        // Da igual el nivel de grabacion
+        auto quiet = loop;
+        for (auto& x : quiet) x *= 0.05f;
+        const auto soft = HitListener::listen (quiet.data(), n, sr);
+        double worst = 0.0;
+        for (size_t i = 0; i < juce::jmin (soft.value.size(), full.value.size()); ++i)
+            worst = juce::jmax (worst, (double) std::abs (soft.value[i] - full.value[i]));
+        check (soft.frames == full.frames && worst < 1.0e-3, "26 dB mas bajo oye lo mismo (diferencia maxima " + juce::String (worst, 6) + ")");
+
+        // Un loop no tiene principio: girarlo gira lo que oye
+        auto turned = loop;
+        std::rotate (turned.begin(), turned.begin() + (std::ptrdiff_t) std::llround (3 * spq), turned.end());
+        const auto moved = HitListener::listen (turned.data(), n, sr);
+        const double shift = seconds - 3 * spq / sr;
+        check (same (kicks, familiesAt (moved, OnsetNet::Kick, 0.22f), shift, seconds) && same (snares, familiesAt (moved, OnsetNet::Snare, 0.16f), shift, seconds),
+               "si el loop empieza en otro sitio oye los mismos golpes");
+
+        // Otra frecuencia de muestreo
+        for (const double rate : { 44100.0, 96000.0 })
+        {
+            const int m = (int) std::llround (seconds * rate);
+            std::vector<float> other ((size_t) m, 0.0f);
+            for (int i = 0; i < m; ++i)
+            {
+                const double x = i * sr / rate;
+                const int k = (int) x;
+                const float a = loop[(size_t) (k % n)], b = loop[(size_t) ((k + 1) % n)];
+                other[(size_t) i] = a + (float) (x - k) * (b - a);
+            }
+            const auto h = HitListener::listen (other.data(), m, rate);
+            check (same (kicks, familiesAt (h, OnsetNet::Kick, 0.22f), 0.0, seconds) && same (snares, familiesAt (h, OnsetNet::Snare, 0.16f), 0.0, seconds),
+                   "a " + juce::String (rate, 0) + " Hz oye los mismos golpes");
+        }
+
+        // Casos limite
+        const std::vector<float> silence ((size_t) sr, 0.0f);
+        const auto nothing = HitListener::listen (silence.data(), (int) silence.size(), sr);
+        int invented = 0;
+        for (int f = 0; f < HitListener::numFamilies; ++f) invented += (int) HitListener::pick (nothing, f, 0.1f).size();
+        check (invented == 0, "en silencio no oye nada");
+        check (! HitListener::listen (loop.data(), 0, sr).isValid(), "sin audio devuelve vacio");
+        const auto tiny = HitListener::listen (loop.data(), 200, sr);
+        bool finite = true;
+        for (float v : tiny.value) finite = finite && std::isfinite (v);
+        check (finite, "con 4 ms de audio no falla");
+
+        // En el analisis: con el, la caja que cae sobre un kick; sin el, ni quita ni pone
+        const auto analyseLoop = [&] (const std::vector<float>& audio, bool second, SeparationMode mode)
+        {
+            Recording take;
+            take.audio = std::make_shared<juce::AudioBuffer<float>> (1, n);
+            take.audio->copyFrom (0, 0, audio.data(), n);
+            take.sampleRate = sr;
+            take.bpm = bpm;
+            take.bars = 2;
+            AnalysisOptions options;
+            options.separation = mode;
+            options.secondEar = second;
+            return DrumAnalyzer::analyze (take, options);
+        };
+        const auto analyse = [&] (bool second, SeparationMode mode) { return analyseLoop (loop, second, mode); };
+        const auto without = analyse (false, SeparationMode::Fast), with = analyse (true, SeparationMode::Fast), off = analyse (true, SeparationMode::Off);
+        const auto snareAt = [&] (const AnalysisResult& r, double ppq)
+        {
+            return std::any_of (r.slices.begin(), r.slices.end(), [&] (const Slice& s)
+                                { return HitListener::familyOf (s.cls) == OnsetNet::Snare && std::abs (s.start + s.attack - ppq * spq) < 0.03 * sr; });
+        };
+        const auto countIn = [] (const AnalysisResult& r, int family)
+        {
+            return (int) std::count_if (r.slices.begin(), r.slices.end(), [family] (const Slice& s) { return HitListener::familyOf (s.cls) == family; });
+        };
+        const auto snaresIn = [&] (const AnalysisResult& r) { return countIn (r, OnsetNet::Snare); };
+        check (without.heardAdded == 0 && without.heardRemoved == 0, "apagado no cambia nada");
+        check (off.heardAdded == 0 && off.heardRemoved == 0, "sin separacion no interviene");
+        bool all = true;
+        for (double q : { 1.0, 3.0, 5.0, 6.0, 7.0 }) all = all && snareAt (with, q);
+        check (all && snaresIn (with) == 5, "FAST: el analisis tiene las 5 cajas, ni una mas (" + juce::String ((int) snaresIn (with)) + "; sin el, " + juce::String ((int) snaresIn (without)) + ")");
+        // El kick del primer instante no puede salir otra vez en el ultimo (el final del loop es el principio),
+        // ni aunque el corte caiga unos milisegundos antes o despues del golpe
+        check (countIn (with, OnsetNet::Kick) == 4, "FAST: 4 kicks, el primero no se repite al final del loop (" + juce::String (countIn (with, OnsetNet::Kick)) + ")");
+        for (const double ms : { 4.0, -4.0 })
+        {
+            auto shifted = loop;
+            const auto by = (std::ptrdiff_t) std::llround (std::abs (ms) * 0.001 * sr);
+            std::rotate (shifted.begin(), ms > 0.0 ? shifted.end() - by : shifted.begin() + by, shifted.end());
+            const auto a = analyseLoop (shifted, false, SeparationMode::Fast), b = analyseLoop (shifted, true, SeparationMode::Fast);
+            check (countIn (b, OnsetNet::Kick) <= juce::jmax (4, countIn (a, OnsetNet::Kick)), "con el corte a " + juce::String (ms, 0) + " ms del kick, tampoco ("
+                   + juce::String (countIn (a, OnsetNet::Kick)) + " -> " + juce::String (countIn (b, OnsetNet::Kick)) + ")");
+        }
+        check (countIn (with, OnsetNet::Hat) >= countIn (without, OnsetNet::Hat) && countIn (with, OnsetNet::Cymbal) == 0,
+               "ni pierde hats ni los convierte en platos (" + juce::String (countIn (without, OnsetNet::Hat)) + " -> " + juce::String (countIn (with, OnsetNet::Hat)) + ")");
+
+        for (const auto* r : { &without, &with })
+        {
+            juce::String wrong;
+            for (size_t i = 0; i < r->slices.size(); ++i)
+            {
+                const auto& s = r->slices[i];
+                // Una capa puede durar mas alla del final del loop (sigue por el principio), pero su audio tiene que existir
+                const juce::int64 available = ! s.isLayer() ? n : r->layers != nullptr ? r->layers->getNumSamples() : 0;
+                if ((i > 0 && r->slices[i - 1].start > s.start) || s.start < 0 || s.length <= 0 || s.start + s.attack >= n || s.audioStart() + s.length > available)
+                    wrong << " " << (int) i << ":" << getClassName (s.cls) << "@" << s.start << "+" << s.length;
+            }
+            check (wrong.isEmpty(), juce::String (r == &with ? "con" : "sin") + " el, los golpes quedan en orden y dentro del loop" + wrong);
         }
     }
 

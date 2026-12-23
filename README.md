@@ -101,7 +101,18 @@ La percusión no tiene pista en la red y toma la que más suena en su ataque, pe
 
 Límite conocido: en batería tocada alrededor del 63 % del hat que coincide con caja sigue en la pista de la caja y no se puede quitar de ahí (SDR del hat bajo la caja: 1-2 dB). Si todas las cajas del loop llevan hat encima no hay golpe limpio con el que reconstruir.
 
+**Segundo oído** (`HitListener`, opción `secondEar`, en FAST y HQ): la red ADTOF escucha la mezcla entera y dice cada 10 ms si empieza un kick, una caja, un hat, un tom o un plato, varios a la vez. No separa nada: su voto se une al del análisis.
+
+- **Añade** golpes que el análisis no tiene, sobre todo cajas que caen sobre un kick. Un instrumento que no aparece en ningún otro sitio de la grabación necesita una prueba tres veces más fuerte.
+- **Quita** golpes que no oye: lo que se cuela de un instrumento en la pista de otro. Un hat solo se quita si suena otro golpe a la vez, porque hay hats que esa red no oye nunca.
+- **Cambia** un hat por un plato si lo oye claro como plato. Si el plato se repite a una negra o menos, es un ride.
+- **En loops electrónicos** pesa menos, porque se entrenó con canciones: no añade kicks si ya hay 3, no cambia hats por platos y no quita un hat que el ritmo pide.
+
+Sigue la perilla de sensibilidad. Sin `adtof_drums.bsnn` junto al plugin, el análisis queda como antes. `BeatShufflerHitListenerCheck` comprueba que la versión en C++ da lo mismo que la original, y `--oido 0|1` en `BeatShufflerCoincideEval` y `BeatShufflerGmdEval` mide lo que aporta (resultados en [docs/SEGUNDO_OIDO.md](docs/SEGUNDO_OIDO.md)).
+
 Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`).
+
+Red del segundo oído: ADTOF, Frame_RNN (M. Zehren, M. Alunno y P. Bientinesi, *Signals* 2023), con inferencia propia en C++. Pesos originales con licencia **CC BY-NC-SA 4.0: solo uso no comercial** (`models/ADTOF_LICENSE.txt`).
 
 ## Interfaz
 

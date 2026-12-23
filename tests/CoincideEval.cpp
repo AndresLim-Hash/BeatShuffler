@@ -3,6 +3,10 @@
 // su pista en esos milisegundos y si el analisis encuentra el golpe.
 //
 // Uso: BeatShufflerCoincideEval --stemgmd|--idmt|--carpeta <carpeta> [--max N] [--reparar 0|1] [--reconstruir 0|1]
+//      [--oido 0|1] [--solo nombre,nombre...] [--sin nombre,nombre...] [--pistas carpeta] [--volcar archivo.txt]
+//   --oido    el segundo detector (HitListener)
+//   --pistas  guarda ahi las pistas de la red y las reutiliza: separar es casi todo el tiempo
+//   --volcar  cada golpe real (R) y cada golpe encontrado (G), para analizarlos aparte
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/AudioFileLoader.h"
@@ -173,6 +177,42 @@ namespace
         int levelHits = 0;
     };
 
+    /** Las cinco pistas de la red en un WAV de 10 canales en coma flotante. */
+    bool readStems (juce::AudioFormatManager& fm, const juce::File& file, int numSamples, StemSeparator::Stems& stems)
+    {
+        if (! file.existsAsFile())
+            return false;
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
+        if (r == nullptr || r->numChannels != 2 * StemSeparator::NumStems || r->lengthInSamples != numSamples)
+            return false;
+        juce::AudioBuffer<float> all (2 * StemSeparator::NumStems, numSamples);
+        if (! r->read (all.getArrayOfWritePointers(), all.getNumChannels(), 0, numSamples))
+            return false;
+        for (int f = 0; f < StemSeparator::NumStems; ++f)
+        {
+            stems[(size_t) f] = std::make_shared<juce::AudioBuffer<float>> (2, numSamples);
+            for (int ch = 0; ch < 2; ++ch)
+                stems[(size_t) f]->copyFrom (ch, 0, all, 2 * f + ch, 0, numSamples);
+        }
+        return true;
+    }
+
+    void writeStems (const juce::File& file, double sr, const StemSeparator::Stems& stems)
+    {
+        if (file == juce::File() || ! file.getParentDirectory().createDirectory())
+            return;
+        file.deleteFile();
+        juce::AudioBuffer<float> all (2 * StemSeparator::NumStems, stems[0]->getNumSamples());
+        for (int f = 0; f < StemSeparator::NumStems; ++f)
+            for (int ch = 0; ch < 2; ++ch)
+                all.copyFrom (2 * f + ch, 0, *stems[(size_t) f], ch, 0, all.getNumSamples());
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        juce::WavAudioFormat wav;
+        if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (all.getNumChannels()).withBitsPerSample (32)
+                                                           .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint)))
+            writer->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+    }
+
     double db (double a, double b) { return 10.0 * std::log10 ((a + 1.0e-12) / (b + 1.0e-12)); }
 }
 
@@ -187,7 +227,9 @@ int main (int argc, char* argv[])
     const juce::String mode (argv[1]);
     const juce::File root (argv[2]);
     int maxItems = 24;
-    bool repair = true, rebuild = true, detail = false;
+    bool repair = true, rebuild = true, detail = false, listen = true;
+    juce::StringArray only, except;
+    juce::File stemCache, dumpFile;
     for (int i = 3; i + 1 < argc; i += 2)
     {
         if (juce::String (argv[i]) == "--max")
@@ -196,11 +238,28 @@ int main (int argc, char* argv[])
             repair = juce::String (argv[i + 1]).getIntValue() != 0;
         else if (juce::String (argv[i]) == "--detalle")
             detail = juce::String (argv[i + 1]).getIntValue() != 0;
+        else if (juce::String (argv[i]) == "--oido")
+            listen = juce::String (argv[i + 1]).getIntValue() != 0;
+        else if (juce::String (argv[i]) == "--solo")
+            only.addTokens (juce::String (argv[i + 1]), ",", "");
+        else if (juce::String (argv[i]) == "--sin")
+            except.addTokens (juce::String (argv[i + 1]), ",", "");
+        else if (juce::String (argv[i]) == "--pistas")
+            stemCache = juce::File (juce::String (argv[i + 1]));
+        else if (juce::String (argv[i]) == "--volcar")
+            dumpFile = juce::File (juce::String (argv[i + 1]));
         else if (juce::String (argv[i]) == "--reconstruir")
             rebuild = juce::String (argv[i + 1]).getIntValue() != 0;
     }
 
     auto all = mode == "--stemgmd" ? stemGmd (root) : mode == "--carpeta" ? folder (root) : idmt (root);
+    const auto named = [] (const juce::StringArray& list, const Item& it)
+    {
+        return std::any_of (list.begin(), list.end(), [&] (const juce::String& n) { return it.name.startsWith (n); });
+    };
+    for (int i = all.size(); --i >= 0;)
+        if ((! only.isEmpty() && ! named (only, all.getReference (i))) || named (except, all.getReference (i)))
+            all.remove (i);
     juce::Array<Item> items;
     for (int i = 0; i < maxItems && i < all.size(); ++i)
         items.add (all[(int) ((juce::int64) i * all.size() / juce::jmin (maxItems, all.size()))]);
@@ -238,8 +297,13 @@ int main (int argc, char* argv[])
         rest.resize ((size_t) n, 0.0f);
 
         StemSeparator::Stems stems;
-        if (! StemSeparator::separate (mix, sr, stems))
-            continue;
+        const auto cached = stemCache == juce::File() ? juce::File() : stemCache.getChildFile (juce::File::createLegalFileName (it.name.replaceCharacter ('/', '_')) + ".wav");
+        if (! readStems (fm, cached, n, stems))
+        {
+            if (! StemSeparator::separate (mix, sr, stems))
+                continue;
+            writeStems (cached, sr, stems);
+        }
 
         const double tempo = it.bpm > 0.0 ? it.bpm : AudioFileLoader::estimateTempo (mix, sr, 120.0);
         const auto rawStems = stems;
@@ -269,6 +333,10 @@ int main (int argc, char* argv[])
         options.knownStems = rawStems;
         options.repairCoincidences = repair;
         options.rebuildCoincidences = rebuild;
+        options.secondEar = listen;
+        AnalysisTrace trace;
+        if (dumpFile != juce::File())
+            options.trace = &trace;
         const auto result = DrumAnalyzer::analyze (rec, options);
 
         const auto groupOf = [] (DrumClass c)
@@ -284,6 +352,23 @@ int main (int argc, char* argv[])
                 onsets.push_back ({ g == K ? juce::jmax (0, at + (int) (0.016 * sr)) : at, g });
         std::sort (onsets.begin(), onsets.end());
         const auto others = onsetsOf (rest, sr);
+
+        if (dumpFile != juce::File())
+        {
+            juce::String text;
+            text << "I " << it.name << " " << n / sr << "\n";
+            for (const auto& o : onsets)
+                text << "R " << o.first / sr << " " << o.second << "\n";
+            for (const auto o : others)
+                text << "O " << o / sr << "\n";
+            for (const auto& s : result.slices)
+                text << "G " << (double) (s.start + s.attack) / sr << " " << getClassName (s.cls).replaceCharacter (' ', '_') << " " << groupOf (s.cls) << " "
+                     << s.confidence << " " << (int) s.isLayer() << " " << s.velocity << " " << (int) (s.rebuiltFrom >= 0) << " " << s.electronic << "\n";
+            for (const auto& t : trace.slices)
+                text << "T " << (double) (t.start + t.attack) / sr << " " << t.scores[(size_t) DrumClass::ClosedHat] + t.scores[(size_t) DrumClass::OpenHat] << " "
+                     << t.scores[(size_t) DrumClass::Ride] << " " << t.scores[(size_t) DrumClass::Crash] << " " << t.scores[(size_t) DrumClass::Snare] << " " << t.scores[(size_t) DrumClass::Tom] << "\n";
+            dumpFile.appendText (text);
+        }
         const int near = (int) (0.015 * sr), window = (int) (0.05 * sr), attack = (int) (0.008 * sr), lead = (int) (0.002 * sr);
 
         for (size_t i = 0; i < onsets.size();)

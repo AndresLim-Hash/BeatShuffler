@@ -12,11 +12,12 @@
 
     Uso: BeatShufflerGmdEval <carpeta groove> <salida.md> [--particion test|validation|train|todas]
          [--compases 8] [--trozos 2] [--max N] [--separacion fast|hq|off] [--sensibilidad 0.5]
-         [--tipo beat|fill|todos]
+         [--tipo beat|fill|todos] [--oido 0|1] [--parte 1/4]
 */
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/StemSeparator.h"
+#include "dsp/HitListener.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/OnsetNet.h"
 #include <algorithm>
@@ -60,8 +61,8 @@ namespace
         }
     }
 
-    struct Note { double t = 0.0; int family = FamOther; int velocity = 0; };
-    struct Hit  { double t = 0.0; int family = FamOther; DrumClass cls = DrumClass::Perc; double from = 0.0, to = 0.0; bool layer = false; };
+    struct Note { double t = 0.0; int family = FamOther; int velocity = 0; int number = 0; };
+    struct Hit  { double t = 0.0; int family = FamOther; DrumClass cls = DrumClass::Perc; double from = 0.0, to = 0.0; bool layer = false; float electronic = -1.0f; };
 
     struct Stats
     {
@@ -298,6 +299,9 @@ int main (int argc, char* argv[])
     float sensitivity = 0.5f;
     bool detectorOnly = false, learnedOnsets = true, learnedLayers = true;
     unsigned families = AnalysisOptions().learnedOnsetFamilies;
+    bool secondEar = true;
+    juce::File dumpFile;       // --volcar: cada golpe real (R), cada golpe encontrado (G) y lo que oye HitListener (A)
+    int part = 0, parts = 1;   // --parte 2/4: uno de cada 4 archivos, para repartir la medida
     for (int i = 3; i + 1 < argc; i += 2)
     {
         const juce::String k (argv[i]), v (argv[i + 1]);
@@ -309,6 +313,13 @@ int main (int argc, char* argv[])
         else if (k == "--sensibilidad") sensitivity = (float) v.getDoubleValue();
         else if (k == "--tipo") type = v;
         else if (k == "--detector") detectorOnly = v == "solo";
+        else if (k == "--volcar") dumpFile = juce::File (v);
+        else if (k == "--oido") secondEar = v.getIntValue() != 0;
+        else if (k == "--parte")
+        {
+            part = v.upToFirstOccurrenceOf ("/", false, false).getIntValue() - 1;
+            parts = juce::jmax (1, v.fromFirstOccurrenceOf ("/", false, false).getIntValue());
+        }
         else if (k == "--golpes-red") learnedOnsets = v.getIntValue() != 0;
         else if (k == "--capas-red") learnedLayers = v.getIntValue() != 0;
         else if (k == "--familias-red")
@@ -338,6 +349,7 @@ int main (int argc, char* argv[])
     options.sensitivity = sensitivity;
     options.separation = sep == "hq" ? SeparationMode::HQ : sep == "off" ? SeparationMode::Off : SeparationMode::Fast;
     options.learnedOnsets = learnedOnsets;
+    options.secondEar = secondEar;
     options.learnedLayers = learnedLayers;
     options.learnedOnsetFamilies = families;
 
@@ -362,7 +374,7 @@ int main (int argc, char* argv[])
         for (int t = 0; t < midi.getNumTracks(); ++t)
             for (const auto* e : *midi.getTrack (t))
                 if (e->message.isNoteOn() && e->message.getVelocity() > 0)
-                    notes.push_back ({ e->message.getTimeStamp(), familyOfNote (e->message.getNoteNumber()), e->message.getVelocity() });
+                    notes.push_back ({ e->message.getTimeStamp(), familyOfNote (e->message.getNoteNumber()), e->message.getVelocity(), e->message.getNoteNumber() });
         std::sort (notes.begin(), notes.end(), [] (const Note& a, const Note& b) { return a.t < b.t; });
 
         const double sr = reader->sampleRate, bpm = row[(size_t) cBpm].getDoubleValue();
@@ -371,6 +383,8 @@ int main (int argc, char* argv[])
         if (segBars < 1 || bpm <= 0.0)
             continue;
         ++files;
+        if (files % parts != part)
+            continue;
         auto& typeStats = byType[row[(size_t) cType]];
         ++typeStats.files;
         ++all.files;
@@ -389,6 +403,9 @@ int main (int argc, char* argv[])
             rec.bpm = bpm;
             rec.bars = segBars;
 
+            AnalysisTrace trace;
+            if (dumpFile != juce::File())
+                options.trace = &trace;
             const auto began = juce::Time::getMillisecondCounterHiRes();
             std::vector<Hit> hits;
             if (detectorOnly)
@@ -408,12 +425,37 @@ int main (int argc, char* argv[])
                 all.continuousStems = all.continuousStems || result.continuousStems;
                 for (const auto& s : result.slices)
                     hits.push_back ({ (double) (s.start + s.attack) / sr, familyOfClass (s.cls), s.cls,
-                                      (double) s.start / sr, (double) (s.start + s.length) / sr, s.isLayer() });
+                                      (double) s.start / sr, (double) (s.start + s.length) / sr, s.isLayer(), s.electronic });
             }
             const double took = (juce::Time::getMillisecondCounterHiRes() - began) / 1000.0;
             std::vector<Note> segNotes;
             for (const auto& n : notes)
-                if (n.t >= t0 && n.t < t1) segNotes.push_back ({ n.t - t0, n.family, n.velocity });
+                if (n.t >= t0 && n.t < t1) segNotes.push_back ({ n.t - t0, n.family, n.velocity, n.number });
+
+            if (dumpFile != juce::File())
+            {
+                juce::String text;
+                text << "I " << row[(size_t) cAudio].replaceCharacter (' ', '_') << "#" << k << " " << (t1 - t0) << "\n";
+                for (const auto& n : segNotes)
+                    text << "R " << n.t << " " << n.family << " " << n.velocity << " " << n.number << "\n";
+                for (const auto& h : hits)
+                    text << "G " << h.t << " " << getClassName (h.cls).replaceCharacter (' ', '_') << " " << h.family << " " << (int) h.layer << " " << h.electronic << "\n";
+                for (const auto& t : trace.slices)
+                    text << "T " << (double) (t.start + t.attack) / sr << " " << t.scores[(size_t) DrumClass::ClosedHat] + t.scores[(size_t) DrumClass::OpenHat] << " "
+                         << t.scores[(size_t) DrumClass::Ride] << " " << t.scores[(size_t) DrumClass::Crash] << " " << t.scores[(size_t) DrumClass::Snare] << " " << t.scores[(size_t) DrumClass::Tom] << "\n";
+                std::vector<float> mono ((size_t) length, 0.0f);
+                for (int ch = 0; ch < buffer->getNumChannels(); ++ch)
+                    juce::FloatVectorOperations::addWithMultiply (mono.data(), buffer->getReadPointer (ch), 1.0f / (float) buffer->getNumChannels(), (int) length);
+                const auto heard = HitListener::listen (mono.data(), (int) length, sr);
+                for (int f = 0; f < heard.frames; ++f)
+                {
+                    text << "A";
+                    for (int g = 0; g < HitListener::numFamilies; ++g)
+                        text << " " << juce::String (heard.at (f, g), 3);
+                    text << "\n";
+                }
+                dumpFile.appendText (text);
+            }
 
             for (auto* st : { &typeStats, &all })
             {

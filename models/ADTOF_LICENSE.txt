@@ -1,0 +1,12 @@
+adtof_drums.bsnn: pesos de la red ADTOF (Frame_RNN, 5 familias: kick, caja, tom, hi-hat y platos).
+
+Autores: Mickael Zehren, Marco Alunno y Paolo Bientinesi.
+- "ADTOF: A large dataset of non-synthetic music for automatic drum transcription", ISMIR 2021.
+- "High-Quality and Reproducible Automatic Drum Transcription from Crowdsourced Data",
+  Signals 2023, 4, 768-787. https://doi.org/10.3390/signals4040042
+Pesos originales: https://github.com/MZehren/ADTOF
+Licencia: CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/). Uso no comercial,
+citando a los autores, y lo derivado se comparte con la misma licencia.
+
+Cambios: pasados a PyTorch por X. Riley (https://github.com/xavriley/ADTOF-pytorch) y aqui a float16
+con tools/convert_adtof.py. La red en C++ (Source/dsp/HitListener.cpp) es codigo propio.

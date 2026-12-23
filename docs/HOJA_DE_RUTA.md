@@ -15,6 +15,24 @@ Noviembre de 2026, tras la auditoría de código. El orden importa: cada fase da
 
 El mayor hueco está en **caja y hat con batería real**. StemGMD casi toca su techo, pero son kits sampleados: no enseñan lo que pasa con micros reales y sangrado. Por eso lo más valioso ahora no es más código, sino material real.
 
+## Diciembre: segundo oído, sin entrenar
+
+El análisis une ahora sus golpes con los que oye la red ADTOF en la mezcla entera. Medido con material que no se usó para elegir las reglas ([SEGUNDO_OIDO.md](SEGUNDO_OIDO.md)):
+
+| F1, antes → después | Kick | Caja | Hat |
+|---|---|---|---|
+| 7 mezclas tuyas | 90,4 → 94,5 | 85,5 → 93,9 | 81,8 → 92,8 |
+| Batería tocada (Groove) | 89,5 → 94,1 | 80,7 → 82,0 | 85,4 → 91,1 |
+| 48 cajas de ritmos | 76,0 → 78,9 | 80,1 → 84,5 | 91,5 → 92,3 |
+
+En el Groove los platos pasan de 0,5 a 93,5 y los toms de 88,8 a 92,7. Empeoran los hats de pedal bajo un ride, las cajas muy flojas y los hats de algunas máquinas.
+
+Esto encuentra más golpes, pero no los separa mejor: una caja recuperada bajo un kick puede sonar floja. Lo que sigue, por orden y cuando des tu sí:
+
+1. **JUCE 9**, con pruebas de que el sonido no cambia. No mejora el reconocimiento.
+2. **Beat This!** para el tempo, **Bungee** para los huecos al bajar el tempo y **CLAP**.
+3. **Separador nuevo** guiado por los golpes detectados. Es lo que arreglaría las cajas flojas, y necesita tu material (fase 3).
+
 ## Fase 1: escuchar lo que hay (tú, una o dos sesiones)
 
 Sin esto todo lo demás va a ciegas: hasta hoy nada se ha escuchado.
