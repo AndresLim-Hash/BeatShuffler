@@ -29,7 +29,7 @@ En el Groove los platos pasan de 0,5 a 93,5 y los toms de 88,8 a 92,7. Empeoran 
 
 Esto encuentra más golpes, pero no los separa mejor: una caja recuperada bajo un kick puede sonar floja. Lo que sigue, por orden y cuando des tu sí:
 
-1. **JUCE 9**, con pruebas de que el sonido no cambia. No mejora el reconocimiento.
+1. **JUCE 9: hecho** (27 de diciembre). El sonido no cambia ([comparación](AUDITORIA_CODIGO.md#paso-a-juce-9-27-de-diciembre)). No mejora el reconocimiento.
 2. **Beat This!** para el tempo, **Bungee** para los huecos al bajar el tempo y **CLAP**.
 3. **Separador nuevo** guiado por los golpes detectados. Es lo que arreglaría las cajas flojas, y necesita tu material (fase 3).
 
@@ -48,7 +48,7 @@ Sin esto todo lo demás va a ciegas: hasta hoy nada se ha escuchado.
 
 ## Fase 2: material real (tú, a tu ritmo)
 
-Va en `D:\BeatShufflerData\nuevo`, que hoy está vacío. Por orden de valor:
+Va en `H:\Proyectos de IA\_datos\BeatShuffler\BeatShufflerData_D\nuevo`, que hoy está vacío. Por orden de valor:
 
 1. **`9_PRUEBA_no_entrenar`: de 10 a 20 loops multipista.** Es lo primero, aunque no haya nada más. Son la primera vara de medir real que tendremos, y nunca entran en el entrenamiento.
 2. **`1_acustico_multipista`:** batería grabada con una pista por micro, cuanto más variada mejor. Una hora ya cambiaría el resultado; lo ideal son 3 horas o más, en varias salas, baterías y baterías tocando distinto.

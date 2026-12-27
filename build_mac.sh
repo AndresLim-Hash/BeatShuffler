@@ -26,7 +26,7 @@ say "Comprobando herramientas"
 xcrun --find clang >/dev/null 2>&1 || fail "faltan las herramientas de Xcode. Ejecuta: xcode-select --install"
 command -v cmake >/dev/null 2>&1 || fail "falta CMake. Instálalo desde https://cmake.org/download o con: brew install cmake"
 command -v pkgbuild >/dev/null && command -v productbuild >/dev/null || fail "faltan pkgbuild/productbuild (vienen con macOS)"
-[ -f external/JUCE/CMakeLists.txt ] || fail "falta external/JUCE (JUCE 8.0.16, etiqueta 8.0.16-security)"
+[ -f external/JUCE/CMakeLists.txt ] || fail "falta external/JUCE (JUCE 9.0.7, etiqueta 9.0.7)"
 [ "$(ls docs/manual/*.pdf | wc -l)" -eq 2 ] || fail "faltan los PDF de docs/manual"
 echo "macOS $(sw_vers -productVersion), $(uname -m), $(cmake --version | head -1), versión de BeatShuffler $VERSION"
 

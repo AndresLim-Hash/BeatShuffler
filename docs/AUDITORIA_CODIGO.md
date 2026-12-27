@@ -79,7 +79,7 @@ El rato que queda es la primera carga de las redes, una vez por sesión. Con ell
 
 ## El CLAP con la pantalla ampliada (23 de diciembre)
 
-Con la escala de Windows al 300 %, el contenido salía 9 veces más grande que la ventana (3 × 3) y solo se veía una esquina. El adaptador `clap-juce-extensions` corrige esa doble escala, pero solo la activaba con JUCE 9, y JUCE 8.0.16 ya se comporta igual. Un cambio de dos líneas en `external/clap-juce-extensions/src/wrapper/clap-juce-wrapper.cpp`, marcado en el código: al actualizar el adaptador hay que comprobar si sigue haciendo falta. Medido con `ClapCheck`: ventana de 3450 × 2448, contenido de 10350 × 7344 antes y de 3450 × 2448 ahora. El VST3 no pasa por ese adaptador.
+Con la escala de Windows al 300 %, el contenido salía 9 veces más grande que la ventana (3 × 3) y solo se veía una esquina. El adaptador `clap-juce-extensions` corrige esa doble escala, pero solo la activaba con JUCE 9, y JUCE 8.0.16 ya se comporta igual. Un cambio de dos líneas en `external/clap-juce-extensions/src/wrapper/clap-juce-wrapper.cpp`, marcado en el código: al actualizar el adaptador hay que comprobar si sigue haciendo falta. (Con JUCE 9 ya no hace falta y se ha quitado: el adaptador vuelve a ser el original.) Medido con `ClapCheck`: ventana de 3450 × 2448, contenido de 10350 × 7344 antes y de 3450 × 2448 ahora. El VST3 no pasa por ese adaptador.
 
 ## Validadores y rendimiento de la 0.16.0 (23 de diciembre)
 
@@ -93,6 +93,30 @@ Con la escala de Windows al 300 %, el contenido salía 9 veces más grande que l
 - Primer aviso: el plugin acepta un proyecto corrupto sin decir que no vale. El adaptador no puede avisar al DAW porque JUCE no lo comunica. El plugin lo ignora y sigue como estaba.
 - Segundo aviso: 2,5 veces más lento con números denormales. No es del plugin: medido directamente tarda 0,65 µs por bloque con ellos y 0,67 µs con ruido.
 - Ventana abierta y quieta: 0,00 % de un núcleo. El tour de bienvenida, mientras está abierto, gasta un 2,5 % por el contorno que late. La medida anterior (1,9 %) era del tour: la prueba lo abría sin querer.
+
+## Paso a JUCE 9 (27 de diciembre)
+
+De JUCE 8.0.16 a 9.0.7. El código del plugin compila sin cambios; se quitan dos parches que solo hacían falta con JUCE 8 (las propiedades del archivo y la escala del CLAP).
+
+| Qué se compara, JUCE 8 con JUCE 9 | Resultado |
+|---|---|
+| 8 loops, 34 huellas cada uno: golpes, capas de FAST, HQ y STEM, kits, patrones, WAV, MIDI y proyecto | idénticas bit a bit |
+| 24 proyectos guardados con cada versión y abiertos con la otra | idénticos en los dos sentidos |
+| Clips WAV, AIFF y FLAC | idénticos bit a bit |
+| Clips OGG | cambian −132 dB |
+| Clips Opus | antes no se cargaban, ahora sí |
+| Ventana vacía, mandos y tour | idénticos píxel a píxel |
+| Identificadores del VST3 | los mismos: el DAW lo encuentra igual |
+| Steinberg, pluginval 10 y clap-validator | mismo resultado que la 0.16.0 |
+| Gasto de procesador y memoria | sin diferencia apreciable; medido con el ordenador al 100 % por otros programas, así que varía mucho |
+| Tamaño del VST3 | de 11,9 a 14,4 MB, por lo que JUCE 9 trae de serie |
+
+La comparación destapó dos cosas en los clips:
+
+1. **Los MP3 entraban tarde, desde siempre.** El formato pone un silencio delante y nadie lo quitaba: 39 ms a 44,1 kHz y hasta 144 ms a 8 kHz. Ahora se recorren las tramas y se lee solo el audio de verdad. En 44 variantes, las 40 que llevan el dato de LAME entran con 0 muestras de desfase. Las 4 que no lo llevan se quedan en 576 muestras (13 ms a 44,1 kHz): ese retraso no está escrito en el archivo.
+2. **JUCE 9 rechazaba MP3 que antes se cargaban:** los de 24 kHz o menos y los cortados. Arreglado con lo anterior.
+
+Un WAV o un AIFF cortado (una copia a medias) antes se cargaba con el resto en silencio. JUCE 9 ya no lo lee, por seguridad, y el plugin avisa de que está incompleto.
 
 ## Lo que queda
 

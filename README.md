@@ -322,4 +322,4 @@ tests/
   GoldenCheck.cpp        huella exacta de golpes, capas, patrones y audio: una limpieza no puede cambiarla
 ```
 
-Herramientas: JUCE 8.0.16 (en `external/JUCE`, no se sube), clap-juce-extensions (en `external/`), CMake, Visual Studio Build Tools 2026.
+Herramientas: JUCE 9.0.7 (en `external/JUCE`, no se sube), clap-juce-extensions (en `external/`), CMake, Visual Studio Build Tools 2026.

@@ -4,7 +4,8 @@ BeatShuffler es para uso personal y de investigación. Esta copia lleva pesos de
 
 ## Código
 
-- **JUCE 8.0.16** (Raw Material Software Limited): GNU AGPL v3. https://github.com/juce-framework/JUCE
+- **JUCE 9.0.7** (Raw Material Software Limited): GNU AGPL v3. https://github.com/juce-framework/JUCE
+- Incluidos en JUCE para leer clips: **FLAC**, **Ogg Vorbis** y **Opus** (Xiph.Org), con licencias de tipo BSD.
 - **clap-juce-extensions**, **CLAP** y **clap-helpers** (free-audio): licencia MIT. https://github.com/free-audio
 - **VST3 SDK** (incluido en JUCE). VST es una marca registrada de Steinberg Media Technologies GmbH.
 
