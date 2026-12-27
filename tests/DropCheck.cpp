@@ -9,6 +9,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/AudioFileLoader.h"
 #include "OwnUserData.h"
+#include <algorithm>
 #include <iostream>
 #include <random>
 
@@ -153,8 +154,8 @@ namespace
         whole.loadFileAsData (data);
         const auto cut = temp.getChildFile ("cortado.wav");
         cut.replaceWithData (data.getData(), data.getSize() / 2);
-        const auto r = loadOk (cut, project, source, error);
-        report (error.isNotEmpty() || r.isValid(), "WAV cortado a la mitad no se cuelga: " + (error.isNotEmpty() ? error : juce::String (r.bars) + " compases"));
+        loadOk (cut, project, source, error);
+        report (error.contains ("incompleto"), "WAV cortado a la mitad: " + error);
 
         auto bad = makeBeat (44100.0, 2, 120.0, 2);
         bad.setSample (0, 1000, std::numeric_limits<float>::quiet_NaN());
@@ -166,6 +167,67 @@ namespace
                 for (int i = 0; i < rn.audio->getNumSamples(); ++i)
                     finite = finite && std::isfinite (rn.audio->getSample (ch, i));
         report (finite, "NaN e infinito dentro del archivo: salen limpios");
+    }
+
+    /** El MP3 pone un silencio delante y otro detras. Un pulso en cada negra tiene que caer en su sitio, y el
+        compas tiene que durar lo justo. */
+    void mp3()
+    {
+        std::cout << "\nMP3: los golpes entran a tiempo\n";
+        const juce::File folder (BEATSHUFFLER_TEST_DATA);
+        const Context project { 120.0, 0.0, 4, 4 };
+
+        for (const auto& [name, rate] : std::vector<std::pair<juce::String, int>> { { "pulsos_44k.mp3", 44100 }, { "pulsos_22k.mp3", 22050 } })
+        {
+            juce::MemoryBlock whole;
+            folder.getChildFile (name).loadFileAsData (whole);
+            report (whole.getSize() > 1000, name + ": " + juce::String ((int) whole.getSize()) + " bytes");
+            if (whole.getSize() <= 1000)
+                continue;
+
+            const auto run = [&] (const juce::String& what, const juce::MemoryBlock& data, int beats, int lateBy, const juce::String& fileName = "prueba.mp3")
+            {
+                const auto file = temp.getChildFile (fileName);
+                file.replaceWithData (data.getData(), data.getSize());
+                juce::String source, error;
+                const auto r = loadOk (file, project, source, error);
+                const int beat = rate / 2;
+                int worst = 0;
+                bool ok = error.isEmpty() && r.sampleRate == rate && r.audio->getNumSamples() == beat * 4 * r.bars && r.bars == 1;
+
+                for (int q = 0; ok && q < beats; ++q)
+                {
+                    const float* x = r.audio->getReadPointer (0) + q * beat;
+                    const int peak = (int) (std::max_element (x, x + beat, [] (float a, float b) { return std::abs (a) < std::abs (b); }) - x);
+                    worst = juce::jmax (worst, std::abs (peak - lateBy));
+                    ok = std::abs (x[peak]) > 0.4f;
+                }
+                report (ok && worst <= 3, name + ", " + what + ": " + (error.isNotEmpty() ? error : "se separa " + juce::String (worst) + " muestras de su sitio, " + juce::String (r.bars) + " compas"));
+            };
+
+            run ("entero", whole, 4, 0);
+
+            // Con caratula delante (los bytes de dentro parecen una trama) y la etiqueta antigua detras
+            juce::MemoryBlock tags;
+            const juce::uint8 id3[] = { 'I', 'D', '3', 4, 0, 0, 0, 0, 40, 5 };
+            tags.append (id3, sizeof (id3));
+            for (int i = 0; i < 40 * 128 + 5; ++i)
+                tags.append (i % 2 == 0 ? "\xff" : "\xfb", 1);
+            tags.append (whole.getData(), whole.getSize());
+            tags.append ("TAG", 3);
+            tags.append (juce::MemoryBlock (125, true).getData(), 125);
+            run ("con etiquetas", tags, 4, 0);
+
+            // Sin la trama de datos no se sabe lo que anadio LAME (576) ni la duracion justa: solo se quita lo
+            // del descodificador, y el tempo lo tiene que decir el nombre
+            const auto* d = static_cast<const juce::uint8*> (whole.getData());
+            size_t next = 4;
+            while (next + 2 < whole.getSize() && ! (d[next] == d[0] && d[next + 1] == d[1] && (d[next + 2] & 12) == (d[2] & 12)))
+                ++next;
+            run ("sin el dato de LAME", { d + next, whole.getSize() - next }, 3, 576, "prueba 120 BPM.mp3");
+
+            run ("cortado a tres cuartos", { d, whole.getSize() * 3 / 4 }, 2, 0, "prueba 120 BPM.mp3");
+        }
     }
 
     void names()
@@ -317,6 +379,7 @@ int main (int argc, char* argv[])
 
     formatsAndRates();
     badFiles();
+    mp3();
     names();
     timing();
 

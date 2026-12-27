@@ -312,7 +312,7 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
             add ("Sensibilidad", u8 ("Si faltan hats flojos o notas fantasma, súbela. Si aparecen golpes donde solo hay cola o ruido, bájala. Al soltarla se analiza otra vez y el patrón "
                                      "vuelve al original, así que ajústala antes de editar."),
                  around ({ &sensitivityLabel, &sensitivity, &sensitivityValue }), {}, {}, "50 %.");
-            add ("Un clip en lugar de grabar", u8 ("Suelta un WAV, AIFF, FLAC u OGG en cualquier parte de la ventana. El tempo se lee del nombre («Loop_92.wav»), del propio archivo o del proyecto; "
+            add ("Un clip en lugar de grabar", u8 ("Suelta un WAV, AIFF, FLAC, MP3 u OGG en cualquier parte de la ventana. El tempo se lee del nombre («Loop_92.wav»), del propio archivo o del proyecto; "
                                                    "arriba verás cuál ha usado."), view);
             break;
 

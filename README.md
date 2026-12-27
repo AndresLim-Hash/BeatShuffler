@@ -7,7 +7,7 @@ Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo 
 | Hecho | Pendiente |
 |---|---|
 | Grabación sincronizada de 2, 4, 8 o 16 compases, empezando en el compás | Reentrenar la red HQ con las librerías nuevas |
-| **Soltar un clip de audio** en la ventana, desde el explorador o desde el DAW (WAV, AIFF, FLAC, OGG) | Probar el arrastre desde Ableton |
+| **Soltar un clip de audio** en la ventana, desde el explorador o desde el DAW (WAV, AIFF, FLAC, MP3, OGG) | Probar el arrastre desde Ableton |
 | **IA local** (sin conexión): 23 familias, 21 variantes, acústico/electrónico y descarte de golpes falsos, entrenada con ~63.000 samples | |
 | **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (nuestra red HTDemucs en C++) | |
 | **Stems continuos**: cada instrumento en su pista a lo largo de todo el loop, que suman la grabación | |
@@ -251,7 +251,7 @@ Los kits de percusión (`models/perc_*.flac`) son sonidos del usuario. Están en
 
 ## Cargar un clip sin grabar
 
-Arrastra un archivo de audio a cualquier punto de la ventana (WAV, AIFF, FLAC u OGG, de hasta 10 minutos) y se analiza como una grabación: sustituye lo que hubiera, se guarda con el proyecto y se convierte a la frecuencia del proyecto. Con varios archivos se carga el primero que sirva. Un archivo con más de dos canales usa los dos primeros.
+Arrastra un archivo de audio a cualquier punto de la ventana (WAV, AIFF, FLAC, MP3 u OGG, de hasta 10 minutos) y se analiza como una grabación: sustituye lo que hubiera, se guarda con el proyecto y se convierte a la frecuencia del proyecto. Con varios archivos se carga el primero que sirva. Un archivo con más de dos canales usa los dos primeros.
 
 Del DAW llega el archivo entero: los recortes, el warp y los efectos del clip no se aplican. Para cargar justo lo que suena, consolida o exporta el clip antes.
 

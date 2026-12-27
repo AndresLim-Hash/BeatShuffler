@@ -180,7 +180,8 @@ if(BEATSHUFFLER_BUILD_TESTS)
     # Pruebas: se pasan todas antes de dar una version por buena
     beatshuffler_tool(BeatShufflerTests tests/EngineTest.cpp ENGINE)        # motor sin DAW
     beatshuffler_tool(BeatShufflerHqCheck tests/HqCheck.cpp ENGINE)         # HQ: frecuencias, casos limite, CPU, memoria
-    beatshuffler_tool(BeatShufflerDropCheck tests/DropCheck.cpp ENGINE)     # clips soltados en la ventana
+    beatshuffler_tool(BeatShufflerDropCheck tests/DropCheck.cpp ENGINE      # clips soltados en la ventana
+        DEFINES BEATSHUFFLER_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/datos")
     beatshuffler_tool(BeatShufflerCancelCheck tests/CancelCheck.cpp ENGINE) # un analisis se puede dejar a medias enseguida
     beatshuffler_tool(BeatShufflerUICheck tests/UICheck.cpp UI)             # sesion simulada y capturas PNG
     if(MSVC)
