@@ -14,7 +14,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 
-add_subdirectory(external/JUCE)
+# Otra copia de JUCE sin tocar esta: -DBEATSHUFFLER_JUCE=<carpeta> (para comparar versiones con GoldenCheck)
+set(BEATSHUFFLER_JUCE "${CMAKE_CURRENT_SOURCE_DIR}/external/JUCE" CACHE PATH "Carpeta de JUCE")
+add_subdirectory("${BEATSHUFFLER_JUCE}" "${CMAKE_CURRENT_BINARY_DIR}/external/JUCE")
 # CLAP: JUCE no lo trae. El adaptador de la comunidad (free-audio/clap-juce-extensions 6bde108, con
 # clap 29ffcc2 y clap-helpers a61bcdf, MIT), el mismo de Reanima y apeSCape.
 add_subdirectory(external/clap-juce-extensions EXCLUDE_FROM_ALL)
@@ -41,13 +43,6 @@ juce_add_plugin(BeatShuffler
     VST3_CATEGORIES Fx
     AU_MAIN_TYPE kAudioUnitType_Effect
     COPY_PLUGIN_AFTER_BUILD FALSE)
-
-if(WIN32)
-    # JUCE no rehace las propiedades del archivo (.rc) al cambiar la version: decia 0.1.0 en la 0.16.0
-    get_target_property(generated BeatShuffler JUCE_GENERATED_SOURCES_DIRECTORY)
-    get_target_property(info BeatShuffler JUCE_INFO_FILE)
-    add_custom_command(OUTPUT "${generated}/BeatShuffler_resources.rc" APPEND DEPENDS "${info}")
-endif()
 
 # Motor (sin interfaz): tambien lo usan las pruebas.
 set(BEATSHUFFLER_ENGINE_SOURCES
@@ -207,7 +202,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
         add_custom_command(TARGET ${tool} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/models/adtof_drums.bsnn" "$<TARGET_FILE_DIR:${tool}>/")
     endforeach()
-    foreach(tool BeatShufflerHqCheck BeatShufflerAudioCheck BeatShufflerUICheck BeatShufflerCancelCheck)
+    foreach(tool BeatShufflerHqCheck BeatShufflerAudioCheck BeatShufflerUICheck BeatShufflerCancelCheck BeatShufflerGoldenCheck)
         if(TARGET ${tool} AND BEATSHUFFLER_RESOURCES)
             add_custom_command(TARGET ${tool} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BEATSHUFFLER_RESOURCES} "$<TARGET_FILE_DIR:${tool}>/")

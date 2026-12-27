@@ -2,6 +2,10 @@
 // Se guarda antes de una limpieza y se compara despues: una limpieza no puede cambiar ninguna huella.
 //
 //   BeatShufflerGoldenCheck <salida.txt> <carpeta para el audio> <audio 1> [audio 2...]
+//
+// Y para cambiar de JUCE (o de compilador), lo que pasa por sus lectores y grabadores:
+//   BeatShufflerGoldenCheck --proyectos <salida.txt> <carpeta>      abre los .proyecto que otra version dejo ahi
+//   BeatShufflerGoldenCheck --clips <salida.txt> <carpeta> <archivo...>   clips soltados: WAV, FLAC, MP3...
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "dsp/AudioFileLoader.h"
@@ -62,12 +66,111 @@ namespace
         }
     }
 
+    juce::String hashOf (const juce::File& file)
+    {
+        juce::MemoryBlock data;
+        file.loadFileAsData (data);
+        Hash h;
+        h.bytes (data.getData(), data.getSize());
+        return h.text() + " (" + juce::String ((juce::int64) data.getSize()) + " bytes)";
+    }
+
+    /** Todo lo que se oye de una sesion: su audio, sus capas, sus golpes y el patron renderizado. */
+    juce::String soundOf (const bs::Session& session)
+    {
+        Hash audio, layers, pattern, render;
+        audio.audio (*session.recording.audio);
+        if (session.recording.layers != nullptr)
+            layers.audio (*session.recording.layers);
+        addPattern (pattern, session.pattern);
+        render.audio (bs::Exporter::render (session, {}));
+        return "audio " + audio.text() + " capas " + layers.text() + " golpes " + hashOf (session.slices)
+               + " patron " + pattern.text() + " render " + render.text();
+    }
+
     void saveRaw (const juce::AudioBuffer<float>& audio, const juce::File& file)
     {
         file.deleteFile();
         juce::FileOutputStream out (file);
         for (int ch = 0; ch < audio.getNumChannels(); ++ch)
             out.write (audio.getReadPointer (ch), sizeof (float) * (size_t) audio.getNumSamples());
+    }
+
+    /** Los toms y la percusion que se anaden, de cada kit: los sampleados se leen de un FLAC. */
+    void addedKits (std::ofstream& out, const bs::Session& session)
+    {
+        for (int tom = 0; tom < (int) bs::TomSource::Count; ++tom)
+            for (int perc = 0; perc < (int) bs::PercSource::Count; ++perc)
+                if (tom == 0 || perc == 0)
+                {
+                    auto with = session;
+                    if (! bs::isPercSourceAvailable ((bs::PercSource) perc))
+                    {
+                        out << "  FALTA el kit " << bs::getPercSourceName ((bs::PercSource) perc) << "\n";
+                        continue;
+                    }
+                    bs::AddedKit::attach (with, (bs::TomSource) tom, (bs::PercSource) perc);
+                    Hash h;
+                    if (with.recording.layers != nullptr)
+                        h.audio (*with.recording.layers);
+                    out << "  kit " << tom << "/" << perc << " " << h.text() << " " << hashOf (with.slices) << "\n";
+                }
+    }
+
+    /** El proyecto como lo guarda el DAW (audio en FLAC), lo que se exporta y lo que se vuelve a abrir. */
+    void savedFiles (std::ofstream& out, const bs::Session& session, const juce::File& base)
+    {
+        const auto project = base.withFileExtension ("proyecto"), wav = base.withFileExtension ("wav"), midi = base.withFileExtension ("mid");
+        for (const auto& f : { project, wav, midi })
+            f.deleteFile();
+        {
+            juce::FileOutputStream stream (project);
+            bs::SessionIO::toValueTree (session).writeToStream (stream);
+        }
+        bs::Exporter::writeWav (bs::Exporter::render (session, {}), session.recording.sampleRate, wav);
+        bs::Exporter::writeMidi (bs::Exporter::buildMidi (session, {}, false), midi);
+
+        juce::FileInputStream stream (project);
+        bs::Session again;
+        out << "  proyecto " << (bs::SessionIO::fromValueTree (juce::ValueTree::readFromStream (stream), again) ? soundOf (again) : juce::String ("NO SE ABRE")) << "\n"
+            << "  wav " << hashOf (wav) << " midi " << hashOf (midi) << "\n";
+    }
+
+    int openProjects (std::ofstream& out, const juce::File& folder)
+    {
+        auto files = folder.findChildFiles (juce::File::findFiles, false, "*.proyecto");
+        files.sort();
+        for (const auto& file : files)
+        {
+            juce::FileInputStream stream (file);
+            bs::Session session;
+            const bool opened = bs::SessionIO::fromValueTree (juce::ValueTree::readFromStream (stream), session);
+            out << file.getFileName() << " " << (opened ? soundOf (session) : juce::String ("NO SE ABRE")) << "\n";
+        }
+        std::cout << files.size() << " proyectos" << std::endl;
+        return files.isEmpty() ? 1 : 0;
+    }
+
+    int openClips (std::ofstream& out, const juce::File& folder, const juce::StringArray& paths)
+    {
+        for (const auto& path : paths)
+        {
+            const juce::File file (path);
+            bs::Recording recording;
+            juce::String tempoSource;
+            const auto error = bs::AudioFileLoader::load (file, {}, recording, tempoSource);
+            out << file.getFileName() << " ";
+            if (error.isNotEmpty())
+            {
+                out << "ERROR " << error << "\n";
+                continue;
+            }
+            Hash h;
+            h.audio (*recording.audio);
+            out << recording.bpm << " BPM, " << recording.bars << " compases, " << recording.audio->getNumSamples() << " muestras, " << h.text() << "\n";
+            saveRaw (*recording.audio, folder.getChildFile (file.getFileName() + ".raw"));
+        }
+        return 0;
     }
 }
 
@@ -77,6 +180,18 @@ int main (int argc, char* argv[])
     {
         std::cout << "Uso: BeatShufflerGoldenCheck <salida.txt> <carpeta para el audio> <audio 1> [audio 2...]" << std::endl;
         return 2;
+    }
+
+    const juce::String first (argv[1]);
+    if (first == "--proyectos" || first == "--clips")
+    {
+        std::ofstream list (argv[2]);
+        const juce::File folder (juce::String::fromUTF8 (argv[3]));
+        folder.createDirectory();
+        juce::StringArray files;
+        for (int a = 4; a < argc; ++a)
+            files.add (juce::String::fromUTF8 (argv[a]));
+        return first == "--clips" ? openClips (list, folder, files) : openProjects (list, folder);
     }
 
     std::ofstream out (argv[1]);
@@ -120,6 +235,8 @@ int main (int argc, char* argv[])
                 session.recording.layers = result.layers;
                 session.slices = std::move (result.slices);
                 session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
+                if (mode == bs::SeparationMode::Fast && sensitivity == 0.5f)
+                    addedKits (out, session);
                 bs::AddedKit::attach (session, bs::TomSource::Made, bs::PercSource::Made);
 
                 Hash original;
@@ -154,6 +271,7 @@ int main (int argc, char* argv[])
                 generated.audio (render);
                 out << "  render de un fill " << generated.text() << "\n";
                 saveRaw (render, audioFolder.getChildFile (name + "_" + juce::String ((int) mode) + ".raw"));
+                savedFiles (out, session, audioFolder.getChildFile (name + "_" + juce::String ((int) mode)));
             }
 
         out.flush();
