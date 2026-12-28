@@ -266,7 +266,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     for (int f = 0; f < (int) bs::FillLength::Count; ++f)
         fillBox.addItem (bs::getFillLengthName ((bs::FillLength) f), f + 1);
-    fillBox.setTooltip (u8 ("Lo que dura el fill, contado desde el final de la zona (o del loop) hacia atrás. Solo actúa en el modo Fill."));
+    fillBox.setTooltip (u8 ("Lo que dura el fill, contado desde el final de la zona (o del loop) hacia atrás. Actúa en el modo Fill y en «Fill de sección»."));
     fillBox.onChange = [this] { changeGenerator ([this] (auto& s) { s.fillLength = (bs::FillLength) (fillBox.getSelectedId() - 1); }); };
     addAndMakeVisible (fillBox);
     setUpLabel (fillLabel, u8 ("Duración del fill"));
@@ -402,6 +402,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
 
     liveClipButton.onClick = [this] { loadLiveClip(); };
     sendLiveButton.onClick = [this] { sendMidiToLive(); };
+    sectionFillButton.onClick = [this] { processor.setSectionFills (! processor.getSectionFills()); updateGeneratorControls(); updateLive(); };
+    addChildComponent (sectionFillButton);
     addChildComponent (liveClipButton);
     addChildComponent (sendLiveButton);
 
@@ -415,7 +417,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
              { &separationButtons[0], "separar" }, { &listenPattern, "escuchar" }, { &outputKnob, "salida" },
              { &dice, "dado" }, { &modeButtons[0], "modo" }, { &styleBox, "genero" }, { &intensity, "intensidad" },
              { &fillBox, "fill" }, { &tomBox, "toms" }, { &percBox, "percusion" }, { &candidatesBar, "propuestas" },
-             { &evolveButton, "evolucionar" }, { &evolveBox, "cada" },
+             { &evolveButton, "evolucionar" }, { &evolveBox, "cada" }, { &sectionFillButton, "fill-de-seccion" },
              { &viewWave, "onda" }, { &viewLanes, "carriles" }, { &gridBox, "rejilla" }, { &swing, "swing" },
              { &undoButton, "deshacer" }, { &originalButton, "original" }, { &zoneLabel, "zona" }, { &patternView, "patron" }, { &legend, "instrumentos" },
              { &dragAudio, "audio" }, { &dragMidi, "midi" }, { &dragOrigMidi, "midi-original" }, { &dragStems, "stems" },
@@ -503,6 +505,7 @@ void BeatShufflerMainView::applyColours()
     for (auto* b : { &listenPattern, &listenInput })   tint (*b, sectionColour (Section::Listen));
     for (auto* b : { &viewWave, &viewLanes })          tint (*b, sectionColour (Section::Pattern));
     tint (evolveButton, sectionColour (Section::Live));
+    tint (sectionFillButton, sectionColour (Section::Live));
 
     sensitivity.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Record));
     outputKnob.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Listen));
@@ -631,6 +634,29 @@ void BeatShufflerMainView::updateLive()
         liveClipButton.setVisible (! liveClipButton.isVisible());
         sendLiveButton.setVisible (liveClipButton.isVisible());
         resized();
+    }
+
+    // Encendido se queda aunque MASTER LINK no este: suena con los localizadores guardados y se tiene que poder apagar
+    const bool fills = processor.getSectionFills();
+    if (sectionFillButton.isVisible() != (connected || fills))
+        sectionFillButton.setVisible (! sectionFillButton.isVisible());
+    if (sectionFillButton.isVisible())
+    {
+        sectionFillButton.setToggleState (fills, juce::dontSendNotification);
+
+        const auto& sections = processor.getSections();
+        juce::String now;
+        if (fills && processor.areSectionFillsPaused())
+            now = u8 (" Ahora espera: suenan clips de la vista Session.");
+        else if (fills && sections.empty())
+            now = u8 (" Ahora no hay ninguno: crea localizadores en el Arrangement.");
+        else if (fills)
+        {
+            const auto next = std::find_if (sections.begin(), sections.end(), [host = processor.getHostPpq()] (const auto& s) { return s.beat > host; });
+            now = next == sections.end() ? u8 (" Ya no queda ninguno por delante.")
+                                         : " El siguiente: " + (next->name.isNotEmpty() ? next->name.substring (0, 40) : juce::String ("sin nombre")) + ".";
+        }
+        sectionFillButton.setTooltip (u8 ("Un fill justo antes de cada localizador del Arrangement de Live, con el género, la intensidad y la duración de fill del dado. Tu patrón no cambia.") + now);
     }
 
     if (liveClipButton.isVisible())
@@ -774,7 +800,7 @@ void BeatShufflerMainView::updateGeneratorControls()
     intensity.setValue (s.intensity, juce::dontSendNotification);
     intensityValue.setText (percent (s.intensity), juce::dontSendNotification);
     fillBox.setSelectedId ((int) s.fillLength + 1, juce::dontSendNotification);
-    fillBox.setEnabled (s.mode == bs::GenMode::Fill);
+    fillBox.setEnabled (s.mode == bs::GenMode::Fill || processor.getSectionFills());
     tomBox.setSelectedId ((int) processor.getTomSource() + 1, juce::dontSendNotification);
     tomBox.setEnabled (s.mode != bs::GenMode::Chaos && ! processor.hasRecordedToms());   // las variaciones tambien llevan fills
     percBox.setSelectedId ((int) processor.getPercSource() + 1, juce::dontSendNotification);
@@ -1234,6 +1260,9 @@ void BeatShufflerMainView::resized()
 
     // En directo
     {
+        const auto title = besideTitle (Section::Live, sectionArea (Section::Live).withHeight (titleHeight).withTrimmedTop (4).withTrimmedRight (12), 110);
+        sectionFillButton.setBounds (title.withTrimmedLeft (juce::jmax (0, title.getWidth() - 120)).withHeight (22));
+
         auto r = inside (Section::Live);
         evolveButton.setBounds (captioned (r, r.getWidth() / 2, evolveLabel).reduced (2, 0));
         evolveBox.setBounds (captioned (r, r.getWidth(), evolveBoxLabel).reduced (2, 0));

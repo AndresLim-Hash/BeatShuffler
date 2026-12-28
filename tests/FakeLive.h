@@ -46,6 +46,20 @@ struct FakeLive
                             .i (warped ? 1 : 0).f ((float) start).f ((float) end).f ((float) bpm).f (0.0f).send (link);
     }
 
+    /** Los localizadores del Arrangement */
+    void locators (const std::vector<std::pair<double, std::string>>& list)
+    {
+        Message m ("/ml/sections");
+        m.i (++revision).i (0).i ((int) list.size()).i (0);
+        for (const auto& [beat, name] : list)
+            m.f ((float) beat).s (name);
+        m.send (link);
+    }
+    int revision = 0;
+
+    /** La escena que suena, o -1 */
+    void scene (int index) { Message ("/ml/scene").i (index).s (index < 0 ? "" : "Estrofa").send (link); }
+
     /** Recoge las ordenes que han llegado y contesta. */
     void serve()
     {

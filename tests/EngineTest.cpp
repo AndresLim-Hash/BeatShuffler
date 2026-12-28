@@ -1040,6 +1040,60 @@ int main()
 
         check (std::abs (before - 0.5f) < 1.0e-3f && std::abs (after + 0.25f) < 1.0e-3f && p.getQueuedSwitchCount() == 1,
                "el patron en cola entra justo en el compas 3 (ppq 8)");
+
+        // Fills en su sitio de la cancion: el patron vale 0,5 y el fill -0,25
+        const auto base = make (0), fill = make ((juce::int64) spq);
+        const auto plan = std::make_shared<FillPlan>();
+        plan->fills.push_back ({ fill, 5.94, 7.1 });
+        plan->fills.push_back ({ fill, 15.94, 17.1 });
+
+        const auto play = [&] (std::shared_ptr<const FillPlan> fills, int size, double from, double to, bool queue = false)
+        {
+            PatternPlayer q;
+            q.prepare (sr);
+            q.setSnapshot (base);
+            q.setFills (fills);
+            if (queue)
+                q.queueSnapshot (fill, 8.0);
+            std::vector<float> out;
+            juce::AudioBuffer<float> block (1, size);
+            const auto start = (juce::int64) std::llround (from * spq);
+            for (juce::int64 at = start; at < (juce::int64) (to * spq); at += size)
+            {
+                block.clear();
+                q.process (block, makePosition (at, true), true);
+                out.insert (out.end(), block.getReadPointer (0), block.getReadPointer (0) + size);
+            }
+            return out;
+        };
+        const auto valueAt = [&] (const std::vector<float>& a, double q) { return a[(size_t) std::llround (q * spq)]; };
+        const auto isFill = [&] (const std::vector<float>& a, double q) { return std::abs (valueAt (a, q) + 0.25f) < 1.0e-3f; };
+
+        const auto small = play (plan, 64, 0.0, 20.0), big = play (plan, 4096, 0.0, 20.0);
+        bool right = true;
+        for (int q = 0; q < 20; ++q)
+            right = right && isFill (small, q + 0.2) == (q == 6 || q == 7 || q == 16 || q == 17);
+        check (right, "los fills suenan solo en su sitio, y luego vuelve el patron");
+        float apart = 0.0f;
+        for (size_t i = 0; i < (size_t) (19.0 * spq); ++i)
+            apart = juce::jmax (apart, std::abs (small[i] - big[i]));
+        check (apart < 1.0e-6f, "y en la misma muestra con bloques de 64 y de 4096");
+
+        const auto same = std::make_shared<FillPlan>();
+        same->fills.push_back ({ make (0), 5.3, 9.77 });
+        check (play (same, 333, 0.0, 20.0) == play (nullptr, 333, 0.0, 20.0), "un fill igual que el patron no cambia ni una muestra");
+
+        const auto middle = play (plan, 512, 6.2, 8.4);
+        check (isFill (middle, 0.1) && ! isFill (middle, 2.0), "al arrancar en mitad de un fill, suena el fill");
+
+        const auto both = play (plan, 512, 0.0, 12.0, true);
+        check (! isFill (both, 5.2) && isFill (both, 6.2) && isFill (both, 9.2), "un cambio en cola y un fill no se estorban");
+
+        auto foreign = std::make_shared<PlaybackSnapshot> (*fill);
+        foreign->audio = std::make_shared<juce::AudioBuffer<float>> (*audio);
+        const auto old = std::make_shared<FillPlan>();
+        old->fills.push_back ({ foreign, 5.94, 7.1 });
+        check (play (old, 512, 0.0, 12.0) == play (nullptr, 512, 0.0, 12.0), "un fill de otra grabacion no suena");
     }
 
     // --- 9. Sin clics -----------------------------------------------------------

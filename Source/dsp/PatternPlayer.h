@@ -42,6 +42,18 @@ struct PlaybackSnapshot
     std::vector<PatternEvent> events;   // ordenados por ppq
 };
 
+/** Fills que suenan en un sitio fijo de la cancion en vez del patron. Ordenados y sin pisarse; from y to, en
+    negras del DAW. Un fill solo entra si es de la misma grabacion que el patron que suena. */
+struct FillPlan
+{
+    struct Fill
+    {
+        std::shared_ptr<const PlaybackSnapshot> snapshot;
+        double from = 0.0, to = 0.0;
+    };
+    std::vector<Fill> fills;
+};
+
 /** Filtro para leer audio a otra frecuencia de muestreo (un proyecto abierto a otra frecuencia). Una sinc
     con ventana de Kaiser, centrada en la posicion que se lee: no retrasa el audio ni cambia su fase. */
 class SincKernel
@@ -79,6 +91,8 @@ public:
     /** Cambia el patron cuando el DAW llegue a hostPpq (inicio de un compas),
         sin cortar lo que esta sonando. nullptr anula el cambio en cola. */
     void queueSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot, double hostPpq);
+    /** Fills en posiciones de la cancion (nullptr los quita). No cambia el patron ni lo que esta en cola. */
+    void setFills (std::shared_ptr<const FillPlan>);
     /** Cuantos cambios en cola se han aplicado ya (para que la interfaz se entere). */
     int getQueuedSwitchCount() const noexcept               { return queuedSwitches.load(); }
     /** Ultima posicion del DAW en negras, o negativa si esta parado. */
@@ -137,8 +151,12 @@ private:
     void startVoice (juce::int64 srcStart, juce::int64 srcLength, double offsetIntoSlice, int delay, float gain,
                      int chokeGroup = 0, int tag = -1, int source = 0, int fadeIn = 0, int fadeOut = 0, int attack = 0,
                      double between = 0.0) noexcept;
-    void triggerRange (double from, double to, double hostSamplesPerQuarter) noexcept;
-    void chase (double loopPos, double hostSamplesPerQuarter) noexcept;
+    /** El bloque entero, cambiando entre el patron y los fills en su muestra exacta. */
+    void triggerBlock (double from, double quarters, double ppq, double hostSamplesPerQuarter) noexcept;
+    void triggerRange (const PlaybackSnapshot&, double from, double to, double hostSamplesPerQuarter, double firstDelay) noexcept;
+    void chase (const PlaybackSnapshot&, double loopPos, double hostSamplesPerQuarter) noexcept;
+    /** El primer fill que acaba despues de ppq, o nullptr. */
+    const FillPlan::Fill* nextFill (double ppq) const noexcept;
     void killAllVoices() noexcept;
     void renderVoices (juce::AudioBuffer<float>& output) noexcept;
     void renderVoice (Voice&, juce::AudioBuffer<float>& output) noexcept;
@@ -151,9 +169,12 @@ private:
     std::shared_ptr<const PlaybackSnapshot> pendingQueued;
     double pendingQueuedPpq = 0.0;
     bool pendingQueuedValid = false;
+    std::shared_ptr<const FillPlan> pendingFills;
+    bool pendingFillsValid = false;
     std::atomic<int> queuedSwitches { 0 };
     std::atomic<double> hostPpq { -1.0 };
     std::vector<std::shared_ptr<const PlaybackSnapshot>> keepAlive;   // solo hilo de mensajes
+    std::vector<std::shared_ptr<const FillPlan>> keepFills;
     std::atomic<bool> hasSnapshot { false };
     std::atomic<double> loopPosition { -1.0 };
     std::atomic<juce::int64> auditionStart { 0 }, auditionLength { 0 };
@@ -168,6 +189,7 @@ private:
     std::shared_ptr<const PlaybackSnapshot> previous;   // mantiene vivo el audio de voces que aun suenan
     std::shared_ptr<const PlaybackSnapshot> queued;     // espera a queuedAt para entrar
     double queuedAt = 0.0;
+    std::shared_ptr<const FillPlan> fills;
     std::array<Voice, 64> voices;
     double hostSampleRate = 44100.0;
     double srcStep = 1.0;

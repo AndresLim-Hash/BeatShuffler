@@ -106,6 +106,20 @@ void PatternPlayer::queueSnapshot (std::shared_ptr<const PlaybackSnapshot> snaps
     collectGarbage();
 }
 
+void PatternPlayer::setFills (std::shared_ptr<const FillPlan> plan)
+{
+    if (plan != nullptr)
+        keepFills.push_back (plan);
+
+    {
+        const juce::SpinLock::ScopedLockType lock (pendingLock);
+        pendingFills = std::move (plan);
+        pendingFillsValid = true;
+    }
+
+    collectGarbage();
+}
+
 void PatternPlayer::chooseKernel (double sourceSampleRate)
 {
     const juce::ScopedLock lock (kernelLock);
@@ -131,6 +145,9 @@ void PatternPlayer::collectGarbage()
     keepAlive.erase (std::remove_if (keepAlive.begin(), keepAlive.end(),
                                      [] (const auto& s) { return s.use_count() == 1; }),
                      keepAlive.end());
+    keepFills.erase (std::remove_if (keepFills.begin(), keepFills.end(),
+                                     [] (const auto& p) { return p.use_count() == 1; }),
+                     keepFills.end());
 }
 
 void PatternPlayer::audition (juce::int64 srcStart, juce::int64 srcLength, int source)
@@ -191,6 +208,13 @@ void PatternPlayer::process (juce::AudioBuffer<float>& output,
             queuedAt = pendingQueuedPpq;
             pendingQueued = nullptr;
             pendingQueuedValid = false;
+        }
+
+        if (lock.isLocked() && pendingFillsValid)
+        {
+            fills = std::move (pendingFills);
+            pendingFills = nullptr;
+            pendingFillsValid = false;
         }
     }
 
@@ -264,7 +288,8 @@ void PatternPlayer::process (juce::AudioBuffer<float>& output,
             killAllVoices();
 
         needsRechase = false;
-        chase (loopPos, hostSamplesPerQuarter);
+        const auto* fill = nextFill (ppq);
+        chase (fill != nullptr && fill->from <= ppq ? *fill->snapshot : *current, loopPos, hostSamplesPerQuarter);
         nextLoopPos = -1.0;
     }
 
@@ -282,7 +307,7 @@ void PatternPlayer::process (juce::AudioBuffer<float>& output,
             from = nextLoopPos;
     }
 
-    triggerRange (from, from + blockQuarters, hostSamplesPerQuarter);
+    triggerBlock (from, blockQuarters, ppq, hostSamplesPerQuarter);
     nextLoopPos = std::fmod (from + blockQuarters, loopLength);
 
     expectedPpq = ppq + blockQuarters;
@@ -293,10 +318,43 @@ void PatternPlayer::process (juce::AudioBuffer<float>& output,
 }
 
 //==============================================================================
-void PatternPlayer::triggerRange (double from, double to, double hostSamplesPerQuarter) noexcept
+const FillPlan::Fill* PatternPlayer::nextFill (double ppq) const noexcept
 {
-    const auto& events = current->events;
+    if (fills == nullptr || current == nullptr)
+        return nullptr;
+
+    const auto& list = fills->fills;
+    auto it = std::upper_bound (list.begin(), list.end(), ppq, [] (double v, const FillPlan::Fill& f) { return v < f.to; });
+
+    // Los de otra grabacion se saltan: las voces leen el audio del patron actual
+    while (it != list.end() && (it->snapshot->audio != current->audio || it->snapshot->layers != current->layers))
+        ++it;
+    return it != list.end() ? &*it : nullptr;
+}
+
+void PatternPlayer::triggerBlock (double from, double quarters, double ppq, double hostSamplesPerQuarter) noexcept
+{
     const double loopLength = current->loopLengthQuarters;
+
+    for (double done = 0.0; done < quarters;)
+    {
+        const auto* fill = nextFill (ppq + done);
+        const bool inside = fill != nullptr && fill->from <= ppq + done;
+        const double end = fill == nullptr ? quarters : juce::jmin (quarters, (inside ? fill->to : fill->from) - ppq);
+
+        const double start = done > 0.0 ? std::fmod (from + done, loopLength) : from;
+        triggerRange (inside ? *fill->snapshot : *current, start, start + (end - done), hostSamplesPerQuarter, done * hostSamplesPerQuarter);
+
+        if (end <= done)      // redondeo: nunca se queda dando vueltas
+            break;
+        done = end;
+    }
+}
+
+void PatternPlayer::triggerRange (const PlaybackSnapshot& pattern, double from, double to, double hostSamplesPerQuarter, double firstDelay) noexcept
+{
+    const auto& events = pattern.events;
+    const double loopLength = pattern.loopLengthQuarters;
 
     auto triggerSegment = [&] (double a, double b, double delayBase)
     {
@@ -317,21 +375,21 @@ void PatternPlayer::triggerRange (double from, double to, double hostSamplesPerQ
 
     if (to <= loopLength)
     {
-        triggerSegment (from, to, 0.0);
+        triggerSegment (from, to, firstDelay);
     }
     else
     {
-        triggerSegment (from, loopLength, 0.0);
-        triggerSegment (0.0, to - loopLength, (loopLength - from) * hostSamplesPerQuarter);
+        triggerSegment (from, loopLength, firstDelay);
+        triggerSegment (0.0, to - loopLength, firstDelay + (loopLength - from) * hostSamplesPerQuarter);
     }
 }
 
-void PatternPlayer::chase (double loopPos, double hostSamplesPerQuarter) noexcept
+void PatternPlayer::chase (const PlaybackSnapshot& pattern, double loopPos, double hostSamplesPerQuarter) noexcept
 {
     // Al arrancar a mitad de un golpe, lo hacemos sonar desde donde toca.
-    const double loopLength = current->loopLengthQuarters;
+    const double loopLength = pattern.loopLengthQuarters;
 
-    for (const auto& e : current->events)
+    for (const auto& e : pattern.events)
     {
         for (const double eventPos : { e.ppq, e.ppq - loopLength })
         {

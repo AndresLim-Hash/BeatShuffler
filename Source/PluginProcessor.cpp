@@ -28,6 +28,12 @@ namespace
     const juce::Identifier outputId      { "output" };
     const juce::Identifier tourId        { "tourShown" };
     const juce::Identifier percSourceId  { "percSource" };
+    const juce::Identifier sectionFillsId { "sectionFills" };
+    const juce::Identifier fillSeedId    { "sectionFillSeed" };
+    const juce::Identifier sectionsId    { "Sections" };
+    const juce::Identifier sectionId     { "Section" };
+    const juce::Identifier beatId        { "beat" };
+    const juce::Identifier nameId        { "name" };
 
     constexpr float silenceDb = -60.0f, loudestDb = 6.0f;
 
@@ -616,6 +622,8 @@ void BeatShufflerProcessor::setGeneratorSettings (const bs::GeneratorSettings& s
         stopEvolving();
     else if (evolving)
         queueNextEvolution();   // nuevos ajustes: la siguiente variacion ya los usa
+
+    fillsStale = true;
 }
 
 void BeatShufflerProcessor::toggleLock (bs::DrumClass c)
@@ -775,6 +783,7 @@ void BeatShufflerProcessor::updateEvolution()
         {
             session.pattern = evolveQueued;
             ++evolveGeneration;
+            fillsStale = true;
             ++sessionVersion;
         }
 
@@ -792,6 +801,171 @@ void BeatShufflerProcessor::updateEvolution()
 
     if (! evolveHasQueued || host < evolveQueuedAt - period - 0.5 || host > evolveQueuedAt + 0.5)
         queueNextEvolution();
+}
+
+//==============================================================================
+// Fill antes de cada seccion: los localizadores de Live se saben de antemano, asi que los fills se preparan todos
+// (unos pocos en cada vuelta del temporizador, empezando por el que viene) y el reproductor los cambia solo. Asi
+// llegan a tiempo tambien al exportar la cancion, que va mas deprisa que el temporizador.
+
+void BeatShufflerProcessor::setSectionFills (bool shouldFill)
+{
+    if (shouldFill == sectionFills)
+        return;
+
+    sectionFills = shouldFill;
+    fillSeed = (juce::uint32) seedSource.nextInt();
+    fillPlan.clear();
+    fillsToMake.clear();
+    fillsStale = true;
+    sectionTicks = emptyReads = 0;
+    ++sessionVersion;
+    updateSectionFills();
+}
+
+void BeatShufflerProcessor::readSections()
+{
+    auto& live = link();
+    if (! live.alive())
+        return;     // Live calla mientras exporta: valen los ultimos
+
+    const auto info = live.info();
+    if (sessionPlaying != (info.scene >= 0))
+    {
+        sessionPlaying = ! sessionPlaying;
+        publishFills();
+    }
+
+    std::vector<SectionMark> now;
+    for (const auto& l : info.locators)
+        if (l.beat > 0.01)
+            now.push_back ({ l.beat, juce::String::fromUTF8 (l.name.c_str()).trim() });
+    std::stable_sort (now.begin(), now.end(), [] (const auto& a, const auto& b) { return a.beat < b.beat; });
+    now.erase (std::unique (now.begin(), now.end(), [] (const auto& a, const auto& b) { return b.beat - a.beat < 0.01; }), now.end());
+
+    // Al conectar, la lista tarda un momento: no se dan por borrados hasta pasados 2 segundos
+    emptyReads = info.locators.empty() ? emptyReads + 1 : 0;
+    if (info.locators.empty() && emptyReads < 10)
+        return;
+
+    const bool moved = now.size() != sections.size()
+                    || ! std::equal (now.begin(), now.end(), sections.begin(), [] (const auto& a, const auto& b) { return std::abs (a.beat - b.beat) < 1.0e-6; });
+    sections = std::move (now);
+    fillsStale = fillsStale || moved;
+}
+
+void BeatShufflerProcessor::updateSectionFills()
+{
+    if (! sectionFills)
+    {
+        if (fillsPublished)
+            publishFills();
+        return;
+    }
+
+    if (sectionTicks++ % 6 == 0)        // 5 veces por segundo
+        readSections();
+
+    const auto& rec = session.recording;
+    if (! rec.isValid() || session.slices.empty())
+    {
+        fillPlan.clear();
+        fillsToMake.clear();
+        fillsStale = true;
+        if (fillsPublished)
+            publishFills();
+        return;
+    }
+
+    bool changed = false;
+    if (fillsStale)
+    {
+        // Mientras se hacen los nuevos siguen valiendo los anteriores
+        fillsStale = false;
+        changed = true;
+
+        // Un localizador puesto a ojo cae en el tiempo mas cercano: un fill que acaba entre dos tiempos suena a error
+        const double beat = 4.0 / juce::jmax (1, rec.denominator);
+        std::vector<double> targets;
+        for (const auto& s : sections)
+        {
+            const double at = rec.startPpq + std::round ((s.beat - rec.startPpq) / beat) * beat;
+            if (at > 1.0e-6 && (targets.empty() || at > targets.back() + 1.0e-6))
+                targets.push_back (at);
+        }
+
+        fillPlan.erase (std::remove_if (fillPlan.begin(), fillPlan.end(), [&] (const SectionFill& f)
+        {
+            return f.snapshot->audio != rec.audio || f.snapshot->layers != rec.layers
+                || std::none_of (targets.begin(), targets.end(), [&] (double at) { return std::abs (at - f.at) < 1.0e-6; });
+        }), fillPlan.end());
+
+        // Primero el que viene; los que ya han pasado, los ultimos
+        fillsToMake = std::move (targets);
+        const auto next = std::partition_point (fillsToMake.begin(), fillsToMake.end(), [host = player.getHostPpq()] (double at) { return at <= host; });
+        std::rotate (fillsToMake.begin(), next, fillsToMake.end());
+        std::reverse (fillsToMake.begin(), fillsToMake.end());
+    }
+
+    auto settings = genSettings;
+    settings.mode = bs::GenMode::Fill;
+    const double length = rec.lengthInQuarters();
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+
+    while (! fillsToMake.empty() && juce::Time::getMillisecondCounterHiRes() - started < 6.0)
+    {
+        const double at = fillsToMake.back();
+        fillsToMake.pop_back();
+        changed = true;
+
+        // El trozo del loop que suena justo antes del localizador
+        double end = std::fmod (at - rec.startPpq, length);
+        if (end < 0.0)
+            end += length;
+        if (end < 1.0e-6)
+            end = length;
+
+        fillPlan.erase (std::remove_if (fillPlan.begin(), fillPlan.end(), [at] (const auto& f) { return std::abs (f.at - at) < 1.0e-6; }), fillPlan.end());
+
+        const auto zone = bs::PatternGenerator::getTargetZone (session, settings, juce::jmax (0.0, end - rec.quartersPerBar()), end);
+        if (zone.getLength() < 0.25)
+            continue;       // un localizador pegado al principio del loop: no cabe
+
+        const auto seed = fillSeed ^ ((juce::uint32) std::llround (at * 960.0) * 2654435761u);
+        const auto pattern = bs::PatternGenerator::generate (session, session.pattern, settings, zone.getStart(), zone.getEnd(), seed);
+        SectionFill fill { at, zone.getLength(), bs::PatternOps::buildSnapshot (rec, session.slices, pattern, groove, mix) };
+        fillPlan.insert (std::upper_bound (fillPlan.begin(), fillPlan.end(), at, [] (double v, const auto& f) { return v < f.at; }), std::move (fill));
+    }
+
+    if (changed)
+        publishFills();
+}
+
+void BeatShufflerProcessor::publishFills()
+{
+    if (! sectionFills || sessionPlaying || fillPlan.empty())
+    {
+        if (fillsPublished)
+            player.setFills (nullptr);
+        fillsPublished = false;
+        return;
+    }
+
+    // Fuera de su zona un fill es igual que el patron. Entra un pelo antes, para que un golpe tocado con adelanto no
+    // suene dos veces, y sale tras el primer golpe de la seccion, que puede llevar el crash.
+    constexpr double early = 0.06, late = 0.1;
+    auto plan = std::make_shared<bs::FillPlan>();
+    double previousAt = -1.0e9;
+    for (const auto& f : fillPlan)
+    {
+        const double from = juce::jmax (f.at - f.length, previousAt) - early;
+        if (! plan->fills.empty())
+            plan->fills.back().to = juce::jmin (plan->fills.back().to, from);
+        plan->fills.push_back ({ f.snapshot, from, f.at + late });
+        previousAt = f.at;
+    }
+    player.setFills (std::move (plan));
+    fillsPublished = true;
 }
 
 void BeatShufflerProcessor::setGroove (const bs::Groove& g)
@@ -875,6 +1049,7 @@ void BeatShufflerProcessor::timerCallback()
     }
 
     updateEvolution();
+    updateSectionFills();
     player.collectGarbage();
 }
 
@@ -974,6 +1149,8 @@ void BeatShufflerProcessor::rebuildPlayback()
 {
     player.setSnapshot (bs::PatternOps::buildSnapshot (session.recording, session.slices, session.pattern, groove, mix));
 
+    fillsStale = true;
+
     // Un cambio inmediato anula el que estaba en cola: preparar el siguiente.
     if (evolving)
         queueNextEvolution();
@@ -1001,7 +1178,22 @@ void BeatShufflerProcessor::getStateInformation (juce::MemoryBlock& destData)
         .setProperty (tomSourceId, (int) tomSource, nullptr)
         .setProperty (percSourceId, (int) percSource, nullptr)
         .setProperty (outputId, outputLevel->get(), nullptr)
-        .setProperty (tourId, tourShown, nullptr);
+        .setProperty (tourId, tourShown, nullptr)
+        .setProperty (sectionFillsId, sectionFills, nullptr)
+        .setProperty (fillSeedId, (int) fillSeed, nullptr);
+
+    // Los localizadores tambien: el proyecto suena igual aunque MASTER LINK no este
+    if (sectionFills)
+    {
+        juce::ValueTree marks (sectionsId);
+        for (const auto& s : sections)
+        {
+            juce::ValueTree mark (sectionId);
+            mark.setProperty (beatId, s.beat, nullptr).setProperty (nameId, s.name, nullptr);
+            marks.appendChild (mark, nullptr);
+        }
+        tree.appendChild (marks, nullptr);
+    }
 
     tree.appendChild (bs::SessionIO::toValueTree (session), nullptr);
 
@@ -1046,6 +1238,18 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     *outputLevel = juce::jlimit (silenceDb, loudestDb, (float) tree.getProperty (outputId, 0.0f));
     percSource = (bs::PercSource) juce::jlimit (0, (int) bs::PercSource::Count - 1, (int) tree.getProperty (percSourceId, 0));
     genSettings.addedPercussion = percSource != bs::PercSource::Off;
+
+    sectionFills = (bool) tree.getProperty (sectionFillsId, false);
+    fillSeed = (juce::uint32) (int) tree.getProperty (fillSeedId, 1);
+    sections.clear();
+    for (const auto& mark : tree.getChildWithName (sectionsId))
+        if (const double beat = mark.getProperty (beatId, 0.0); std::isfinite (beat) && beat > (sections.empty() ? 0.0 : sections.back().beat))
+            sections.push_back ({ beat, mark.getProperty (nameId).toString() });
+    fillPlan.clear();
+    fillsToMake.clear();
+    fillsStale = true;
+    sessionPlaying = false;
+    sectionTicks = emptyReads = 0;
 
     bs::Session loaded;
 

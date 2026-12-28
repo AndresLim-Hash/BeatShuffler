@@ -149,6 +149,19 @@ public:
     void acceptCandidate();
     void cancelCandidates();
 
+    // --- Fill antes de cada seccion (con MASTER LINK) -------------------------
+    /** Un fill justo antes de cada localizador del Arrangement de Live. Solo cambia lo que suena: ni el patron
+        ni lo que se exporta desde el plugin. Encenderlo da fills nuevos; sin tocar nada son siempre los mismos. */
+    bool getSectionFills() const noexcept                { return sectionFills; }
+    void setSectionFills (bool);
+    struct SectionMark { double beat = 0.0; juce::String name; };
+    const std::vector<SectionMark>& getSections() const noexcept   { return sections; }
+    /** Suenan clips de la vista Session: los localizadores no cuentan. */
+    bool areSectionFillsPaused() const noexcept          { return sessionPlaying; }
+    /** Fills ya preparados (todos, cuando coincide con los localizadores que caben). */
+    int getNumSectionFills() const noexcept              { return (int) fillPlan.size(); }
+    double getHostPpq() const noexcept                   { return player.getHostPpq(); }
+
     /** Numero de variaciones que ha aplicado Evolucionar (para la interfaz). */
     int getEvolveGeneration() const noexcept             { return evolveGeneration; }
 
@@ -189,6 +202,9 @@ private:
     void stopEvolving();
     void queueNextEvolution();
     void updateEvolution();
+    void updateSectionFills();
+    void readSections();
+    void publishFills();
 
     bs::SyncRecorder recorder;
     bs::PatternPlayer player;
@@ -221,6 +237,16 @@ private:
     double evolveQueuedAt = 0.0;
     int lastQueuedSwitches = 0;
     int evolveGeneration = 0;
+
+    bool sectionFills = false, sessionPlaying = false;
+    juce::uint32 fillSeed = 1;
+    std::vector<SectionMark> sections;                      // los ultimos que dijo Live; se guardan con el proyecto
+    struct SectionFill { double at = 0.0, length = 0.0; std::shared_ptr<const bs::PlaybackSnapshot> snapshot; };
+    std::vector<SectionFill> fillPlan;                      // en orden
+    std::vector<double> fillsToMake;                        // el siguiente, al final
+    bool fillsStale = false, fillsPublished = false;
+    int sectionTicks = 0, emptyReads = 0;
+
     std::atomic<double> lastBpm { 120.0 };
     std::atomic<int> lastNumerator { 4 }, lastDenominator { 4 };
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };

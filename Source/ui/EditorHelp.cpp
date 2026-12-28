@@ -174,8 +174,8 @@ void BeatShufflerMainView::startTour (bool automatic)
                        panel (Section::Pattern) });
     steps.push_back ({ "Llevar al DAW", u8 ("Cuatro fichas que se arrastran directamente a una pista. Exportar todo las guarda de una vez en la carpeta que elijas."),
                        panel (Section::Export) });
-    steps.push_back ({ "Con Ableton Live", u8 ("Si pones MASTER LINK en una pista MIDI de tu proyecto, aquí salen dos botones más: «Clip de Live», en Grabar, carga el clip de audio seleccionado; "
-                                               "«MIDI a Live», abajo, crea el clip de tu patrón. Se instala con BeatShuffler: búscalo en el navegador de Live. Necesita Max for Live."),
+    steps.push_back ({ "Con Ableton Live", u8 ("Si pones MASTER LINK en una pista MIDI de tu proyecto, aquí salen tres botones más: «Clip de Live», en Grabar, carga el clip de audio seleccionado; "
+                                               "«Fill de sección», en En directo, pone un fill antes de cada localizador; «MIDI a Live», abajo, crea el clip de tu patrón. Se instala con BeatShuffler: búscalo en el navegador de Live. Necesita Max for Live."),
                        [this] { return liveClipButton.isVisible() ? liveClipButton.getBounds().expanded (4) : sectionArea (Section::Record); } });
     steps.push_back ({ u8 ("Cómo seguir"), u8 ("El botón ? abre este tour, la guía rápida, la guía de cada sección, el modo día y los manuales en PDF. En la rueda dentada está el tamaño de la "
                                                "ventana.\n\nDeja el ratón quieto sobre cualquier control para saber qué hace. Para empezar a hacer música, abre «Guía rápida: tu primer patrón»."),
@@ -364,6 +364,10 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
                  around ({ &evolveLabel, &evolveButton }), u8 ("enciéndelo con el DAW sonando."), u8 ("el dado rueda y el patrón cambia. Deshacer vuelve al que tenías antes de empezar."));
             add (u8 ("Cada cuánto"), u8 ("Pocos compases para que se mueva mucho; dieciséis para que respire."), around ({ &evolveBoxLabel, &evolveBox }), {}, {},
                  u8 ("8 compases con la intensidad al 30 %."));
+            add (u8 ("Fill de sección"), u8 ("Con MASTER LINK en tu proyecto de Ableton Live, aquí sale un botón que pone un fill justo antes de cada localizador del Arrangement. Usa el género, la intensidad y la "
+                                          "duración de fill del dado, y respeta los candados. Solo cambia lo que suena: tu patrón y lo que exportas desde aquí siguen igual."),
+                 [this] { return sectionFillButton.isVisible() ? sectionFillButton.getBounds().expanded (4) : sectionArea (Section::Live); },
+                 u8 ("pon localizadores donde cambia la canción, enciéndelo y dale a Play un compás antes."), u8 ("un fill que lleva a la sección nueva. Apágalo y enciéndelo para que salgan otros."));
             break;
 
         case Section::Pattern:

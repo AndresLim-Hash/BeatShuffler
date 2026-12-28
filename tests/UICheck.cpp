@@ -142,6 +142,7 @@ public:
         else if (part == "toms")      addedToms();
         else if (part == "cerrar")    closing();
         else if (part == "live")      withLive();
+        else if (part == "secciones") sectionFills();
         else                          report (false, "no existe la parte " + part);
         writeSummary();
     }
@@ -426,10 +427,12 @@ private:
                 root()->getGuide().stop();
                 fakeLive = std::make_unique<FakeLive> (processor->link());
                 fakeLive->select (1, "Funk 124", juce::File::getSpecialLocation (juce::File::currentExecutableFile), true, 0.0, 4.0, bpm);
+                fakeLive->locators ({ { 0.0, "Intro" }, { 32.0, "Estribillo" } });
+                processor->setSectionFills (true);
                 break;
             case 13:
                 shot ("live");
-                for (const auto* id : { "clip-de-live", "midi-a-live" })
+                for (const auto* id : { "clip-de-live", "midi-a-live", "fill-de-seccion" })
                     if (auto* c = root()->findChildWithID (id))
                         places->setProperty (id, juce::Array<juce::var> { c->getX(), c->getY(), c->getWidth(), c->getHeight() });
                 outDir.getChildFile ("controles.json").replaceWithText (juce::JSON::toString (juce::var (places.get())), false, false, "\n");
@@ -895,7 +898,7 @@ private:
                 // Nada se pisa ni se corta, de la ventana mas pequena a la mas grande
                 for (const int percent : { 60, 69, 75, 100, 150 })
                     layoutCheck (percent);
-                fakeLive = std::make_unique<FakeLive> (processor->link());      // y con los dos botones de Live, hasta el final
+                fakeLive = std::make_unique<FakeLive> (processor->link());      // y con los tres botones de Live, hasta el final
                 for (const int percent : { 60, 69, 75, 100, 150 })
                     layoutCheck (percent);
                 fakeLive->hello();
@@ -1858,6 +1861,166 @@ private:
         report (waitFor ([&] { return ! load->isVisible() && ! send->isVisible(); }, 6.0) && view.findChildWithID ("audio")->getBounds() == chip, "al quitar MASTER LINK los botones se van y todo vuelve a su sitio");
     }
 
+    /** Fill antes de cada localizador, con un MASTER LINK simulado y comparando el audio con el del patron solo. */
+    void sectionFills()
+    {
+        const auto file = outDir.getChildFile ("secciones.wav");
+        file.deleteFile();
+        {
+            const auto samples = makeSong (4);
+            const int length = (int) std::llround (4 * 4 * spq);
+            juce::AudioBuffer<float> audio (2, length);
+            for (int ch = 0; ch < 2; ++ch)
+                audio.copyFrom (ch, 0, samples.data(), length);
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24))
+                ->writeFromAudioSampleBuffer (audio, 0, length);
+        }
+
+        FakePlayHead head;
+        head.playing = false;
+        auto plugin = std::make_unique<BeatShufflerProcessor>();
+        plugin->setPlayHead (&head);
+        plugin->setPlayConfigDetails (2, 2, sr, blockSize);
+        plugin->prepareToPlay (sr, blockSize);
+        std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
+        auto& view = dynamic_cast<BeatShufflerEditor&> (*window).getMainView();
+        auto* button = dynamic_cast<juce::Button*> (view.findChildWithID ("fill-de-seccion"));
+        pump (300);
+        report (button != nullptr && ! button->isVisible() && ! plugin->getSectionFills(), "sin MASTER LINK, Fill de sección no sale y esta apagado");
+
+        // Un tramo de cancion, como lo pide el DAW
+        const auto render = [&] (BeatShufflerProcessor& p, double from, double to)
+        {
+            std::vector<float> out;
+            juce::AudioBuffer<float> block (2, blockSize);
+            juce::MidiBuffer midi;
+            head.playing = false;
+            for (int i = 0; i < 40; ++i) { block.clear(); p.processBlock (block, midi); }
+            head.playing = true;
+            for (auto at = (juce::int64) std::llround (from * spq); at < (juce::int64) (to * spq); at += blockSize)
+            {
+                head.samplePos = at;
+                block.clear();
+                p.processBlock (block, midi);
+                out.insert (out.end(), block.getReadPointer (0), block.getReadPointer (0) + blockSize);
+            }
+            head.playing = false;
+            block.clear();
+            p.processBlock (block, midi);
+            return out;
+        };
+        const auto differs = [] (const std::vector<float>& a, const std::vector<float>& b, double from, double to)
+        {
+            double most = 0.0;
+            for (auto i = (size_t) std::llround (from * spq); i < juce::jmin (a.size(), b.size(), (size_t) std::llround (to * spq)); ++i)
+                most = juce::jmax (most, (double) std::abs (a[i] - b[i]));
+            return most;
+        };
+
+        FakeLive live (plugin->link());
+        const auto until = [&] (const std::function<bool()>& done, double seconds)
+        {
+            int n = 0;
+            return waitFor ([&] { if (n++ % 40 == 0) live.hello(); return done(); }, seconds);
+        };
+        plugin->loadAudioFile (file);
+        until ([&] { return plugin->isAnalyzing(); }, 2.0);
+        report (until ([&] { return ! plugin->isAnalyzing() && ! plugin->getPattern().hits.empty() && button->isVisible(); }, 60.0), "con MASTER LINK sale el boton");
+
+        const auto plain = render (*plugin, 0.0, 72.0);
+        const auto signatureOf = [] (const BeatShufflerProcessor& p) { double s = 0.0; for (const auto& h : p.getPattern().hits) s = s * 1.0001 + h.ppq * 7.0 + h.sliceIndex + h.gain; return s; };
+        const auto before = signatureOf (*plugin);
+
+        auto settings = plugin->getGeneratorSettings();
+        settings.fillLength = bs::FillLength::OneBar;
+        settings.intensity = 0.8f;
+        plugin->setGeneratorSettings (settings);
+        button->onClick();
+        until ([] { return false; }, 0.4);
+        report (button->getToggleState() && button->getTooltip().contains ("no hay ninguno") && render (*plugin, 0.0, 72.0) == plain, "encendido y sin localizadores no cambia nada: " + button->getTooltip());
+
+        // Principio, final del loop, a mitad del loop, casi en el compas (se ajusta) y muy junto al anterior
+        live.locators ({ { 0.0, "Intro" }, { 32.0, "Estribillo" }, { 40.03, "Puente \xc3\xb1" }, { 56.0, "Estrofa" }, { 58.0, "Corte" } });
+        const bool prepared = until ([&] { return plugin->getNumSectionFills() == 4; }, 3.0);
+        report (prepared, "prepara un fill por localizador, salvo el del principio: " + juce::String (plugin->getNumSectionFills()));
+        report (until ([&] { return button->getTooltip().contains ("El siguiente: Estribillo"); }, 1.0), "y dice cual viene: " + button->getTooltip());
+
+        const auto filled = render (*plugin, 0.0, 72.0);
+        for (const double at : { 32.0, 40.0, 56.0, 58.0 })
+            report (differs (plain, filled, at - (at == 58.0 ? 1.5 : 3.9), at) > 0.05, "hay fill antes del pulso " + juce::String (at, 0));
+        // Un golpe del fill puede seguir sonando tras la seccion: como mucho, lo que dura el recorte mas largo
+        double tail = 0.0;
+        for (const auto& slice : plugin->getSession().slices)
+            tail = juce::jmax (tail, (double) slice.length / spq);
+        report (differs (plain, filled, 0.0, 27.9) < 1.0e-6 && differs (plain, filled, 58.2 + tail, 72.0) < 1.0e-6, "antes del primer fill y despues del ultimo suena el patron, muestra a muestra");
+        report (juce::jmax (differs (plain, filled, 34.0, 35.9), differs (plain, filled, 43.0, 51.9)) < 0.1, "y entre uno y otro, el patron con la cola de los golpes del fill (el recorte mas largo dura " + juce::String (tail, 2) + " pulsos)");
+        report (signatureOf (*plugin) == before && ! plugin->canUndo(), "el patron no cambia y no hay nada que deshacer");
+        report (render (*plugin, 0.0, 72.0) == filled, "la segunda vez suena igual");
+        report (differs (render (*plugin, 30.0, 34.0), std::vector<float> (filled.begin() + (std::ptrdiff_t) std::llround (30.0 * spq), filled.end()), 1.0, 1.9) < 1.0e-3, "tambien si se arranca en mitad del fill");
+
+        live.scene (2);
+        report (until ([&] { return plugin->areSectionFillsPaused(); }, 1.0) && render (*plugin, 0.0, 72.0) == plain, "con clips de Session sonando, espera");
+        live.scene (-1);
+        report (until ([&] { return ! plugin->areSectionFillsPaused(); }, 1.0) && render (*plugin, 0.0, 72.0) == filled, "y al volver al Arrangement, los mismos fills");
+
+        // El proyecto guardado suena igual sin MASTER LINK y sin abrir la ventana
+        juce::MemoryBlock state;
+        plugin->getStateInformation (state);
+        {
+            BeatShufflerProcessor other;
+            other.setPlayHead (&head);
+            other.setPlayConfigDetails (2, 2, sr, blockSize);
+            other.prepareToPlay (sr, blockSize);
+            other.setStateInformation (state.getData(), (int) state.getSize());
+            const bool ready = waitFor ([&] { return other.getNumSectionFills() == 4; }, 3.0);
+            const auto again = render (other, 0.0, 72.0);
+            const double most = differs (filled, again, 0.0, 72.0);
+            report (ready && other.getSectionFills() && most < 1.0e-5, "al reabrir el proyecto suena igual (" + juce::String (most, 7) + ")");
+        }
+
+        live.locators ({ { 0.0, "Intro" }, { 24.0, "Estribillo" } });
+        report (until ([&] { return plugin->getNumSectionFills() == 1; }, 2.0), "al mover los localizadores se rehacen");
+        const auto moved = render (*plugin, 0.0, 72.0);
+        report (differs (plain, moved, 20.1, 24.0) > 0.05 && differs (plain, moved, 0.0, 19.9) < 1.0e-6 && differs (plain, moved, 24.2 + tail, 72.0) < 1.0e-6, "y suenan en el sitio nuevo");
+
+        // Con Evolucionar a la vez
+        settings.evolve = true;
+        settings.evolveBars = 2;
+        plugin->setGeneratorSettings (settings);
+        head.playing = true;
+        juce::AudioBuffer<float> block (2, blockSize);
+        juce::MidiBuffer midi;
+        for (juce::int64 at = 0; at < (juce::int64) (30.0 * spq); at += 4 * blockSize)
+        {
+            for (int i = 0; i < 4; ++i)
+            {
+                head.samplePos = at + i * blockSize;
+                block.clear();
+                plugin->processBlock (block, midi);
+            }
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (12);
+            if (at % (juce::int64) (64 * blockSize) == 0)
+                live.hello();
+        }
+        report (plugin->getEvolveGeneration() >= 1 && until ([&] { return plugin->getNumSectionFills() == 1; }, 1.0), "convive con Evolucionar (" + juce::String (plugin->getEvolveGeneration()) + " variaciones)");
+        settings.evolve = false;
+        plugin->setGeneratorSettings (settings);
+        head.playing = false;
+
+        report (waitFor ([&] { return ! plugin->link().alive(); }, 6.0) && button->isVisible(), "sin MASTER LINK, encendido, el boton se queda para poder apagarlo");
+        const auto last = signatureOf (*plugin);
+        button->onClick();
+        pump (300);
+        report (! button->isVisible() && ! plugin->getSectionFills() && signatureOf (*plugin) == last, "y al apagarlo se va");
+        plugin->undo();
+        report (differs (plain, render (*plugin, 0.0, 72.0), 0.0, 72.0) < 1.0e-6, "y vuelve a sonar el patron de siempre");
+
+        window = nullptr;
+        plugin = nullptr;
+        file.deleteFile();
+    }
+
     void dropping()
     {
         const auto dir = outDir.getChildFile ("soltar");
@@ -2244,7 +2407,7 @@ int main (int argc, char** argv)
     const KilledThreads killedThreads {};
     juce::ScopedJuceInitialiser_GUI juceInit;
     UICheck app;
-    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms, live o manual: solo esa parte
+    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms, live, secciones o manual: solo esa parte
     if (part.isNotEmpty() && part != "vista" && part != "manual")
     {
         app.runAlone (part, juce::File (juce::String (argv[1])));
