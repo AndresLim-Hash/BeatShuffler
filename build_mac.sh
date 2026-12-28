@@ -129,6 +129,15 @@ echo "BeatShuffler desinstalado."
 EOF
 chmod +x "$STAGE/docs/Applications/Blackpanda/BeatShuffler/Desinstalar BeatShuffler.command"
 
+# MASTER LINK: con las guías y, al terminar, en la User Library de Live de quien instala.
+L=tools/instalador/master_link; A="$STAGE/docs/Applications/Blackpanda/BeatShuffler"
+mkdir -p "$A/MASTER LINK" "$STAGE/scripts_docs"
+cp "$L/MASTER LINK.amxd" "$L/LEEME.txt" "$A/MASTER LINK/"
+touch -t "$(tr -d ' :\r\n-' < "$L/fecha.txt" | cut -c1-12)" "$A/MASTER LINK/MASTER LINK.amxd"   # su fecha: no sustituye a uno más nuevo
+tr -d '\r' < "$L/postinstall_mac.sh" > "$STAGE/scripts_docs/master_link"
+printf '#!/bin/sh\n"$(dirname "$0")/master_link" "/Applications/Blackpanda/BeatShuffler/MASTER LINK/MASTER LINK.amxd"\nexit 0\n' > "$STAGE/scripts_docs/postinstall"
+chmod +x "$STAGE/scripts_docs/master_link" "$STAGE/scripts_docs/postinstall"
+
 # Antes de instalar: se borra la versión anterior entera (un .pkg solo añade archivos, no quita los que sobran)
 # y cualquier copia suelta en la raíz de VST3 o CLAP, para que el DAW no vea el plugin dos veces.
 cat > "$STAGE/scripts/preinstall" <<'EOF'
@@ -169,7 +178,7 @@ make_component() {
 make_component vst3 com.blackpanda.beatshuffler.vst3 "$STAGE/scripts"
 make_component au com.blackpanda.beatshuffler.au
 make_component clap com.blackpanda.beatshuffler.clap
-make_component docs com.blackpanda.beatshuffler.docs
+make_component docs com.blackpanda.beatshuffler.docs "$STAGE/scripts_docs"
 
 mkdir -p "$STAGE/resources"
 cat > "$STAGE/resources/bienvenida.html" <<EOF
@@ -181,6 +190,7 @@ cat > "$STAGE/resources/bienvenida.html" <<EOF
 <li><b>Audio Unit</b> en /Library/Audio/Plug-Ins/Components (Logic, GarageBand y Ableton con AU)</li>
 <li><b>CLAP</b> en /Library/Audio/Plug-Ins/CLAP/Blackpanda</li>
 <li>El <b>manual</b> y el desinstalador en /Applications/Blackpanda/BeatShuffler</li>
+<li><b>MASTER LINK</b>, el dispositivo de Max for Live, en tu User Library: búscalo en el navegador de Live</li>
 </ul>
 <p>Cierra tu DAW antes de continuar. En «Personalizar» puedes elegir qué formatos instalar.</p>
 <p>Tus proyectos no se tocan.</p>
@@ -210,7 +220,7 @@ cat > "$STAGE/distribution.xml" <<EOF
     <choice id="clap" title="CLAP" description="Para Bitwig, Reaper y otros DAW con CLAP.">
         <pkg-ref id="com.blackpanda.beatshuffler.clap"/>
     </choice>
-    <choice id="docs" title="Manual y desinstalador" description="En /Applications/Blackpanda/BeatShuffler.">
+    <choice id="docs" title="Manual, MASTER LINK y desinstalador" description="MASTER LINK comunica Ableton Live con BeatShuffler. En /Applications/Blackpanda/BeatShuffler.">
         <pkg-ref id="com.blackpanda.beatshuffler.docs"/>
     </choice>
     <pkg-ref id="com.blackpanda.beatshuffler.vst3" version="$VERSION">vst3.pkg</pkg-ref>
@@ -225,7 +235,7 @@ productbuild --distribution "$STAGE/distribution.xml" --package-path "$STAGE/com
              --resources "$STAGE/resources" "$OUT" >/dev/null
 
 say "Contenido del instalador"
-pkgutil --payload-files "$OUT" | grep -E "\.(vst3|component|clap|pdf|command)$" || fail "el instalador no contiene lo esperado"
+pkgutil --payload-files "$OUT" | grep -E "\.(vst3|component|clap|pdf|command|amxd)$" || fail "el instalador no contiene lo esperado"
 
 # --- Imagen de disco (.dmg) con el instalador, el LÉEME y el manual --------------------------------------------
 say "Creando la imagen de disco"

@@ -55,6 +55,8 @@ cambia a fondo claro para trabajar con mucha luz; vale para todas las ventanas d
 <p>Arrastra un archivo WAV, AIFF, FLAC, MP3 u OGG a cualquier parte de la ventana, desde el explorador o desde el DAW. Puede durar hasta 10 minutos; si sueltas varios, se carga el primero que sirva. El tempo sale, por este orden, del nombre del archivo
 («Loop_92.wav», «92bpm»), de lo que diga el propio archivo, del proyecto o de un cálculo; el estado te dice cuál ha usado.</p>
 <div class="caja consejo"><span class="et">Para que salga bien</span><p>Graba la batería sola y sin efectos de mezcla encima. Si el loop lleva bajo o voces, los golpes se reconocen peor.</p></div>
+<h3>Clip de Live</h3>
+<p>En Ableton Live, con MASTER LINK en el proyecto, este botón carga el clip de audio seleccionado: solo el trozo que usa y con el tempo de su warp. Si el clip no tiene warp, el tempo se busca como en cualquier archivo. Ver <a href="#live">Con Ableton Live</a>.</p>
 <h3>Lo que reconoce</h3>
 <p>23 familias de instrumentos: kick, caja, palmas, aro, tom, hat cerrado y abierto, ride, crash, cencerro, conga, bongo, shaker, pandereta, bloque, timbal, agogó, triángulo, chasquido, güiro, tambores del mundo, efectos y otras percusiones. Pasa el ratón
 por un golpe para ver qué cree que es, con qué seguridad y a qué sample se parece.</p>
@@ -145,6 +147,7 @@ Al apagarlo te quedas con el patrón que suena; deshacer vuelve al que tenías a
 <tr><td>MIDI</td><td>Una nota por golpe, con su fuerza. Los sonidos principales siguen el estándar: C1 kick, D1 caja, F#1 hat cerrado, A#1 hat abierto.</td></tr>
 <tr><td>MIDI original</td><td>Las notas de lo que grabaste, sin tus cambios.</td></tr>
 <tr><td>Stems</td><td>Un WAV por instrumento, todos del mismo largo. En Ableton, mantén <kbd>Ctrl</kbd> al soltar para que cada uno vaya a su pista.</td></tr>
+<tr><td>MIDI a Live</td><td>Crea el clip MIDI de tu patrón en Ableton Live sin arrastrarlo. Solo sale con MASTER LINK en el proyecto.</td></tr>
 <tr><td>Exportar todo…</td><td>Guarda las cuatro cosas en la carpeta que elijas.</td></tr>
 <tr><td>Carpeta</td><td>Abre <em>Documentos\BeatShuffler\Exports</em>, donde queda lo que arrastras.</td></tr>
 </tbody></table>
@@ -152,11 +155,28 @@ Al apagarlo te quedas con el patrón que suena; deshacer vuelve al que tenías a
 <li>Con HQ, los stems llevan la cola y el ambiente de cada instrumento; con FAST son más secos y con más restos.</li>
 <li>En Ableton Live, <em>Recopilar todo y guardar</em> copia los archivos arrastrados dentro del proyecto.</li></ul>
 
-<h2 class="cap sigue" id="guardar"><span class="n">10</span>Guardar con el proyecto</h2>
+<h2 class="cap" id="live"><span class="n">10</span>Con Ableton Live: MASTER LINK</h2>
+<p class="entradilla">Un dispositivo de Max for Live que comunica tu proyecto con los plugins de Blackpanda. Se instala con BeatShuffler.</p>
+<ol class="pasos">
+<li>En el navegador de Live, busca <strong>MASTER LINK</strong> y ponlo en una pista MIDI. Uno por proyecto sirve para todos los plugins.</li>
+<li>Abre BeatShuffler. <span class="res">En GRABAR sale <span class="ctl">Clip de Live</span> y en LLEVAR AL DAW, <span class="ctl">MIDI a Live</span>.</span></li>
+</ol>
+<figure class="anotada"><img src="capturas/live.png" alt="BeatShuffler con los dos botones de Live">
+<!--MARCAS clip-de-live:1:i midi-a-live:2:i-->
+<figcaption>1 Clip de Live · 2 MIDI a Live.</figcaption></figure>
+<table class="ref"><tbody>
+<tr><td>Clip de Live</td><td>Carga el clip de audio seleccionado. Si está apagado, su ayuda dice por qué: no hay clip, es MIDI o no se encuentra su archivo.</td></tr>
+<tr><td>MIDI a Live</td><td>Crea un clip con tu patrón, del largo exacto del loop: en la pista MIDI seleccionada o, si no lo es, en una nueva. Va a la vista Session. Respeta los silencios, los solos y el swing.</td></tr>
+</tbody></table>
+<ul><li>Hace falta Max for Live, que viene con Live Suite.</li>
+<li>MASTER LINK no cambia nada por su cuenta: solo escribe en tu proyecto cuando pulsas un botón, y nunca pisa un clip. Live puede deshacerlo.</li>
+<li>El clip se carga como está en el disco: los efectos de la pista y los cambios de warp dentro del clip no se oyen.</li></ul>
+
+<h2 class="cap sigue" id="guardar"><span class="n">11</span>Guardar con el proyecto</h2>
 <p>El proyecto del DAW guarda la grabación, los golpes, tu patrón, las capas separadas y todos los ajustes. No depende del archivo que soltaste ni de la carpeta de exportación. Lo que vale para todos los proyectos (tamaño de la ventana, modo día, no volver a mostrar el tour y lo
 aprendido de tus correcciones) se guarda aparte, en tu usuario.</p>
 
-<h2 class="cap" id="atajos"><span class="n">11</span>Teclado y ratón</h2>
+<h2 class="cap" id="atajos"><span class="n">12</span>Teclado y ratón</h2>
 <table class="ref"><tbody>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Deshacer y rehacer</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Elegir todos los golpes</td></tr>
@@ -170,7 +190,7 @@ aprendido de tus correcciones) se guarda aparte, en tu usuario.</p>
 </tbody></table>
 <p>En Mac, <kbd>Cmd</kbd> en lugar de <kbd>Ctrl</kbd>.</p>
 
-<h2 class="cap sigue" id="problemas"><span class="n">12</span>Solución de problemas</h2>
+<h2 class="cap sigue" id="problemas"><span class="n">13</span>Solución de problemas</h2>
 <table class="ref"><tbody>
 <tr><td>No aparece en el DAW</td><td>Ciérralo, vuelve a abrirlo y escanea los plugins. Es un efecto de audio: no sale entre los instrumentos.</td></tr>
 <tr><td>ENTRADA no se mueve</td><td>El plugin tiene que ir en la pista de la batería, y el DAW estar sonando.</td></tr>
@@ -180,10 +200,11 @@ aprendido de tus correcciones) se guarda aparte, en tu usuario.</p>
 <tr><td>El tempo no es el mío</td><td>Escribe el tempo en el nombre del archivo («Loop_92.wav») y suéltalo otra vez, o grábalo desde el DAW.</td></tr>
 <tr><td>«Falta el archivo del modelo»</td><td>La copia del plugin está incompleta. Vuelve a pasar el instalador.</td></tr>
 <tr><td>Al mover una caja se oye un hat</td><td>Sonaban a la vez y no se han separado del todo. HQ lo reduce mucho; en batería tocada puede quedar un resto.</td></tr>
+<tr><td>No salen los botones de Live</td><td>Pon MASTER LINK en una pista MIDI del proyecto. Si no sale en el navegador de Live, arrástralo desde la carpeta <em>MASTER LINK</em> del programa, en Archivos de programa\Blackpanda\BeatShuffler.</td></tr>
 <tr><td>El tour se abre solo</td><td>Marca «No volver a mostrar este tour» en el propio tour.</td></tr>
 </tbody></table>
 
-<h2 class="cap" id="tecnica"><span class="n">13</span>Datos técnicos y licencias</h2>
+<h2 class="cap" id="tecnica"><span class="n">14</span>Datos técnicos y licencias</h2>
 <table class="ref"><tbody>
 <tr><td>Formatos</td><td>VST3 y CLAP en Windows 10 y 11 de 64 bits. VST3, AU y CLAP en macOS 11 o posterior, Apple Silicon e Intel.</td></tr>
 <tr><td>Canales</td><td>Mono y estéreo</td></tr>

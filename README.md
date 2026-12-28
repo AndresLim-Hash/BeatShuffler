@@ -16,6 +16,7 @@ Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo 
 | Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
 | **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
 | **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
+| **Ableton Live, con MASTER LINK** (Max for Live, va en el instalador): *Clip de Live* carga el clip de audio seleccionado y *MIDI a Live* crea el del patrón. `Source/link/MasterLink` y `tools/instalador/master_link` son copias de la carpeta `MasterLink`: los cambios se hacen allí | Probarlo dentro de Live |
 | **Interfaz de la familia Blackpanda** (la de Reanima y apeSCape): modo noche y modo día, ventana escalable, medidores, tour, guía rápida, guía de cada sección y dos manuales en PDF | |
 | Todo se guarda con el proyecto (audio y capas en FLAC) | |
 
@@ -316,6 +317,8 @@ tests/
   EngineTest.cpp         prueba del motor con un loop sintético (grabar, detectar, clasificar, reproducir, guardar)
   UICheck.cpp            sesión simulada con el plugin real; guarda capturas PNG de la interfaz (y las del manual). Por partes: vista, soltar, memoria, toms, cerrar
   CancelCheck.cpp        un análisis se puede dejar a medias en décimas de segundo, y poder hacerlo no cambia el resultado
+  instalador.ps1         instala, actualiza y desinstala en una carpeta aparte, sin tocar el sistema
+  FakeLive.h             un MASTER LINK simulado, para probar los botones de Live sin Live
   ClapCheck.cpp          graba, analiza y suena con el .clap compilado, como un DAW
   PluginLoadCheck.cpp    carga el .vst3 compilado como lo haría un DAW
   AudioCheck.cpp         latencia, fase, polaridad y estéreo del plugin real; con --rendimiento, CPU y memoria

@@ -351,6 +351,73 @@ namespace
     }
 }
 
+namespace
+{
+    /** El clip seleccionado en Live: solo su trozo del archivo, muestra a muestra. */
+    void liveClips()
+    {
+        std::cout << "\nEl trozo que usa un clip de Live\n";
+        const Context project { 97.0, 0.0, 4, 4 };
+        const auto song = makeBeat (44100.0, 2, 120.0, 8);      // 16 segundos, 2 por compas
+        const auto file = write ("Loop_140.wav", song, 44100.0);
+
+        const auto get = [&] (const Region& region, Recording& r, juce::String& source, const juce::File& from)
+        {
+            const auto error = AudioFileLoader::check (from, &region);
+            return error.isNotEmpty() ? error : load (from, project, r, source, &region);
+        };
+        const auto same = [&] (const Recording& r, int at, int in, int n, float tolerance = 1.0e-6f)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < n; ++i)
+                    if (std::abs (r.audio->getSample (ch, at + i) - song.getSample (ch, in + i)) > tolerance)
+                        return false;
+            return true;
+        };
+
+        Recording r;
+        juce::String source;
+        auto error = get ({ 4.0, 8.0, 120.0 }, r, source, file);
+        report (error.isEmpty() && r.bars == 2 && r.bpm == 120.0 && r.audio->getNumSamples() == 4 * 44100 && same (r, 0, 4 * 44100, 4 * 44100) && source == "del clip de Live",
+                "dos compases de la mitad, con el tempo del clip y no el del nombre: " + error + juce::String (r.bars) + " compases, " + juce::String (r.bpm, 1) + ", " + source);
+
+        error = get ({ 0.0, 16.0, 120.0 }, r, source, file);
+        report (error.isEmpty() && r.bars == 8 && same (r, 0, 0, 16 * 44100), "el archivo entero");
+
+        error = get ({ -1.0, 3.0, 120.0 }, r, source, file);
+        report (error.isEmpty() && r.bars == 2 && r.audio->getMagnitude (0, 44100) == 0.0f && same (r, 44100, 0, 3 * 44100), "empieza antes del audio: silencio delante");
+
+        error = get ({ 14.0, 18.0, 120.0 }, r, source, file);
+        report (error.isEmpty() && r.bars == 2 && same (r, 0, 14 * 44100, 2 * 44100) && r.audio->getMagnitude (2 * 44100, 2 * 44100) == 0.0f, "acaba despues del audio: silencio detras");
+
+        error = get ({ 0.0, 8.0, 0.0 }, r, source, file);
+        report (error.isEmpty() && source != "del clip de Live", "sin warp, el tempo se busca como siempre: " + juce::String (r.bpm, 1) + " " + source);
+
+        report (get ({ 20.0, 24.0, 120.0 }, r, source, file).isNotEmpty(), "fuera del audio: " + get ({ 20.0, 24.0, 120.0 }, r, source, file));
+        report (get ({ -8.0, -4.0, 120.0 }, r, source, file).isNotEmpty(), "todo antes del audio: se avisa");
+        report (get ({ 4.0, 4.01, 120.0 }, r, source, file).isNotEmpty(), "un trozo de nada: se avisa");
+
+        // Un trozo de una cancion mas larga de lo que se admite entera
+        juce::AudioBuffer<float> lengthy (1, 8000 * 660);
+        lengthy.clear();
+        for (int i = 0; i < 8; ++i)
+            lengthy.setSample (0, 8000 * 640 + i * 4000, 0.8f);
+        const auto big = write ("larga.wav", lengthy, 8000.0, 16);
+        error = get ({ 640.0, 644.0, 120.0 }, r, source, big);
+        report (AudioFileLoader::check (big).isNotEmpty() && error.isEmpty() && r.bars == 2 && r.audio->getSample (0, 0) > 0.7f && r.audio->getSample (0, 4000) > 0.7f,
+                "un trozo del minuto 10 de un archivo de 11: " + error + juce::String (r.bars) + " compases");
+
+        // MP3: el mismo sitio que en el archivo entero
+        const auto mp3File = juce::File (BEATSHUFFLER_TEST_DATA).getChildFile ("pulsos_44k.mp3");
+        Recording whole, part;
+        error = load (mp3File, project, whole, source) + get ({ 0.5, 1.5, 120.0 }, part, source, mp3File);
+        float worst = error.isEmpty() ? 0.0f : 1.0f;
+        for (int i = 0; error.isEmpty() && i < 44100; ++i)
+            worst = juce::jmax (worst, std::abs (part.audio->getSample (0, i) - whole.audio->getSample (0, 22050 + i)));
+        report (worst < 1.0e-6f, "en un MP3 cae en la misma muestra: " + error + juce::String (worst, 8));
+    }
+}
+
 int main (int argc, char* argv[])
 {
     const OwnUserData ownData;   // nunca los datos de quien la pasa
@@ -382,6 +449,7 @@ int main (int argc, char* argv[])
     mp3();
     names();
     timing();
+    liveClips();
 
     temp.deleteRecursively();
     std::cout << "\n" << (failures == 0 ? juce::String ("TODO CORRECTO") : juce::String (failures) + " FALLO(S)") << std::endl;

@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-project(BeatShuffler VERSION 0.17.0 LANGUAGES C CXX)      # 0.<ronda>.0
+project(BeatShuffler VERSION 0.18.0 LANGUAGES C CXX)      # 0.<ronda>.0
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,6 +74,8 @@ set(BEATSHUFFLER_ENGINE_SOURCES
 
 set(BEATSHUFFLER_UI_SOURCES
     Source/PluginProcessor.cpp
+    Source/link/MasterLink.cpp      # copia de MasterLink/receptor
+    Source/link/LiveClips.cpp
     Source/PluginEditor.cpp
     Source/ui/BeatShufflerLookAndFeel.cpp
     Source/ui/RecordButton.cpp
@@ -163,7 +165,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
         endif()
         if(TOOL_UI)
             target_sources(${name} PRIVATE ${BEATSHUFFLER_UI_SOURCES})
-            target_compile_definitions(${name} PRIVATE JucePlugin_Name="BeatShuffler" JUCE_MODAL_LOOPS_PERMITTED=1)
+            target_compile_definitions(${name} PRIVATE JucePlugin_Name="BeatShuffler" MASTERLINK_FIRST_PORT=47900 JUCE_MODAL_LOOPS_PERMITTED=1)
         endif()
         target_include_directories(${name} PRIVATE Source)
         target_compile_definitions(${name} PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1 ${TOOL_DEFINES})

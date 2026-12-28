@@ -10,6 +10,7 @@
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/AudioFileLoader.h"
 #include "dsp/AddedKit.h"
+#include "link/MasterLink.h"
 #include <map>
 
 class BeatShufflerProcessor : public juce::AudioProcessor,
@@ -54,7 +55,10 @@ public:
 
     /** Carga un archivo de audio como si se hubiera grabado. Devuelve el error para el usuario, o
         vacio si se ha empezado a cargar (se lee en segundo plano; ver takeLoadError). */
-    juce::String loadAudioFile (const juce::File&);
+    juce::String loadAudioFile (const juce::File&, const bs::AudioFileLoader::Region* = nullptr);
+
+    /** MASTER LINK, el dispositivo de Max for Live. Se escucha desde que se abre la ventana por primera vez. */
+    masterlink::Receiver& link();
     /** Un fallo al leer en segundo plano (una sola vez). */
     juce::String takeLoadError();
     /** De donde sale el tempo del archivo cargado ("del nombre"...); vacio en una grabacion. */
@@ -161,6 +165,7 @@ public:
     float takeOutputPeak() noexcept                      { return outputPeak.exchange (0.0f); }
 
 private:
+    std::shared_ptr<masterlink::Receiver> masterLink;
     struct EditState
     {
         std::vector<bs::Slice> slices;

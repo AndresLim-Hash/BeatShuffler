@@ -181,7 +181,14 @@ void BeatShufflerProcessor::startRecording()
     ++sessionVersion;
 }
 
-juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
+masterlink::Receiver& BeatShufflerProcessor::link()
+{
+    if (masterLink == nullptr)
+        masterLink = masterlink::Receiver::shared();
+    return *masterLink;
+}
+
+juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file, const bs::AudioFileLoader::Region* region)
 {
     const auto state = recorder.getState();
 
@@ -189,7 +196,7 @@ juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
         return juce::String::fromUTF8 ("Para la grabación antes de cargar un audio");
 
     // Lo que no sirve se rechaza antes de tocar nada: lo que hay sigue como estaba.
-    if (const auto error = bs::AudioFileLoader::check (file); error.isNotEmpty())
+    if (const auto error = bs::AudioFileLoader::check (file, region); error.isNotEmpty())
         return error;
 
     const bs::AudioFileLoader::Context context { lastBpm.load(), getSampleRate(), lastNumerator.load(), lastDenominator.load() };
@@ -205,7 +212,7 @@ juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
     analysisProgress = 0.0f;
     ++sessionVersion;
 
-    analysisThread.addJob ([this, file, context, jobId]
+    analysisThread.addJob ([this, file, context, jobId, part = region != nullptr ? std::optional (*region) : std::nullopt]
     {
         bs::Recording recording;
         juce::String source, error;
@@ -213,7 +220,7 @@ juce::String BeatShufflerProcessor::loadAudioFile (const juce::File& file)
         try
         {
             const bs::Cancellation cancellation (&cancelled);
-            error = bs::AudioFileLoader::load (file, context, recording, source);
+            error = bs::AudioFileLoader::load (file, context, recording, source, part ? &*part : nullptr);
         }
         catch (const bs::Cancelled&)
         {

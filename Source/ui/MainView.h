@@ -93,6 +93,10 @@ private:
     void showHelpMenu();
     void updateHoverHelp();
     void showDropZone (bool);
+    // Ableton Live, con MASTER LINK: los dos botones solo salen cuando el dispositivo esta en el proyecto
+    void updateLive();
+    void loadLiveClip();
+    void sendMidiToLive();
     void loadDropped (const juce::StringArray&);
     /** Pone a cada control el color de su seccion en la paleta en uso. */
     void applyColours();
@@ -119,6 +123,7 @@ private:
     static constexpr std::array<int, 4> barOptions { 2, 4, 8, 16 };
     juce::Slider sensitivity;
     juce::Label barsLabel, sensitivityLabel, sensitivityValue;
+    juce::TextButton liveClipButton { "Clip de Live" };
 
     // Separar capas
     std::array<juce::TextButton, (size_t) bs::SeparationMode::Count> separationButtons;
@@ -162,7 +167,9 @@ private:
     bs::DragChip dragMidi     { "MIDI", bs::u8 ("tu patrón"), bs::DragChip::Icon::Midi, bs::Palette::good };
     bs::DragChip dragOrigMidi { "MIDI original", bs::u8 ("lo que grabaste"), bs::DragChip::Icon::Midi, bs::Palette::accent2 };
     bs::DragChip dragStems    { "Stems", "un WAV por instrumento", bs::DragChip::Icon::Stems, bs::Palette::violet };
-    juce::TextButton exportButton { bs::u8 ("Exportar todo…") }, folderButton { "Carpeta" };
+    juce::TextButton exportButton { bs::u8 ("Exportar todo…") }, folderButton { "Carpeta" }, sendLiveButton { "MIDI a Live" };
+    int liveTicket = 0;                 // la orden que espera respuesta de Live
+    juce::uint32 liveSince = 0;
     std::unique_ptr<juce::FileChooser> chooser;
 
     juce::String flashText;

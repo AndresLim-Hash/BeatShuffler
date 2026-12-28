@@ -5,6 +5,7 @@
 #include "PluginProcessor.h"
 #include "KilledThreads.h"
 #include "OwnUserData.h"
+#include "FakeLive.h"
 #include "PluginEditor.h"
 #include <set>
 #include <tuple>
@@ -140,6 +141,7 @@ public:
         else if (part == "memoria")   modeMemory();
         else if (part == "toms")      addedToms();
         else if (part == "cerrar")    closing();
+        else if (part == "live")      withLive();
         else                          report (false, "no existe la parte " + part);
         writeSummary();
     }
@@ -386,7 +388,7 @@ private:
             case 1:
             {
                 shot ("onda");
-                juce::DynamicObject::Ptr places = new juce::DynamicObject();
+                places = new juce::DynamicObject();
                 for (auto* c : root()->getChildren())
                     if (c->getComponentID().isNotEmpty())
                         places->setProperty (c->getComponentID(), juce::Array<juce::var> { c->getX(), c->getY(), c->getWidth(), c->getHeight() });
@@ -422,6 +424,15 @@ private:
             case 11:
                 shot ("guia");
                 root()->getGuide().stop();
+                fakeLive = std::make_unique<FakeLive> (processor->link());
+                fakeLive->select (1, "Funk 124", juce::File::getSpecialLocation (juce::File::currentExecutableFile), true, 0.0, 4.0, bpm);
+                break;
+            case 13:
+                shot ("live");
+                for (const auto* id : { "clip-de-live", "midi-a-live" })
+                    if (auto* c = root()->findChildWithID (id))
+                        places->setProperty (id, juce::Array<juce::var> { c->getX(), c->getY(), c->getWidth(), c->getHeight() });
+                outDir.getChildFile ("controles.json").replaceWithText (juce::JSON::toString (juce::var (places.get())), false, false, "\n");
                 quit();
                 break;
             default:
@@ -884,6 +895,12 @@ private:
                 // Nada se pisa ni se corta, de la ventana mas pequena a la mas grande
                 for (const int percent : { 60, 69, 75, 100, 150 })
                     layoutCheck (percent);
+                fakeLive = std::make_unique<FakeLive> (processor->link());      // y con los dos botones de Live, hasta el final
+                for (const int percent : { 60, 69, 75, 100, 150 })
+                    layoutCheck (percent);
+                fakeLive->hello();
+                pump (150);
+                snapshot ("17-live.png");
 
                #if JUCE_WINDOWS
                 // Y con la letra de Mac: Lucida Sans Unicode es el dibujo de Lucida Grande, y Verdana negrita es aun
@@ -1039,6 +1056,8 @@ private:
 
         for (const auto& [name, start] : allGuides())
         {
+            if (fakeLive != nullptr)
+                fakeLive->hello();
             start();
             for (int i = 0; i < guide().stepCount(); ++i)
             {
@@ -1141,7 +1160,9 @@ private:
     void layoutCheck (int percent)
     {
         editor->setSize (juce::roundToInt (11.5 * percent), juce::roundToInt (8.16 * percent));
-        pump (40);
+        if (fakeLive != nullptr)
+            fakeLive->hello();
+        pump (fakeLive != nullptr ? 150 : 40);
         auto& lnf = dynamic_cast<bs::BeatShufflerLookAndFeel&> (root()->getLookAndFeel());
         const auto window = root()->getLocalBounds();
         juce::String problems;
@@ -1754,6 +1775,89 @@ private:
     }
 
     /** Soltar clips en la ventana: pasa por el mismo camino que un arrastre real del sistema. */
+    std::unique_ptr<FakeLive> fakeLive;
+    juce::DynamicObject::Ptr places;
+
+    /** Los dos botones de Ableton Live, con un MASTER LINK simulado. */
+    void withLive()
+    {
+        const auto file = outDir.getChildFile ("cancion.wav");
+        file.deleteFile();
+        {
+            const auto samples = makeSong (8);
+            const int length = (int) std::llround (8 * 4 * spq);
+            juce::AudioBuffer<float> audio (2, length);
+            for (int ch = 0; ch < 2; ++ch)
+                audio.copyFrom (ch, 0, samples.data(), length);
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24))
+                ->writeFromAudioSampleBuffer (audio, 0, length);
+        }
+
+        BeatShufflerProcessor plugin;
+        plugin.setPlayConfigDetails (2, 2, sr, blockSize);
+        plugin.prepareToPlay (sr, blockSize);
+        std::unique_ptr<juce::AudioProcessorEditor> window (plugin.createEditor());
+        auto& view = dynamic_cast<BeatShufflerEditor&> (*window).getMainView();
+        auto* load = dynamic_cast<juce::Button*> (view.findChildWithID ("clip-de-live"));
+        auto* send = dynamic_cast<juce::Button*> (view.findChildWithID ("midi-a-live"));
+
+        pump (400);
+        report (load != nullptr && send != nullptr && ! load->isVisible() && ! send->isVisible(), "sin MASTER LINK, los botones de Live no salen");
+        const auto chip = view.findChildWithID ("audio")->getBounds();
+
+        FakeLive live (plugin.link());
+        const auto until = [&] (const std::function<bool()>& done, double seconds)
+        {
+            int n = 0;
+            return waitFor ([&] { if (n++ % 40 == 0) live.hello(); live.serve(); return done(); }, seconds);
+        };
+        report (until ([&] { return load->isVisible() && send->isVisible(); }, 2.0) && ! load->isEnabled() && ! send->isEnabled(), "con el, salen, y apagados: no hay clip ni patron");
+        report (load->getTooltip().contains ("Selecciona en Live"), "y dicen por que: " + load->getTooltip());
+
+        live.select (2, "Notas", {}, false, 0.0, 4.0, 0.0);
+        until ([] { return false; }, 0.3);
+        report (! load->isEnabled() && load->getTooltip().contains ("es MIDI"), "un clip MIDI: " + load->getTooltip());
+
+        // Del compas 3 al 4 de una cancion de 8
+        const double bar = 4.0 * 60.0 / bpm;
+        live.select (1, juce::String::fromUTF8 ("Batería ñ"), file, true, 2.0 * bar, 4.0 * bar, bpm);
+        const bool ready = until ([&] { return load->isEnabled(); }, 1.0);      // aparte: los textos del aviso se calculan antes
+        report (ready && load->getTooltip().contains (juce::String::fromUTF8 ("Batería ñ")), "un clip de audio: " + load->getTooltip());
+        load->onClick();
+        until ([&] { return plugin.isAnalyzing(); }, 2.0);
+        const bool analysed = until ([&] { return ! plugin.isAnalyzing() && plugin.getSession().recording.isValid(); }, 60.0);
+        const auto& rec = plugin.getSession().recording;
+        report (analysed && rec.bars == 2 && std::abs (rec.bpm - bpm) < 0.01 && plugin.getTempoSource() == "del clip de Live" && ! plugin.getPattern().hits.empty(),
+                "Clip de Live carga su trozo: " + juce::String (rec.bars) + " compases, " + juce::String (rec.bpm, 2) + " BPM, " + juce::String ((int) plugin.getPattern().hits.size()) + " golpes");
+
+        const auto notes = [&]
+        {
+            const auto midi = bs::Exporter::buildMidi (plugin.getSession(), plugin.getGroove(), false, plugin.getExportMix());
+            int n = 0;
+            for (const auto* e : *midi.getTrack (0))
+                n += e->message.isNoteOn() ? 1 : 0;
+            return n;
+        };
+        report (until ([&] { return send->isEnabled(); }, 1.0), "con patron, MIDI a Live se enciende");
+        send->onClick();
+        report (! send->isEnabled(), "mientras espera a Live no se puede repetir");
+        const bool arrived = until ([&] { return live.clips == 1 && send->isEnabled(); }, 3.0);
+        report (arrived && live.notes == notes() && live.beats == 8.0 && live.clipName == "BeatShuffler",
+                "MIDI a Live crea el clip: " + juce::String (live.notes) + " de " + juce::String (notes()) + " notas, " + juce::String (live.beats, 2) + " pulsos");
+
+        live.reply = FakeLive::Reply::error;
+        send->onClick();
+        report (until ([&] { return live.clips == 2 && send->isEnabled(); }, 3.0), "si Live dice que no, se puede repetir");
+        live.reply = FakeLive::Reply::silence;
+        send->onClick();
+        const auto t0 = juce::Time::getMillisecondCounter();
+        const bool back = until ([&] { return send->isEnabled(); }, 9.0);
+        report (back && juce::Time::getMillisecondCounter() - t0 > 5500, "si no contesta, deja de esperar a los " + juce::String ((juce::Time::getMillisecondCounter() - t0) / 1000.0, 1) + " s");
+
+        report (waitFor ([&] { return ! load->isVisible() && ! send->isVisible(); }, 6.0) && view.findChildWithID ("audio")->getBounds() == chip, "al quitar MASTER LINK los botones se van y todo vuelve a su sitio");
+    }
+
     void dropping()
     {
         const auto dir = outDir.getChildFile ("soltar");
@@ -2140,7 +2244,7 @@ int main (int argc, char** argv)
     const KilledThreads killedThreads {};
     juce::ScopedJuceInitialiser_GUI juceInit;
     UICheck app;
-    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms o manual: solo esa parte
+    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms, live o manual: solo esa parte
     if (part.isNotEmpty() && part != "vista" && part != "manual")
     {
         app.runAlone (part, juce::File (juce::String (argv[1])));

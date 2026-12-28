@@ -1,4 +1,5 @@
 #include "ui/MainView.h"
+#include "link/LiveClips.h"
 #include "dsp/StemSeparator.h"
 #include "ui/UserSettings.h"
 #include "ui/Logo.h"
@@ -399,6 +400,11 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     addAndMakeVisible (exportButton);
     addAndMakeVisible (folderButton);
 
+    liveClipButton.onClick = [this] { loadLiveClip(); };
+    sendLiveButton.onClick = [this] { sendMidiToLive(); };
+    addChildComponent (liveClipButton);
+    addChildComponent (sendLiveButton);
+
     // Las guias, encima de todo
     addChildComponent (guide);
 
@@ -413,7 +419,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
              { &viewWave, "onda" }, { &viewLanes, "carriles" }, { &gridBox, "rejilla" }, { &swing, "swing" },
              { &undoButton, "deshacer" }, { &originalButton, "original" }, { &zoneLabel, "zona" }, { &patternView, "patron" }, { &legend, "instrumentos" },
              { &dragAudio, "audio" }, { &dragMidi, "midi" }, { &dragOrigMidi, "midi-original" }, { &dragStems, "stems" },
-             { &exportButton, "exportar" }, { &folderButton, "carpeta" } })
+             { &exportButton, "exportar" }, { &folderButton, "carpeta" },
+             { &liveClipButton, "clip-de-live" }, { &sendLiveButton, "midi-a-live" } })
         control->setComponentID (id);
 
     updateBarButtons();
@@ -612,6 +619,87 @@ void BeatShufflerMainView::exportAllTo()
                           });
 }
 
+void BeatShufflerMainView::updateLive()
+{
+    auto& link = processor.link();
+    const bool connected = link.alive();
+    const auto recording = processor.getRecorder().getState();
+    const bool busy = recording == bs::SyncRecorder::State::Armed || recording == bs::SyncRecorder::State::Recording;
+
+    if (liveClipButton.isVisible() != (connected || liveTicket != 0))
+    {
+        liveClipButton.setVisible (! liveClipButton.isVisible());
+        sendLiveButton.setVisible (liveClipButton.isVisible());
+        resized();
+    }
+
+    if (liveClipButton.isVisible())
+    {
+        const auto info = link.info();
+        const auto why = bs::LiveClips::whyNot (connected, info.clip);
+        liveClipButton.setEnabled (! busy && why.isEmpty());
+        liveClipButton.setTooltip (busy ? u8 ("Para la grabación antes de cargar un audio.")
+                                   : why.isNotEmpty() ? why + "."
+                                   : u8 ("Carga el clip seleccionado en Live, solo el trozo que usa y con su tempo: ")
+                                         + juce::String::fromUTF8 (info.clip.name.c_str()).substring (0, 60) + ".");
+
+        const bool hasNotes = processor.getSession().recording.isValid() && ! processor.getPattern().hits.empty();
+        sendLiveButton.setEnabled (connected && hasNotes && liveTicket == 0 && ! busy && ! processor.isAnalyzing());
+        sendLiveButton.setTooltip (! hasNotes ? u8 ("Crea en Live un clip MIDI con tu patrón. Graba o carga antes una batería.")
+                                              : u8 ("Crea en Live un clip MIDI con tu patrón, sin arrastrarlo: en la pista MIDI seleccionada, o en una nueva, en la vista Session."));
+
+        if (liveTicket != 0)
+        {
+            const bool answered = info.answer.ticket == liveTicket;
+            if (answered || juce::Time::getMillisecondCounter() - liveSince > bs::LiveClips::patience)
+            {
+                liveTicket = 0;     // antes de avisar: flash() vuelve a pasar por aqui
+                if (! answered)
+                    flash (u8 ("Live no ha contestado. Mira si ha llegado antes de repetirlo"), true);
+                else if (info.answer.ok)
+                    flash (u8 ("clip MIDI creado en Live, en la vista Session"));
+                else
+                    flash (info.answer.error.empty() ? u8 ("Live no lo ha aceptado") : juce::String::fromUTF8 (info.answer.error.c_str()), true);
+            }
+        }
+    }
+}
+
+void BeatShufflerMainView::loadLiveClip()
+{
+    // El de ahora mismo, no el de la ultima mirada
+    auto& link = processor.link();
+    const auto clip = link.info().clip;
+    auto error = bs::LiveClips::whyNot (link.alive(), clip);
+
+    if (error.isEmpty())
+    {
+        const auto region = bs::LiveClips::regionOf (clip);
+        error = processor.loadAudioFile (juce::File (juce::String::fromUTF8 (clip.path.c_str())), &region);
+    }
+    flash (error.isNotEmpty() ? error : "cargando de Live " + juce::String::fromUTF8 (clip.name.c_str()), error.isNotEmpty());
+}
+
+void BeatShufflerMainView::sendMidiToLive()
+{
+    const auto& session = processor.getSession();
+    if (! session.recording.isValid() || liveTicket != 0)
+        return;
+
+    const auto midi = bs::LiveClips::fromMidiFile (bs::Exporter::buildMidi (session, processor.getGroove(), false, processor.getExportMix()));
+    if (midi.notes.empty())
+        return flash (u8 ("no hay golpes que enviar: están todos en silencio"), true);
+    if (midi.notes.size() > bs::LiveClips::maxNotes)
+        return flash (u8 ("el patrón tiene demasiados golpes para enviarlo: arrástralo como MIDI"), true);
+
+    liveTicket = processor.link().createClip ("BeatShuffler", session.recording.lengthInQuarters(), midi.notes);
+    liveSince = juce::Time::getMillisecondCounter();
+    if (liveTicket == 0)
+        flash (u8 ("MASTER LINK no contesta. Comprueba que sigue en una pista del proyecto"), true);
+    else
+        flash (u8 ("enviando el patrón a Live…"));
+}
+
 bool BeatShufflerMainView::isInterestedInFileDrag (const juce::StringArray&)
 {
     // Lo que se arrastra desde las fichas de exportar va hacia el DAW: no tiene que volver a entrar.
@@ -770,6 +858,8 @@ void BeatShufflerMainView::refreshFromProcessor()
 
     for (auto& b : barButtons)
         b.setEnabled (! busy);
+
+    updateLive();
 
     updateBarButtons();
 
@@ -1089,6 +1179,10 @@ void BeatShufflerMainView::resized()
 
     // Grabar
     {
+        // A la derecha del titulo
+        const auto title = besideTitle (Section::Record, sectionArea (Section::Record).withHeight (titleHeight).withTrimmedTop (4).withTrimmedRight (12), 120);
+        liveClipButton.setBounds (title.withTrimmedLeft (juce::jmax (0, title.getWidth() - 116)).withHeight (22));
+
         auto r = inside (Section::Record);
         recordButton.setBounds (r.removeFromLeft (70).withSizeKeepingCentre (70, 70));
         r.removeFromLeft (14);
@@ -1180,6 +1274,8 @@ void BeatShufflerMainView::resized()
         auto r = besideTitle (Section::Export, sectionArea (Section::Export).reduced (10, 7), 150);
         folderButton.setBounds (r.removeFromRight (84).withSizeKeepingCentre (80, 30));
         exportButton.setBounds (r.removeFromRight (130).withSizeKeepingCentre (126, 30));
+        if (sendLiveButton.isVisible())
+            sendLiveButton.setBounds (r.removeFromRight (112).withSizeKeepingCentre (108, 30));
         const int width = juce::jmin (174, r.getWidth() / 4);
         for (auto* chip : { &dragAudio, &dragMidi, &dragOrigMidi, &dragStems })
             chip->setBounds (r.removeFromLeft (width).reduced (3, 0));

@@ -18,13 +18,17 @@ foreach ($dir in "$art\VST3\BeatShuffler.vst3\Contents\Resources", "$art\CLAP\Be
 $bin = "$art\VST3\BeatShuffler.vst3\Contents\x86_64-win\BeatShuffler.vst3"
 if ((Get-Item $bin).VersionInfo.FileVersion -notlike "$version*") { throw "El VST3 compilado no es la version $version." }
 
-New-Item -ItemType Directory -Force $out, "$stage\VST3", "$stage\CLAP", "$stage\Manual" | Out-Null
+New-Item -ItemType Directory -Force $out, "$stage\VST3", "$stage\CLAP", "$stage\Manual", "$stage\MASTER LINK" | Out-Null
 try {
     Copy-Item "$art\VST3\BeatShuffler.vst3" "$stage\VST3" -Recurse
     Copy-Item "$art\CLAP\BeatShuffler.clap" "$stage\CLAP"
     Copy-Item "$art\CLAP\BeatShuffler.resources" "$stage\CLAP" -Recurse
     # Los manuales de ahora, tambien dentro del plugin (al compilar solo se copian cuando se enlaza)
     foreach ($dir in 'Manual', 'VST3\BeatShuffler.vst3\Contents\Resources', 'CLAP\BeatShuffler.resources') { Copy-Item "$root\docs\manual\*.pdf" "$stage\$dir" -Force }
+    # MASTER LINK, con su fecha: la copia de la User Library solo se cambia por una mas nueva
+    $link = "$root\tools\instalador\master_link"
+    Copy-Item "$link\MASTER LINK.amxd", "$link\LEEME.txt" "$stage\MASTER LINK"
+    (Get-Item "$stage\MASTER LINK\MASTER LINK.amxd").LastWriteTime = [datetime]::ParseExact((Get-Content "$link\fecha.txt" -Raw).Trim(), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     [IO.File]::WriteAllText("$stage\licencia.txt", (Get-Content "$root\LICENCIAS_TERCEROS.md" -Raw -Encoding UTF8), (New-Object Text.UTF8Encoding $true))
     & $iscc /Q "/DVersion=$version" "/DOrigen=$stage" "/DSalida=$out" "$root\tools\instalador\windows\beatshuffler.iss"
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup fallo ($LASTEXITCODE)" }

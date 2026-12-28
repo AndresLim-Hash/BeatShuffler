@@ -280,7 +280,7 @@ bool canRead (const juce::File& file)
     return file.existsAsFile() && readableExtensions().contains (file.getFileExtension(), true);
 }
 
-juce::String check (const juce::File& file)
+juce::String check (const juce::File& file, const Region* region)
 {
     if (file.isDirectory())
         return "Suelta un archivo de audio, no una carpeta";
@@ -300,7 +300,15 @@ juce::String check (const juce::File& file)
     if (audio.length <= 0)
         return file.getFileName() + juce::String::fromUTF8 (" está incompleto o vacío");
 
-    const double seconds = (double) audio.length / reader->sampleRate;
+    const double fileSeconds = (double) audio.length / reader->sampleRate;
+    const double seconds = region != nullptr ? region->end - region->start : fileSeconds;
+
+    if (region != nullptr && (region->start >= fileSeconds || region->end <= 0.0))
+        return juce::String::fromUTF8 ("El clip está vacío: no toca ninguna parte de su audio");
+
+    // De un MP3 mas largo solo se recorre el principio: el resto no se puede situar
+    if (region != nullptr && isMp3 && fileSeconds > maxSeconds)
+        return file.getFileName() + juce::String::fromUTF8 (" dura más de 10 minutos");
 
     if (seconds < minSeconds)
         return file.getFileName() + " es demasiado corto";
@@ -431,7 +439,7 @@ Timing findTiming (const juce::AudioBuffer<float>& audio, double sampleRate, dou
     return { estimated, paddedBars (estimated), "estimado" };
 }
 
-juce::String load (const juce::File& file, const Context& c, Recording& out, juce::String& tempoSource)
+juce::String load (const juce::File& file, const Context& c, Recording& out, juce::String& tempoSource, const Region* region)
 {
     const auto [reader, span, isMp3] = open (file);
 
@@ -439,20 +447,38 @@ juce::String load (const juce::File& file, const Context& c, Recording& out, juc
         return "No se puede leer el audio de " + file.getFileName();
 
     const int numChannels = juce::jlimit (1, 2, (int) reader->numChannels);
-    const int start = (int) span.start, length = (int) span.length;
     double rate = reader->sampleRate;
 
-    auto audio = std::make_shared<juce::AudioBuffer<float>> (numChannels, start + length);
+    // Del archivo se lee [from, from + wanted); con un clip de Live puede sobrar por los dos lados
+    const auto from = region != nullptr ? (juce::int64) std::llround (region->start * rate) : 0;
+    const int length = (int) (region != nullptr ? std::llround (region->end * rate) - from : span.length);
+    // Un MP3 se lee siempre desde el principio: saltar a la mitad no cae en la muestra exacta
+    const auto firstRead = isMp3 ? (juce::int64) 0 : juce::jlimit<juce::int64> (0, span.length, from);
+    const int start = isMp3 ? (int) span.start : 0;
+    const int wanted = (int) (juce::jlimit<juce::int64> (firstRead, span.length, from + length) - firstRead);
+
+    auto audio = std::make_shared<juce::AudioBuffer<float>> (numChannels, start + wanted);
 
     // Un MP3 cortado o con tramas rotas se lee hasta donde se puede: el resto queda en silencio
-    if (! reader->read (audio.get(), 0, start + length, 0, true, numChannels > 1) && ! isMp3)
+    if (! reader->read (audio.get(), 0, start + wanted, firstRead, true, numChannels > 1) && ! isMp3)
         return juce::String::fromUTF8 ("El archivo está dañado: ") + file.getFileName();
 
     if (start > 0)
     {
         for (int ch = 0; ch < numChannels; ++ch)
-            std::memmove (audio->getWritePointer (ch), audio->getReadPointer (ch, start), (size_t) length * sizeof (float));
-        audio->setSize (numChannels, length, true);
+            std::memmove (audio->getWritePointer (ch), audio->getReadPointer (ch, start), (size_t) wanted * sizeof (float));
+        audio->setSize (numChannels, wanted, true);
+    }
+
+    if (region != nullptr)
+    {
+        auto clip = std::make_shared<juce::AudioBuffer<float>> (numChannels, length);
+        clip->clear();
+        const int skip = (int) juce::jmax<juce::int64> (0, from - firstRead), silence = (int) juce::jmax<juce::int64> (0, -from);
+        if (const int n = juce::jmin (wanted - skip, length - silence); n > 0)
+            for (int ch = 0; ch < numChannels; ++ch)
+                clip->copyFrom (ch, silence, *audio, ch, skip, n);
+        audio = std::move (clip);
     }
 
     // Un valor no valido llegaria tal cual a la salida del plugin
@@ -484,7 +510,10 @@ juce::String load (const juce::File& file, const Context& c, Recording& out, juc
     bool isExplicit = false;
     const double named = tempoFromName (file.getFileNameWithoutExtension(), isExplicit);
     const double metadata = reader->metadataValues[juce::WavAudioFormat::acidTempo].getDoubleValue();
-    const auto timing = findTiming (*audio, rate, named, isExplicit, metadata, c);
+    auto timing = region != nullptr && region->bpm > 0.0 ? findTiming (*audio, rate, region->bpm, true, 0.0, c)
+                                                         : findTiming (*audio, rate, named, isExplicit, metadata, c);
+    if (region != nullptr && region->bpm > 0.0)
+        timing.source = "del clip de Live";
 
     // Compases exactos: lo que falta es silencio y lo que sobra es una cola de menos de un cuarto de compas
     const double seconds = timing.bars * barSeconds (timing.bpm, c);

@@ -174,6 +174,9 @@ void BeatShufflerMainView::startTour (bool automatic)
                        panel (Section::Pattern) });
     steps.push_back ({ "Llevar al DAW", u8 ("Cuatro fichas que se arrastran directamente a una pista. Exportar todo las guarda de una vez en la carpeta que elijas."),
                        panel (Section::Export) });
+    steps.push_back ({ "Con Ableton Live", u8 ("Si pones MASTER LINK en una pista MIDI de tu proyecto, aquí salen dos botones más: «Clip de Live», en Grabar, carga el clip de audio seleccionado; "
+                                               "«MIDI a Live», abajo, crea el clip de tu patrón. Se instala con BeatShuffler: búscalo en el navegador de Live. Necesita Max for Live."),
+                       [this] { return liveClipButton.isVisible() ? liveClipButton.getBounds().expanded (4) : sectionArea (Section::Record); } });
     steps.push_back ({ u8 ("Cómo seguir"), u8 ("El botón ? abre este tour, la guía rápida, la guía de cada sección, el modo día y los manuales en PDF. En la rueda dentada está el tamaño de la "
                                                "ventana.\n\nDeja el ratón quieto sobre cualquier control para saber qué hace. Para empezar a hacer música, abre «Guía rápida: tu primer patrón»."),
                        around ({ &settingsButton, &helpButton }) });
@@ -314,6 +317,9 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
                  around ({ &sensitivityLabel, &sensitivity, &sensitivityValue }), {}, {}, "50 %.");
             add ("Un clip en lugar de grabar", u8 ("Suelta un WAV, AIFF, FLAC, MP3 u OGG en cualquier parte de la ventana. El tempo se lee del nombre («Loop_92.wav»), del propio archivo o del proyecto; "
                                                    "arriba verás cuál ha usado."), view);
+            add ("Clip de Live", u8 ("Con MASTER LINK en una pista MIDI de tu proyecto de Ableton Live, aquí sale un botón que carga el clip de audio seleccionado: solo el trozo que usa y con el tempo de su warp."),
+                 [this] { return liveClipButton.isVisible() ? liveClipButton.getBounds().expanded (4) : sectionArea (Section::Record); },
+                 u8 ("selecciona un loop de batería en Live y pulsa «Clip de Live»."), {}, u8 ("MASTER LINK se instala con BeatShuffler: búscalo en el navegador de Live."));
             break;
 
         case Section::Separate:
@@ -388,6 +394,10 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
                  around ({ &dragAudio, &dragStems }), u8 ("en Ableton, arrastra Stems y mantén Ctrl al soltar."), "cada instrumento cae en su propia pista.", {}, each ({ &dragAudio, &dragStems }));
             add ("MIDI y MIDI original", u8 ("Las notas de tu patrón o las de lo que grabaste, con la fuerza de cada golpe. Ponlas en un Drum Rack para cambiar los sonidos o reforzarlos con otros."),
                  around ({ &dragMidi, &dragOrigMidi }));
+            add ("MIDI a Live", u8 ("Con MASTER LINK en tu proyecto, este botón crea el clip MIDI de tu patrón sin arrastrar nada: en la pista MIDI seleccionada, o en una nueva, en la vista Session. "
+                                    "Nunca pisa un clip que ya tengas."),
+                 [this] { return sendLiveButton.isVisible() ? sendLiveButton.getBounds().expanded (4) : sectionArea (Section::Export); },
+                 u8 ("selecciona en Live la pista de tu Drum Rack y pulsa «MIDI a Live»."), u8 ("el clip aparece en esa pista, del largo exacto del loop."));
             add ("Carpeta y Exportar todo", u8 ("Lo que arrastras se guarda en Documentos\\BeatShuffler\\Exports, para que el DAW lo encuentre siempre. En Ableton, «Recopilar todo y guardar» lo copia al proyecto. "
                                                 "Exportar todo lo guarda donde tú digas."),
                  around ({ &exportButton, &folderButton }));
