@@ -143,6 +143,7 @@ public:
         else if (part == "cerrar")    closing();
         else if (part == "live")      withLive();
         else if (part == "secciones") sectionFills();
+        else if (part == "escenas")   scenePatterns();
         else                          report (false, "no existe la parte " + part);
         writeSummary();
     }
@@ -429,10 +430,13 @@ private:
                 fakeLive->select (1, "Funk 124", juce::File::getSpecialLocation (juce::File::currentExecutableFile), true, 0.0, 4.0, bpm);
                 fakeLive->locators ({ { 0.0, "Intro" }, { 32.0, "Estribillo" } });
                 processor->setSectionFills (true);
+                fakeLive->scenes ({ "Estrofa", "Estribillo" });
+                fakeLive->scene (1, "Estribillo");
+                processor->setScenePatterns (true);
                 break;
             case 13:
                 shot ("live");
-                for (const auto* id : { "clip-de-live", "midi-a-live", "fill-de-seccion" })
+                for (const auto* id : { "clip-de-live", "midi-a-live", "fill-de-seccion", "patron-por-escena" })
                     if (auto* c = root()->findChildWithID (id))
                         places->setProperty (id, juce::Array<juce::var> { c->getX(), c->getY(), c->getWidth(), c->getHeight() });
                 outDir.getChildFile ("controles.json").replaceWithText (juce::JSON::toString (juce::var (places.get())), false, false, "\n");
@@ -1862,9 +1866,10 @@ private:
     }
 
     /** Fill antes de cada localizador, con un MASTER LINK simulado y comparando el audio con el del patron solo. */
-    void sectionFills()
+    /** Un loop de cuatro compases en un WAV. */
+    juce::File writeLoop (const juce::String& name)
     {
-        const auto file = outDir.getChildFile ("secciones.wav");
+        const auto file = outDir.getChildFile (name);
         file.deleteFile();
         {
             const auto samples = makeSong (4);
@@ -1876,7 +1881,238 @@ private:
             juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24))
                 ->writeFromAudioSampleBuffer (audio, 0, length);
         }
+        return file;
+    }
 
+    void scenePatterns()
+    {
+        const auto file = writeLoop ("escenas.wav");
+        FakePlayHead head;
+        head.playing = false;
+        auto plugin = std::make_unique<BeatShufflerProcessor>();
+        plugin->setPlayHead (&head);
+        plugin->setPlayConfigDetails (2, 2, sr, blockSize);
+        plugin->prepareToPlay (sr, blockSize);
+        std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
+        auto& view = dynamic_cast<BeatShufflerEditor&> (*window).getMainView();
+        auto* button = dynamic_cast<juce::Button*> (view.findChildWithID ("patron-por-escena"));
+        pump (300);
+        report (button != nullptr && ! button->isVisible() && ! plugin->getScenePatterns(), "sin MASTER LINK, Patron por escena no sale y esta apagado");
+
+        FakeLive live (plugin->link());
+        const auto until = [&] (const std::function<bool()>& done, double seconds)
+        {
+            int n = 0;
+            return waitFor ([&] { if (n++ % 40 == 0) live.hello(); return done(); }, seconds);
+        };
+        const auto rest = [&] (double seconds) { until ([] { return false; }, seconds); };
+
+        // Suena un tramo. Cada pocos bloques corren los temporizadores, como en el DAW; `at` manda los avisos de Live en su pulso
+        juce::AudioBuffer<float> block (2, blockSize);
+        juce::MidiBuffer midi;
+        const auto play = [&] (double from, double to, std::vector<std::pair<double, std::function<void()>>> at = {})
+        {
+            std::vector<float> out;
+            head.playing = false;
+            for (int i = 0; i < 40; ++i) { block.clear(); plugin->processBlock (block, midi); }
+            head.playing = true;
+            size_t done = 0;
+            int n = 0;
+            for (auto p = (juce::int64) std::llround (from * spq); p < (juce::int64) (to * spq); p += blockSize)
+            {
+                while (done < at.size() && (double) p / spq >= at[done].first)
+                    at[done++].second();
+                head.samplePos = p;
+                block.clear();
+                plugin->processBlock (block, midi);
+                out.insert (out.end(), block.getReadPointer (0), block.getReadPointer (0) + blockSize);
+                if (++n % 8 == 0)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (at.empty() ? 1 : 12);
+                if (n % 200 == 0)
+                    live.hello();
+            }
+            head.playing = false;
+            block.clear();
+            plugin->processBlock (block, midi);
+            return out;
+        };
+        const auto differs = [] (const std::vector<float>& a, const std::vector<float>& b, double from, double to)
+        {
+            double most = 0.0;
+            for (auto i = (size_t) std::llround (from * spq); i < juce::jmin (a.size(), b.size(), (size_t) std::llround (to * spq)); ++i)
+                most = juce::jmax (most, (double) std::abs (a[i] - b[i]));
+            return most;
+        };
+        const auto pattern = [] (const BeatShufflerProcessor& p) { double s = 0.0; for (const auto& h : p.getPattern().hits) s = s * 1.0001 + h.ppq * 7.0 + h.sliceIndex + h.gain; return s; };
+        const auto launch = [&] (int index, const std::string& name) { live.scene (index, name); return until ([&] { return plugin->getSceneName() == juce::String::fromUTF8 (name.c_str()); }, 1.0); };
+
+        plugin->loadAudioFile (file);
+        until ([&] { return plugin->isAnalyzing(); }, 2.0);
+        report (until ([&] { return ! plugin->isAnalyzing() && ! plugin->getPattern().hits.empty() && button->isVisible(); }, 60.0), "con MASTER LINK sale el boton");
+        double tail = 0.0;
+        for (const auto& slice : plugin->getSession().slices)
+            tail = juce::jmax (tail, (double) slice.length / spq);
+
+        const auto common = pattern (*plugin);
+        const auto commonSound = play (0.0, 40.0);
+        button->onClick();
+        rest (0.3);
+        report (button->getToggleState() && button->getTooltip().contains ("Lanza una escena") && pattern (*plugin) == common, "encendido y sin escenas no cambia nada: " + button->getTooltip());
+
+        // Estrofa con su patron
+        live.scenes ({ "Estrofa", "Estribillo", "Puente \xc3\xb1", "" });
+        report (launch (0, "Estrofa") && pattern (*plugin) == common && until ([&] { return button->getButtonText() == "Escena: Estrofa"; }, 1.0), "una escena nueva empieza con el patron que habia: " + button->getButtonText());
+        plugin->rollDice();
+        const auto verse = pattern (*plugin);
+        const auto verseSound = play (0.0, 40.0);
+        report (verse != common && plugin->getNumScenePatterns() == 1, "al cambiarlo pasa a ser el suyo (" + juce::String (common, 4) + " -> " + juce::String (verse, 4) + ", propios " + juce::String (plugin->getNumScenePatterns()) + ", escena " + plugin->getSceneName() + ")");
+
+        // El Estribillo espera al compas 3 (pulso 8); Live tarda en decir que ya suena
+        juce::String waiting;
+        auto changed = play (0.0, 40.0, { { 5.0, [&] { live.next (1, "Estribillo", 8.0); } },
+                                          { 7.0, [&] { waiting = plugin->getNextSceneName(); } },
+                                          { 8.5, [&] { live.next (-1); live.scene (1, "Estribillo"); } } });
+        report (waiting == "Estribillo" && plugin->getSceneName() == "Estribillo" && pattern (*plugin) == common, "la escena lanzada se prepara y entra: " + waiting);
+        report (differs (changed, verseSound, 0.0, 7.95) < 1.0e-6 && differs (changed, commonSound, 8.0 + tail, 40.0) < 1.0e-6 && differs (changed, verseSound, 8.0, 12.0) > 0.05,
+                "hasta el compas suena la Estrofa y desde el compas el Estribillo, muestra a muestra");
+
+        plugin->rollDice();
+        const auto chorus = pattern (*plugin);
+        const auto chorusSound = play (0.0, 40.0);
+        report (chorus != common && chorus != verse && plugin->getNumScenePatterns() == 2 && launch (0, "Estrofa") && pattern (*plugin) == verse, "cada una guarda el suyo");
+
+        // Se anula antes de entrar
+        changed = play (0.0, 24.0, { { 5.0, [&] { live.next (1, "Estribillo", 8.0); } }, { 6.5, [&] { live.next (-1); } } });
+        report (pattern (*plugin) == verse && differs (changed, verseSound, 0.0, 24.0) < 1.0e-6 && plugin->getNextSceneName().isEmpty(), "anulada antes de entrar, no cambia nada");
+
+        // Con latencia, Live la da por sonando un poco antes de que el audio llegue al compas
+        changed = play (0.0, 40.0, { { 5.0, [&] { live.next (1, "Estribillo", 8.0); } }, { 7.7, [&] { live.next (-1); } }, { 7.85, [&] { live.scene (1, "Estribillo"); } } });
+        report (pattern (*plugin) == chorus && differs (changed, verseSound, 0.0, 7.95) < 1.0e-6 && differs (changed, chorusSound, 8.0 + tail, 40.0) < 1.0e-6, "aunque Live la de por lanzada un poco antes, entra en su compas");
+        launch (0, "Estrofa");
+
+        // Se edita mientras otra espera
+        changed = play (0.0, 24.0, { { 4.0, [&] { live.next (1, "Estribillo", 8.0); } }, { 6.0, [&] { auto g = plugin->getGroove(); plugin->setGroove (g); } },
+                                     { 8.6, [&] { live.next (-1); live.scene (1, "Estribillo"); } } });
+        report (pattern (*plugin) == chorus && differs (changed, chorusSound, 8.0 + tail, 24.0) < 1.0e-6 && differs (changed, chorusSound, 8.0, 8.0 + tail) < 1.5, "tocar un ajuste mientras espera no la pierde");
+
+        // Prevista, pero Live acaba lanzando otra cosa: manda Live
+        launch (0, "Estrofa");
+        play (0.0, 24.0, { { 5.0, [&] { live.next (1, "Estribillo", 8.0); } }, { 9.0, [&] { live.next (-1); } } });
+        report (until ([&] { return plugin->getSceneName() == "Estrofa"; }, 2.0) && pattern (*plugin) == verse, "si Live no la confirma, vuelve a la que suena");
+
+        // Un dispositivo anterior no avisa: cambia en cuanto suena, sin cortar ni repetir
+        changed = play (0.0, 40.0, { { 8.2, [&] { live.scene (1, "Estribillo"); } } });
+        report (pattern (*plugin) == chorus && differs (changed, verseSound, 0.0, 8.19) < 1.0e-6 && differs (changed, chorusSound, 12.0 + tail, 40.0) < 1.0e-6, "sin aviso previo, cambia en cuanto suena");
+        double step = 0.0;
+        for (size_t i = (size_t) std::llround (8.2 * spq); i < (size_t) std::llround (10.0 * spq); ++i)
+            step = juce::jmax (step, (double) std::abs (changed[i] - changed[i - 1]));
+        double usual = 0.0;
+        for (const auto* a : { &verseSound, &chorusSound })
+            for (size_t i = 1; i < a->size(); ++i)
+                usual = juce::jmax (usual, (double) std::abs ((*a)[i] - (*a)[i - 1]));
+        report (step <= usual * 1.5, "y sin chasquido (" + juce::String (step, 3) + " de " + juce::String (usual, 3) + ")");
+
+        // Deshacer sigue a su escena
+        launch (0, "Estrofa");
+        plugin->undo();
+        report (pattern (*plugin) == verse, "deshacer algo del Estribillo no toca la Estrofa");
+        report (launch (1, "Estribillo") && pattern (*plugin) == common, "y en el Estribillo queda deshecho");
+        plugin->redo();
+        report (pattern (*plugin) == chorus, "rehacer");
+
+        // Escuchando propuestas se lanza otra escena
+        plugin->makeCandidates (3);
+        plugin->auditionCandidate (2);
+        const auto chosen = pattern (*plugin);
+        report (launch (0, "Estrofa") && plugin->getNumCandidates() == 0 && pattern (*plugin) == verse && launch (1, "Estribillo") && pattern (*plugin) == chosen, "la propuesta que sonaba se queda en su escena");
+        plugin->undo();
+        report (pattern (*plugin) == chorus, "y se puede deshacer");
+
+        // Cambio de nombre y copia
+        live.scenes ({ "Estrofa", "Coro", "Puente \xc3\xb1", "" });
+        rest (0.3);
+        report (launch (1, "Coro") && pattern (*plugin) == chorus && plugin->getNumScenePatterns() == 2, "al cambiar el nombre de una escena, su patron la sigue");
+        live.scenes ({ "Estrofa", "Coro", "Coro", "Puente \xc3\xb1", "" });
+        rest (0.3);
+        live.scenes ({ "Estrofa", "Coro", "Coro 2", "Puente \xc3\xb1", "" });
+        rest (0.3);
+        report (launch (2, "Coro 2") && pattern (*plugin) == chorus && plugin->getNumScenePatterns() == 3, "duplicada y con otro nombre, se lleva una copia");
+        plugin->rollDice();
+        const auto second = pattern (*plugin);
+        report (launch (1, "Coro") && pattern (*plugin) == chorus && second != chorus, "que ya va por su cuenta");
+        live.scene (4, "");
+        report (until ([&] { return plugin->getSceneName() == "5"; }, 1.0) && pattern (*plugin) == common && until ([&] { return button->getButtonText() == "Escena: 5"; }, 1.0), "una escena sin nombre va por su numero, y sin patron propio usa el comun");
+
+        // El proyecto guardado
+        launch (0, "Estrofa");
+        juce::MemoryBlock state;
+        plugin->getStateInformation (state);
+        {
+            BeatShufflerProcessor other;
+            other.setPlayConfigDetails (2, 2, sr, blockSize);
+            other.prepareToPlay (sr, blockSize);
+            other.setStateInformation (state.getData(), (int) state.getSize());
+            const auto is = [&] (int index, const std::string& name, double wanted)
+            {
+                live.scene (index, name);
+                return until ([&] { return other.getSceneName() == juce::String::fromUTF8 (name.c_str()); }, 1.0) && std::abs (pattern (other) - wanted) < 1.0e-3;
+            };
+            report (other.getScenePatterns() && other.getSceneName() == "Estrofa" && std::abs (pattern (other) - verse) < 1.0e-3 && other.getNumScenePatterns() == 3, "al reabrir el proyecto estan todos y en su escena");
+            report (is (1, "Coro", chorus) && is (2, "Coro 2", second) && is (3, "Puente \xc3\xb1", common) && is (0, "Estrofa", verse), "y cada escena suena con el suyo");
+        }
+        rest (0.2);
+
+        // Evolucionar: las variaciones no se quedan con el patron de la escena
+        auto settings = plugin->getGeneratorSettings();
+        settings.evolve = true;
+        settings.evolveBars = 1;
+        plugin->setGeneratorSettings (settings);
+        play (0.0, 24.0, { { 9.0, [&] { live.next (1, "Coro", 16.0); } }, { 16.5, [&] { live.next (-1); live.scene (1, "Coro"); } } });
+        report (plugin->getEvolveGeneration() >= 2 && plugin->getSceneName() == "Coro", "Evolucionar sigue en la escena nueva (" + juce::String (plugin->getEvolveGeneration()) + " variaciones)");
+        launch (0, "Estrofa");
+        report (pattern (*plugin) == verse, "y al volver, la Estrofa esta como estaba");
+        settings.evolve = false;
+        plugin->setGeneratorSettings (settings);
+        report (launch (1, "Coro") && pattern (*plugin) == chorus, "el Coro tambien");
+
+        // Apagarlo deja lo que suena; encenderlo sigue donde estaba
+        button->onClick();
+        live.scene (0, "Estrofa");
+        rest (0.4);
+        report (! button->getToggleState() && pattern (*plugin) == chorus && button->getButtonText() == juce::String::fromUTF8 ("Patr\xc3\xb3n por escena"), "apagado, se queda el que suena");
+        button->onClick();
+        report (until ([&] { return plugin->getSceneName() == "Estrofa"; }, 1.0) && pattern (*plugin) == verse, "al encenderlo vuelven los de antes");
+        live.scene (-1);
+        rest (0.3);
+        report (plugin->getSceneName() == "Estrofa" && pattern (*plugin) == verse, "al parar los clips se queda la ultima, para seguir editandola");
+
+        // Otra separacion y vuelta
+        const auto own = plugin->getNumScenePatterns();
+        plugin->setSeparation (bs::SeparationMode::Off);
+        report (until ([&] { return ! plugin->isAnalyzing(); }, 60.0) && plugin->getNumScenePatterns() == 0, "con otro analisis se empieza de nuevo");
+        plugin->setSeparation (bs::SeparationMode::Fast);
+        report (plugin->getNumScenePatterns() == own && pattern (*plugin) == verse && launch (1, "Coro") && pattern (*plugin) == chorus, "y al volver al anterior estan todos");
+
+        // Sin percusion en ninguna escena
+        plugin->setPercSource (bs::PercSource::Off);
+        bool clean = true;
+        for (const auto& [index, name] : std::vector<std::pair<int, std::string>> { { 0, "Estrofa" }, { 1, "Coro" }, { 2, "Coro 2" } })
+        {
+            launch (index, name);
+            for (const auto& h : plugin->getPattern().hits)
+                clean = clean && ! (plugin->getSession().slices[(size_t) h.sliceIndex].generated && plugin->getSession().slices[(size_t) h.sliceIndex].cls != bs::DrumClass::Tom);
+        }
+        report (clean, "apagar la percusion la quita de todas las escenas");
+
+        report (waitFor ([&] { return ! plugin->link().alive(); }, 6.0) && button->isVisible() && until ([&] { return true; }, 0.1), "sin MASTER LINK, encendido, el boton se queda para poder apagarlo");
+        window = nullptr;
+        plugin = nullptr;
+        file.deleteFile();
+    }
+
+    void sectionFills()
+    {
+        const auto file = writeLoop ("secciones.wav");
         FakePlayHead head;
         head.playing = false;
         auto plugin = std::make_unique<BeatShufflerProcessor>();

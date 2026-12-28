@@ -144,7 +144,7 @@ private:
     bs::CandidatesBar candidatesBar;
 
     // En directo
-    juce::TextButton evolveButton { "Evolucionar" }, sectionFillButton { bs::u8 ("Fill de sección") };
+    juce::TextButton evolveButton { "Evolucionar" }, sectionFillButton { bs::u8 ("Fill de sección") }, scenesButton { bs::u8 ("Patrón por escena") };
     juce::ComboBox evolveBox;
     juce::Label evolveLabel, evolveBoxLabel;
     int lastEvolveGeneration = 0;

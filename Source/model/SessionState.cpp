@@ -91,6 +91,49 @@ static std::shared_ptr<juce::AudioBuffer<float>> decodeFlac (const juce::MemoryB
     return buffer;
 }
 
+juce::ValueTree toValueTree (const Pattern& pattern)
+{
+    juce::ValueTree p (ids::pattern);
+    p.setProperty (ids::nextId, pattern.nextId, nullptr);
+
+    for (const auto& h : pattern.hits)
+    {
+        juce::ValueTree t (ids::hit);
+        t.setProperty (ids::id, h.id, nullptr)
+         .setProperty (ids::sliceIndex, h.sliceIndex, nullptr)
+         .setProperty (ids::ppq, h.ppq, nullptr)
+         .setProperty (ids::gain, h.gain, nullptr);
+        p.appendChild (t, nullptr);
+    }
+
+    return p;
+}
+
+Pattern patternFrom (const juce::ValueTree& p, const Session& session)
+{
+    Pattern pattern;
+    const double loopLength = session.recording.lengthInQuarters();
+    int maxId = 0;
+
+    for (const auto& t : p)
+    {
+        PatternHit h;
+        h.id         = t.getProperty (ids::id);
+        h.sliceIndex = t.getProperty (ids::sliceIndex);
+        h.ppq        = t.getProperty (ids::ppq);
+        h.gain       = juce::jlimit (0.0f, 2.0f, (float) t.getProperty (ids::gain, 1.0f));
+
+        if (juce::isPositiveAndBelow (h.sliceIndex, (int) session.slices.size()) && h.ppq >= 0.0 && h.ppq < loopLength)
+        {
+            pattern.hits.push_back (h);
+            maxId = juce::jmax (maxId, h.id);
+        }
+    }
+
+    pattern.nextId = juce::jmax (maxId + 1, (int) p.getProperty (ids::nextId, 1));
+    return pattern;
+}
+
 juce::ValueTree toValueTree (const Session& session)
 {
     juce::ValueTree tree (ids::session);
@@ -167,20 +210,7 @@ juce::ValueTree toValueTree (const Session& session)
 
     tree.appendChild (s, nullptr);
 
-    juce::ValueTree p (ids::pattern);
-    p.setProperty (ids::nextId, session.pattern.nextId, nullptr);
-
-    for (const auto& h : session.pattern.hits)
-    {
-        juce::ValueTree t (ids::hit);
-        t.setProperty (ids::id, h.id, nullptr)
-         .setProperty (ids::sliceIndex, h.sliceIndex, nullptr)
-         .setProperty (ids::ppq, h.ppq, nullptr)
-         .setProperty (ids::gain, h.gain, nullptr);
-        p.appendChild (t, nullptr);
-    }
-
-    tree.appendChild (p, nullptr);
+    tree.appendChild (toValueTree (session.pattern), nullptr);
     tree.setProperty (ids::selStart, session.selectionStart, nullptr)
         .setProperty (ids::selEnd, session.selectionEnd, nullptr);
     return tree;
@@ -267,26 +297,7 @@ bool fromValueTree (const juce::ValueTree& tree, Session& session)
             result.slices.push_back (sl);
     }
 
-    const auto p = tree.getChildWithName (ids::pattern);
-    const double loopLength = rec.lengthInQuarters();
-    int maxId = 0;
-
-    for (const auto& t : p)
-    {
-        PatternHit h;
-        h.id         = t.getProperty (ids::id);
-        h.sliceIndex = t.getProperty (ids::sliceIndex);
-        h.ppq        = t.getProperty (ids::ppq);
-        h.gain       = juce::jlimit (0.0f, 2.0f, (float) t.getProperty (ids::gain, 1.0f));
-
-        if (juce::isPositiveAndBelow (h.sliceIndex, (int) result.slices.size()) && h.ppq >= 0.0 && h.ppq < loopLength)
-        {
-            result.pattern.hits.push_back (h);
-            maxId = juce::jmax (maxId, h.id);
-        }
-    }
-
-    result.pattern.nextId = juce::jmax (maxId + 1, (int) p.getProperty (ids::nextId, 1));
+    result.pattern = patternFrom (tree.getChildWithName (ids::pattern), result);
     result.selectionStart = tree.getProperty (ids::selStart, 0.0);
     result.selectionEnd   = tree.getProperty (ids::selEnd, 0.0);
 

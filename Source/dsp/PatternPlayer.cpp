@@ -70,7 +70,7 @@ PatternPlayer::PatternPlayer()
 }
 
 //==============================================================================
-void PatternPlayer::setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot)
+void PatternPlayer::setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot, bool cutVoices)
 {
     if (snapshot != nullptr)
     {
@@ -84,6 +84,7 @@ void PatternPlayer::setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapsho
         const juce::SpinLock::ScopedLockType lock (pendingLock);
         pending = std::move (snapshot);
         pendingValid = true;
+        pendingCut = pendingCut || cutVoices;
         pendingQueued = nullptr;        // un cambio inmediato anula el que estaba en cola
         pendingQueuedValid = true;
     }
@@ -199,7 +200,8 @@ void PatternPlayer::process (juce::AudioBuffer<float>& output,
             current = std::move (pending);
             pending = nullptr;
             pendingValid = false;
-            needsRechase = true;   // recolocar las voces segun el patron nuevo
+            needsRechase = needsRechase || pendingCut || ! sameAudio;   // recolocar las voces segun el patron nuevo
+            pendingCut = false;
         }
 
         if (lock.isLocked() && pendingQueuedValid)

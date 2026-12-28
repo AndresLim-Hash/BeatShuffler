@@ -124,6 +124,10 @@ namespace SessionIO
 
     /** Reconstruye la sesion. Devuelve false si no hay grabacion valida. */
     bool fromValueTree (const juce::ValueTree& tree, Session& session);
+
+    /** Un patron suelto. Al leerlo se quitan los golpes que no caben en la sesion. */
+    juce::ValueTree toValueTree (const Pattern&);
+    Pattern patternFrom (const juce::ValueTree&, const Session&);
 }
 
 } // namespace bs

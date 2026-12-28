@@ -174,8 +174,8 @@ void BeatShufflerMainView::startTour (bool automatic)
                        panel (Section::Pattern) });
     steps.push_back ({ "Llevar al DAW", u8 ("Cuatro fichas que se arrastran directamente a una pista. Exportar todo las guarda de una vez en la carpeta que elijas."),
                        panel (Section::Export) });
-    steps.push_back ({ "Con Ableton Live", u8 ("Si pones MASTER LINK en una pista MIDI de tu proyecto, aquí salen tres botones más: «Clip de Live», en Grabar, carga el clip de audio seleccionado; "
-                                               "«Fill de sección», en En directo, pone un fill antes de cada localizador; «MIDI a Live», abajo, crea el clip de tu patrón. Se instala con BeatShuffler: búscalo en el navegador de Live. Necesita Max for Live."),
+    steps.push_back ({ "Con Ableton Live", u8 ("Si pones MASTER LINK en una pista MIDI de tu proyecto, aquí salen cuatro botones más: «Clip de Live», en Grabar, carga el clip de audio seleccionado; "
+                                               "«Fill de sección», en En directo, pone un fill antes de cada localizador; «Patrón por escena», debajo, da a cada escena el suyo; «MIDI a Live», abajo, crea el clip de tu patrón. Se instala con BeatShuffler: búscalo en el navegador de Live. Necesita Max for Live."),
                        [this] { return liveClipButton.isVisible() ? liveClipButton.getBounds().expanded (4) : sectionArea (Section::Record); } });
     steps.push_back ({ u8 ("Cómo seguir"), u8 ("El botón ? abre este tour, la guía rápida, la guía de cada sección, el modo día y los manuales en PDF. En la rueda dentada está el tamaño de la "
                                                "ventana.\n\nDeja el ratón quieto sobre cualquier control para saber qué hace. Para empezar a hacer música, abre «Guía rápida: tu primer patrón»."),
@@ -368,6 +368,10 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
                                           "duración de fill del dado, y respeta los candados. Solo cambia lo que suena: tu patrón y lo que exportas desde aquí siguen igual."),
                  [this] { return sectionFillButton.isVisible() ? sectionFillButton.getBounds().expanded (4) : sectionArea (Section::Live); },
                  u8 ("pon localizadores donde cambia la canción, enciéndelo y dale a Play un compás antes."), u8 ("un fill que lleva a la sección nueva. Apágalo y enciéndelo para que salgan otros."));
+            add (u8 ("Patrón por escena"), u8 ("También con MASTER LINK: la estrofa, el estribillo y el puente, cada uno con su patrón. Al lanzar una escena de Live entra el suyo, en su compás. Lo que cambies se queda en la "
+                                            "escena que ves escrita en el botón; las que no toques comparten el patrón que había al empezar."),
+                 [this] { return scenesButton.isVisible() ? scenesButton.getBounds().expanded (4) : sectionArea (Section::Live); },
+                 u8 ("enciéndelo, lanza una escena y tira el dado. Lanza otra y vuelve a tirar."), u8 ("cada escena recupera su ritmo al lanzarla."), u8 ("ponles nombre: así su patrón las sigue aunque las muevas."));
             break;
 
         case Section::Pattern:

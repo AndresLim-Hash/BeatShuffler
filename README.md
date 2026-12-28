@@ -16,7 +16,7 @@ Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo 
 | Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
 | **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
 | **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
-| **Ableton Live, con MASTER LINK** (Max for Live, va en el instalador): *Clip de Live* carga el clip de audio seleccionado, *Fill de sección* toca un fill antes de cada localizador y *MIDI a Live* crea el del patrón. `Source/link/MasterLink` y `tools/instalador/master_link` son copias de la carpeta `MasterLink`: los cambios se hacen allí | Probarlo dentro de Live |
+| **Ableton Live, con MASTER LINK** (Max for Live, va en el instalador): *Clip de Live* carga el clip de audio seleccionado, *Fill de sección* toca un fill antes de cada localizador, *Patrón por escena* da a cada escena el suyo y *MIDI a Live* crea el del patrón. `Source/link/MasterLink` y `tools/instalador/master_link` son copias de la carpeta `MasterLink`: los cambios se hacen allí | Probarlo dentro de Live |
 | **Interfaz de la familia Blackpanda** (la de Reanima y apeSCape): modo noche y modo día, ventana escalable, medidores, tour, guía rápida, guía de cada sección y dos manuales en PDF | |
 | Todo se guarda con el proyecto (audio y capas en FLAC) | |
 
@@ -207,6 +207,7 @@ El shaker dentro de un loop suele salir como hat cerrado (mismo papel rítmico p
 | Candado | Clic en la etiqueta de la fila (Carriles) o en la leyenda de abajo: el dado no toca ese sonido |
 | **EVOLUCIONAR** | Mientras suena, cambia el patrón cada N compases, justo al empezar el compás. Al pararlo te quedas con lo que suena (Ctrl+Z vuelve a antes) |
 | **Fill de sección** | Solo con MASTER LINK. Los fills de todos los localizadores se preparan de antemano y el reproductor los cambia en su muestra: también al exportar la canción. No toca el patrón; los localizadores se guardan con el proyecto |
+| **Patrón por escena** | Solo con MASTER LINK. Al lanzar una escena, su patrón se deja en cola y entra en su compás (`/ml/next`); con un dispositivo anterior al 28-12-2026, en cuanto suena. Se edita siempre el de la escena que suena. `Source/model/ScenePatterns.h` |
 
 El dado solo actúa dentro de la **zona de trabajo** si hay una marcada. Puede mover, añadir (redobles, notas fantasma, rolls de hats, flams) y quitar golpes, pero siempre usando los sonidos que grabaste.
 

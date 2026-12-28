@@ -404,6 +404,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     sendLiveButton.onClick = [this] { sendMidiToLive(); };
     sectionFillButton.onClick = [this] { processor.setSectionFills (! processor.getSectionFills()); updateGeneratorControls(); updateLive(); };
     addChildComponent (sectionFillButton);
+    scenesButton.onClick = [this] { processor.setScenePatterns (! processor.getScenePatterns()); updateLive(); };
+    addChildComponent (scenesButton);
     addChildComponent (liveClipButton);
     addChildComponent (sendLiveButton);
 
@@ -417,7 +419,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
              { &separationButtons[0], "separar" }, { &listenPattern, "escuchar" }, { &outputKnob, "salida" },
              { &dice, "dado" }, { &modeButtons[0], "modo" }, { &styleBox, "genero" }, { &intensity, "intensidad" },
              { &fillBox, "fill" }, { &tomBox, "toms" }, { &percBox, "percusion" }, { &candidatesBar, "propuestas" },
-             { &evolveButton, "evolucionar" }, { &evolveBox, "cada" }, { &sectionFillButton, "fill-de-seccion" },
+             { &evolveButton, "evolucionar" }, { &evolveBox, "cada" }, { &sectionFillButton, "fill-de-seccion" }, { &scenesButton, "patron-por-escena" },
              { &viewWave, "onda" }, { &viewLanes, "carriles" }, { &gridBox, "rejilla" }, { &swing, "swing" },
              { &undoButton, "deshacer" }, { &originalButton, "original" }, { &zoneLabel, "zona" }, { &patternView, "patron" }, { &legend, "instrumentos" },
              { &dragAudio, "audio" }, { &dragMidi, "midi" }, { &dragOrigMidi, "midi-original" }, { &dragStems, "stems" },
@@ -506,6 +508,7 @@ void BeatShufflerMainView::applyColours()
     for (auto* b : { &viewWave, &viewLanes })          tint (*b, sectionColour (Section::Pattern));
     tint (evolveButton, sectionColour (Section::Live));
     tint (sectionFillButton, sectionColour (Section::Live));
+    tint (scenesButton, sectionColour (Section::Live));
 
     sensitivity.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Record));
     outputKnob.setColour (juce::Slider::rotarySliderFillColourId, sectionColour (Section::Listen));
@@ -658,6 +661,31 @@ void BeatShufflerMainView::updateLive()
         }
         sectionFillButton.setTooltip (u8 ("Un fill justo antes de cada localizador del Arrangement de Live, con el género, la intensidad y la duración de fill del dado. Tu patrón no cambia.") + now);
     }
+
+    const bool scenes = processor.getScenePatterns();
+    if (scenesButton.isVisible() != (connected || scenes))
+        scenesButton.setVisible (! scenesButton.isVisible());
+    if (scenesButton.isVisible())
+    {
+        const auto name = scenes ? processor.getSceneName() : juce::String();
+        const auto next = scenes ? processor.getNextSceneName() : juce::String();
+        const auto shorten = [] (const juce::String& s, int most) { return s.length() > most ? s.substring (0, most - 1).trimEnd() + u8 ("…") : s; };
+        scenesButton.setToggleState (scenes, juce::dontSendNotification);
+        scenesButton.setButtonText (name.isEmpty() ? u8 ("Patrón por escena") : "Escena: " + shorten (name, 20));
+
+        juce::String now;
+        if (scenes && ! connected)
+            now = u8 (" Ahora no hay señal de MASTER LINK.");
+        else if (next.isNotEmpty())
+            now = " Va a entrar: " + shorten (next, 40) + ".";
+        else if (name.isNotEmpty())
+            now = u8 (" Estás en: ") + shorten (name, 40) + ".";
+        else if (scenes)
+            now = " Lanza una escena en Live para empezar.";
+        scenesButton.setTooltip (u8 ("Cada escena de Live con su patrón: al lanzarla entra el suyo, y lo que cambias se queda en ella. Las que no toques comparten el que había al empezar.") + now);
+    }
+    if (const auto elsewhere = processor.takeSceneNotice(); elsewhere.isNotEmpty())
+        flash (u8 ("ese cambio era de otra escena: ") + elsewhere.substring (0, 40));
 
     if (liveClipButton.isVisible())
     {
@@ -1266,6 +1294,10 @@ void BeatShufflerMainView::resized()
         auto r = inside (Section::Live);
         evolveButton.setBounds (captioned (r, r.getWidth() / 2, evolveLabel).reduced (2, 0));
         evolveBox.setBounds (captioned (r, r.getWidth(), evolveBoxLabel).reduced (2, 0));
+
+        // Debajo, a todo el ancho: enseña el nombre de la escena
+        const auto area = sectionArea (Section::Live).reduced (14, 0);
+        scenesButton.setBounds (area.withTop (evolveButton.getBottom() + 4).withHeight (juce::jmin (22, area.getBottom() - 5 - evolveButton.getBottom() - 4)));
     }
 
     // Patron: la barra de edicion a la altura del titulo, la vista y la leyenda

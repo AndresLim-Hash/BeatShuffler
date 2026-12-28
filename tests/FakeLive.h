@@ -58,7 +58,17 @@ struct FakeLive
     int revision = 0;
 
     /** La escena que suena, o -1 */
-    void scene (int index) { Message ("/ml/scene").i (index).s (index < 0 ? "" : "Estrofa").send (link); }
+    void scene (int index, const std::string& name = "Estrofa") { Message ("/ml/scene").i (index).s (index < 0 ? "" : name).send (link); }
+    /** La que esta lanzada y espera, o -1 */
+    void next (int index, const std::string& name = {}, double beat = -1.0) { Message ("/ml/next").i (index).s (name).f ((float) beat).send (link); }
+    void scenes (const std::vector<std::string>& names)
+    {
+        Message m ("/ml/sections");
+        m.i (++revision).i (1).i ((int) names.size()).i (0);
+        for (const auto& n : names)
+            m.f (-1.0f).s (n);
+        m.send (link);
+    }
 
     /** Recoge las ordenes que han llegado y contesta. */
     void serve()

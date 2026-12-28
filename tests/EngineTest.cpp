@@ -3,6 +3,7 @@
 // deteccion, clasificacion, reproduccion sincronizada y guardado.
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include "model/ScenePatterns.h"
 #include "dsp/SyncRecorder.h"
 #include "dsp/DrumAnalyzer.h"
 #include "dsp/HitClassifier.h"
@@ -1094,6 +1095,60 @@ int main()
         const auto old = std::make_shared<FillPlan>();
         old->fills.push_back ({ foreign, 5.94, 7.1 });
         check (play (old, 512, 0.0, 12.0) == play (nullptr, 512, 0.0, 12.0), "un fill de otra grabacion no suena");
+
+        // Cambio inmediato sin cortar: el golpe de antes termina y el nuevo no empieza por la mitad
+        for (const bool cut : { true, false })
+        {
+            PatternPlayer q;
+            q.prepare (sr);
+            q.setSnapshot (base);
+            juce::AudioBuffer<float> block (1, 64);
+            float before = 0.0f, after = 0.0f;
+            for (juce::int64 at = 0; at < (juce::int64) (1.5 * spq); at += 64)
+            {
+                if (at / 64 == (juce::int64) (0.3 * spq) / 64)
+                    q.setSnapshot (fill, cut);
+                block.clear();
+                q.process (block, makePosition (at, true), true);
+                if (at <= (juce::int64) (0.4 * spq)) before = block.getSample (0, 0);
+                if (at <= (juce::int64) (1.3 * spq)) after = block.getSample (0, 0);
+            }
+            check (std::abs (before - (cut ? -0.25f : 0.5f)) < 1.0e-3f && std::abs (after + 0.25f) < 1.0e-3f, cut ? "un cambio inmediato pasa al patron nuevo" : "y sin cortar, espera al siguiente golpe");
+        }
+    }
+
+    // --- Un patron por escena ---------------------------------------------------
+    std::cout << "\nPatrones por escena" << std::endl;
+    {
+        const auto make = [] (double ppq) { Pattern p; p.hits.push_back ({ 1, 0, ppq, 1.0f }); p.nextId = 2; return p; };
+        const auto is = [] (const Pattern& p, double ppq) { return p.hits.size() == 1 && std::abs (p.hits[0].ppq - ppq) < 1.0e-9; };
+        ScenePatterns s;
+        s.store (0, make (0.0));
+        const int a = s.keyOf ({ "A", 0 }), third = s.keyOf ({ "", 2 }), b = s.keyOf ({ "B", 1 });
+        check (a == s.keyOf ({ "A", 7 }) && third == s.keyOf ({ "", 2 }) && third != s.keyOf ({ "", 3 }) && is (s.get (b), 0.0), "las escenas van por su nombre o, sin nombre, por su sitio");
+        s.store (a, make (0.0));
+        check (s.countOwn() == 0, "guardar el comun sin tocarlo no lo hace propio");
+        s.store (a, make (1.0));
+        s.store (third, make (2.0));
+        s.store (0, make (3.0));
+        check (is (s.get (a), 1.0) && is (s.get (b), 3.0) && is (s.get (third), 2.0) && s.countOwn() == 2, "cada una con el suyo y las demas con el comun");
+
+        s.follow ({ "A", "B", "", "" }, { "Uno", "B", "Tres", "" });
+        check (s.keyOf ({ "Uno", 0 }) == a && s.keyOf ({ "Tres", 2 }) == third, "cambio de nombre");
+        s.follow ({ "Uno", "B", "Tres" }, { "B", "Uno", "Tres" });
+        check (s.keyOf ({ "Uno", 1 }) == a && s.keyOf ({ "B", 0 }) == b, "cambio de orden: cada nombre con lo suyo");
+        s.follow ({ "Uno", "Uno" }, { "Uno", "Dos" });
+        const int copy = s.keyOf ({ "Dos", 1 });
+        check (copy != a && is (s.get (copy), 1.0) && is (s.get (a), 1.0), "la copia con otro nombre se lleva el patron");
+        s.follow ({ "Uno", "Dos" }, { "Dos" });
+        check (is (s.get (a), 1.0), "borrar una escena no borra su patron: deshacer en Live la trae de vuelta");
+
+        auto old = s;
+        s.follow ({ "Uno" }, { "One" });
+        old.adoptScenes (s);
+        check (old.keyOf ({ "One", 0 }) == a && is (old.get (a), 1.0), "unos patrones guardados toman los nombres de ahora");
+        s.reset (make (5.0));
+        check (s.countOwn() == 0 && is (s.get (a), 5.0), "con otra grabacion, todas empiezan de nuevo");
     }
 
     // --- 9. Sin clics -----------------------------------------------------------

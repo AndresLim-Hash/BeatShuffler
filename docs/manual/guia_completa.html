@@ -159,19 +159,23 @@ Al apagarlo te quedas con el patrón que suena; deshacer vuelve al que tenías a
 <p class="entradilla">Un dispositivo de Max for Live que comunica tu proyecto con los plugins de Blackpanda. Se instala con BeatShuffler.</p>
 <ol class="pasos">
 <li>En el navegador de Live, busca <strong>MASTER LINK</strong> y ponlo en una pista MIDI. Uno por proyecto sirve para todos los plugins.</li>
-<li>Abre BeatShuffler. <span class="res">En GRABAR sale <span class="ctl">Clip de Live</span>; en EN DIRECTO, <span class="ctl">Fill de sección</span>, y en LLEVAR AL DAW, <span class="ctl">MIDI a Live</span>.</span></li>
+<li>Abre BeatShuffler. <span class="res">En GRABAR sale <span class="ctl">Clip de Live</span>; en EN DIRECTO, <span class="ctl">Fill de sección</span> y <span class="ctl">Patrón por escena</span>, y en LLEVAR AL DAW, <span class="ctl">MIDI a Live</span>.</span></li>
 </ol>
-<figure class="anotada"><img src="capturas/live.png" alt="BeatShuffler con los tres botones de Live">
-<!--MARCAS clip-de-live:1:i fill-de-seccion:2:i midi-a-live:3:i-->
-<figcaption>1 Clip de Live · 2 Fill de sección · 3 MIDI a Live.</figcaption></figure>
+<figure class="anotada"><img src="capturas/live.png" alt="BeatShuffler con los cuatro botones de Live">
+<!--MARCAS clip-de-live:1:i fill-de-seccion:2:i patron-por-escena:3:i midi-a-live:4:i-->
+<figcaption>1 Clip de Live · 2 Fill de sección · 3 Patrón por escena · 4 MIDI a Live.</figcaption></figure>
 <table class="ref"><tbody>
 <tr><td>Clip de Live</td><td>Carga el clip de audio seleccionado. Si está apagado, su ayuda dice por qué: no hay clip, es MIDI o no se encuentra su archivo.</td></tr>
 <tr><td>Fill de sección</td><td>Encendido, suena un fill justo antes de cada localizador del Arrangement. Sigue el género, la intensidad y la duración de fill del dado, y respeta los candados.</td></tr>
+<tr><td>Patrón por escena</td><td>Encendido, cada escena de la vista Session tiene su patrón y entra con él al lanzarla. Lo que cambias se queda en la escena que suena: su nombre está en el botón.</td></tr>
 <tr><td>MIDI a Live</td><td>Crea un clip con tu patrón, del largo exacto del loop: en la pista MIDI seleccionada o, si no lo es, en una nueva. Va a la vista Session. Respeta los silencios, los solos y el swing.</td></tr>
 </tbody></table>
 <ul><li>Hace falta Max for Live, que viene con Live Suite.</li>
 <li>MASTER LINK no cambia nada por su cuenta: solo escribe en tu proyecto cuando pulsas un botón, y nunca pisa un clip. Live puede deshacerlo.</li>
 <li><strong>Fill de sección</strong> solo cambia lo que suena: tu patrón y lo que exportas desde BeatShuffler siguen igual, y al exportar la canción desde Live los fills van dentro. Son siempre los mismos; apágalo y enciéndelo para que salgan otros. Mientras suenan clips de la vista Session, espera.</li>
+<li><strong>Patrón por escena</strong>: las escenas que no tocas comparten el patrón que había al empezar. Al parar los clips se queda el último, para seguir editándolo; al apagarlo se conservan todos. Se guardan con el proyecto y se borran si grabas o cargas otra batería.</li>
+<li>Pon nombre a las escenas: su patrón las sigue aunque las muevas o les cambies el nombre. Dos con el mismo nombre comparten patrón; una sin nombre va por su número. La escena que cuenta es la que tiene más clips sonando.</li>
+<li>El patrón entra en el compás que marca la cuantización global de Live. Si lanzas la escena con Live parado, puede llegar una décima de segundo después del primer golpe.</li>
 <li>Los localizadores se guardan con el proyecto. Si uno no cae en un tiempo del compás, el fill acaba en el tiempo más cercano.</li>
 <li>El clip se carga como está en el disco: los efectos de la pista y los cambios de warp dentro del clip no se oyen.</li></ul>
 

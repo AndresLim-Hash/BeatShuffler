@@ -34,6 +34,11 @@ namespace
     const juce::Identifier sectionId     { "Section" };
     const juce::Identifier beatId        { "beat" };
     const juce::Identifier nameId        { "name" };
+    const juce::Identifier scenePatternsId { "scenePatterns" };
+    const juce::Identifier scenesId      { "Scenes" };
+    const juce::Identifier sceneId       { "Scene" };
+    const juce::Identifier indexId       { "index" };
+    const juce::Identifier activeId      { "active" };
 
     constexpr float silenceDb = -60.0f, loudestDb = 6.0f;
 
@@ -446,12 +451,19 @@ void BeatShufflerProcessor::setPercSource (bs::PercSource s)
 
         // Apagada: lo que ya tocaba deja de sonar
         if (s == bs::PercSource::Off)
-            session.pattern.hits.erase (std::remove_if (session.pattern.hits.begin(), session.pattern.hits.end(), [this] (const bs::PatternHit& h)
-                                        {
-                                            const auto& slice = session.slices[(size_t) h.sliceIndex];
-                                            return slice.generated && slice.cls != bs::DrumClass::Tom;
-                                        }),
-                                        session.pattern.hits.end());
+        {
+            const auto silence = [this] (bs::Pattern& p)
+            {
+                p.hits.erase (std::remove_if (p.hits.begin(), p.hits.end(), [this] (const bs::PatternHit& h)
+                              {
+                                  const auto& slice = session.slices[(size_t) h.sliceIndex];
+                                  return slice.generated && slice.cls != bs::DrumClass::Tom;
+                              }),
+                              p.hits.end());
+            };
+            silence (session.pattern);
+            scenes.forEachPattern (silence);
+        }
         ++sessionVersion;
         rebuildPlayback();
     }
@@ -474,7 +486,7 @@ void BeatShufflerProcessor::rememberCurrentMode()
     result.sensitivity = sensitivity;
     result.slices = session.slices;
     result.layers = session.recording.layers;
-    result.pattern = candidates.empty() ? session.pattern : candidateBase;
+    result.scenes = allScenes();
     result.note = analysisNote;
     result.separatedHits = separatedHits;
     result.falseHitsRemoved = falseHitsRemoved;
@@ -527,7 +539,10 @@ bool BeatShufflerProcessor::restoreMode (bs::SeparationMode m)
     recentRolls.clear();
     session.slices = result.slices;
     session.recording.layers = result.layers;
-    session.pattern = result.pattern;
+    auto restored = result.scenes;
+    restored.adoptScenes (scenes);
+    scenes = std::move (restored);
+    session.pattern = scenes.get (activeScene);
     if (result.toms != tomSource || result.perc != percSource)
         bs::AddedKit::attach (session, tomSource, percSource);
     analysisNote = result.note;
@@ -564,7 +579,7 @@ void BeatShufflerProcessor::forgetLearning()
 
 void BeatShufflerProcessor::applyPatternEdit (const bs::Pattern& newPattern, const juce::String& actionName)
 {
-    performEdit ({ session.slices, newPattern }, actionName);
+    performEdit ({ session.slices, newPattern, activeScene }, actionName);
 }
 
 void BeatShufflerProcessor::resetToOriginal()
@@ -591,18 +606,34 @@ void BeatShufflerProcessor::performEdit (EditState after, const juce::String& ac
     if (! candidates.empty())
         acceptCandidate();
 
+    after.scene = activeScene;
     undoManager.beginNewTransaction (actionName);
-    undoManager.perform (new EditAction (*this, { session.slices, session.pattern }, std::move (after)));
+    undoManager.perform (new EditAction (*this, { session.slices, session.pattern, activeScene }, std::move (after)));
 }
 
 void BeatShufflerProcessor::restoreEditState (const EditState& state)
 {
     session.slices = state.slices;
-    session.pattern = state.pattern;
 
-    // Evolucionando: los cambios del usuario pasan a ser la base de las variaciones.
-    if (evolving)
-        evolveBase = state.pattern;
+    if (state.scene == activeScene)
+    {
+        session.pattern = state.pattern;
+
+        // Evolucionando: los cambios del usuario pasan a ser la base de las variaciones.
+        if (evolving)
+            evolveBase = state.pattern;
+    }
+    else
+    {
+        // Deshacer algo de otra escena: cambia alli, y aqui solo si esta escena usa el comun
+        const auto* active = scenes.find (activeScene);
+        const bool shared = state.scene == 0 && ! evolving && active != nullptr && ! active->own && bs::ScenePatterns::same (session.pattern, scenes.common);
+        scenes.store (state.scene, state.pattern);
+        if (shared)
+            session.pattern = state.pattern;
+        else
+            sceneNotice = state.scene == 0 ? juce::String::fromUTF8 ("las que no tienen patrón propio") : scenes.find (state.scene) != nullptr ? scenes.find (state.scene)->scene.label() : juce::String();
+    }
 
     ++sessionVersion;
     rebuildPlayback();
@@ -748,6 +779,8 @@ void BeatShufflerProcessor::stopEvolving()
 void BeatShufflerProcessor::queueNextEvolution()
 {
     evolveHasQueued = false;
+    if (sceneQueued)
+        return;     // el sitio de espera es para la escena; al entrar se sigue desde ella
 
     const double host = player.getHostPpq();
     const auto& rec = session.recording;
@@ -769,7 +802,7 @@ void BeatShufflerProcessor::queueNextEvolution()
 
 void BeatShufflerProcessor::updateEvolution()
 {
-    if (! evolving)
+    if (! evolving || sceneQueued)
         return;
 
     const int switches = player.getQueuedSwitchCount();
@@ -968,6 +1001,165 @@ void BeatShufflerProcessor::publishFills()
     fillsPublished = true;
 }
 
+//==============================================================================
+// Un patron por escena. MASTER LINK avisa cuando una escena esta lanzada y espera su turno: su patron se deja en cola y
+// entra en su compas. Si no da tiempo (o se lanza con Live parado) se cambia en cuanto Live dice que suena.
+
+bs::ScenePatterns BeatShufflerProcessor::allScenes() const
+{
+    auto all = scenes;
+    all.store (activeScene, ! candidates.empty() ? candidateBase : evolving ? evolveBase : session.pattern);
+    return all;
+}
+
+juce::String BeatShufflerProcessor::getSceneName() const
+{
+    const auto* e = scenes.find (activeScene);
+    return e != nullptr ? e->scene.label() : juce::String();
+}
+
+juce::String BeatShufflerProcessor::getNextSceneName() const
+{
+    const auto* e = sceneQueued ? scenes.find (queuedScene) : nullptr;
+    return e != nullptr ? e->scene.label() : juce::String();
+}
+
+void BeatShufflerProcessor::setScenePatterns (bool shouldFollow)
+{
+    if (shouldFollow == scenePatterns)
+        return;
+
+    scenePatterns = shouldFollow;
+    heardScene = 0;
+    ++sessionVersion;
+
+    if (scenePatterns)
+        updateScenes();
+    else
+        cancelQueuedScene();
+}
+
+void BeatShufflerProcessor::enterScene (int key, bool alreadyPlaying)
+{
+    // Escuchando propuestas: la que suena se da por buena, como al editar
+    if (! candidates.empty())
+    {
+        const juce::ScopedValueSetter<bool> hold (holdPlayback, true);
+        acceptCandidate();
+    }
+
+    scenes.store (activeScene, evolving ? evolveBase : session.pattern);
+    activeScene = key;
+    sceneSince = juce::Time::getMillisecondCounter();
+    session.pattern = scenes.get (key);
+    ++sessionVersion;
+    fillsStale = true;
+
+    // Sin cortar lo que suena: un golpe del patron nuevo no empieza por la mitad
+    if (! alreadyPlaying)
+    {
+        sceneQueued = false;
+        player.setSnapshot (bs::PatternOps::buildSnapshot (session.recording, session.slices, session.pattern, groove, mix), false);
+    }
+
+    if (evolving)
+    {
+        evolveBase = evolveStart = session.pattern;
+        lastQueuedSwitches = player.getQueuedSwitchCount();
+        queueNextEvolution();
+    }
+}
+
+void BeatShufflerProcessor::queueScene (int key, double beat)
+{
+    evolveHasQueued = false;
+    lastQueuedSwitches = player.getQueuedSwitchCount();
+    sceneQueued = true;
+    queuedScene = key;
+    queuedSceneBeat = beat;
+    player.queueSnapshot (bs::PatternOps::buildSnapshot (session.recording, session.slices, scenes.get (key), groove, mix), beat);
+}
+
+void BeatShufflerProcessor::cancelQueuedScene()
+{
+    if (! sceneQueued)
+        return;
+
+    sceneQueued = false;
+    player.queueSnapshot (nullptr, 0.0);
+    if (evolving)
+        queueNextEvolution();
+}
+
+void BeatShufflerProcessor::updateScenes()
+{
+    if (! scenePatterns)
+        return;
+
+    // La que estaba en cola ya ha entrado: la ventana pasa a ella
+    if (sceneQueued && player.getQueuedSwitchCount() != lastQueuedSwitches)
+    {
+        lastQueuedSwitches = player.getQueuedSwitchCount();
+        if (const double host = player.getHostPpq(); host < 0.0 || host > queuedSceneBeat - 0.5)
+        {
+            sceneQueued = false;
+            enterScene (queuedScene, true);
+        }
+    }
+
+    auto& live = link();
+    if (! live.alive() || ! session.recording.isValid() || session.slices.empty())
+    {
+        cancelQueuedScene();
+        return;
+    }
+
+    const auto info = live.info();
+    const auto textOf = [] (const std::string& s) { return juce::String::fromUTF8 (s.c_str()).trim(); };
+
+    // Los nombres de la lista tardan hasta 10 segundos; el de la que suena llega al momento
+    juce::StringArray names;
+    for (const auto& s : info.scenes)
+        names.add (textOf (s.name));
+    if (juce::isPositiveAndBelow (info.scene, names.size()))
+        names.set (info.scene, textOf (info.sceneName));
+    if (! names.isEmpty() && names != sceneNames)
+    {
+        scenes.store (activeScene, evolving ? evolveBase : candidates.empty() ? session.pattern : candidateBase);
+        scenes.follow (sceneNames, names);
+        sceneNames = names;
+        ++sessionVersion;
+    }
+
+    // La que esta lanzada y espera
+    const double host = player.getHostPpq();
+    const int next = info.nextScene >= 0 && host >= 0.0 ? scenes.keyOf ({ textOf (info.nextSceneName), info.nextScene }) : 0;
+
+    // Live la da por lanzada unos milisegundos antes de que el audio llegue al compas: a punto de entrar, se la deja entrar
+    const bool entering = sceneQueued && host > queuedSceneBeat - 0.5 && host < queuedSceneBeat;
+
+    if (info.scene >= 0)
+    {
+        const int playing = scenes.keyOf ({ textOf (info.sceneName), info.scene });
+        const bool isNew = playing != heardScene;
+        heardScene = playing;
+
+        // Al entrar la que estaba en cola, Live aun dice la anterior un momento. Si pasado un segundo no la confirma, manda Live
+        if (playing != activeScene && ! (entering && playing == queuedScene) && (next == 0 || next != activeScene) && (isNew || juce::Time::getMillisecondCounter() - sceneSince > 1000))
+            enterScene (playing, false);
+    }
+    else
+        heardScene = 0;     // nada en Session: se queda la ultima, para seguir editandola
+
+    if (next == 0 || next == activeScene)
+    {
+        if (! entering)
+            cancelQueuedScene();
+    }
+    else if (! sceneQueued || queuedScene != next || std::abs (queuedSceneBeat - info.nextSceneBeat) > 1.0e-3)
+        queueScene (next, info.nextSceneBeat);
+}
+
 void BeatShufflerProcessor::setGroove (const bs::Groove& g)
 {
     groove = g;
@@ -1036,6 +1228,7 @@ void BeatShufflerProcessor::timerCallback()
             session.slices = std::move (analysisResult.slices);
             session.recording.layers = analysisResult.layers;
             session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
+            scenes.reset (session.pattern);
             bs::AddedKit::attach (session, tomSource, percSource);
             analysisNote = analysisResult.note;
             separatedHits = analysisResult.separatedHits;
@@ -1049,6 +1242,7 @@ void BeatShufflerProcessor::timerCallback()
     }
 
     updateEvolution();
+    updateScenes();
     updateSectionFills();
     player.collectGarbage();
 }
@@ -1062,6 +1256,7 @@ void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
     session.recording = std::move (recording);
     session.slices.clear();
     session.pattern = {};
+    scenes.reset ({});
     session.selectionStart = session.selectionEnd = 0.0;
     modeResults.clear();
     resetNetworkStems();
@@ -1147,9 +1342,12 @@ void BeatShufflerProcessor::startAnalysis()
 
 void BeatShufflerProcessor::rebuildPlayback()
 {
-    player.setSnapshot (bs::PatternOps::buildSnapshot (session.recording, session.slices, session.pattern, groove, mix));
-
     fillsStale = true;
+    if (holdPlayback)
+        return;
+
+    sceneQueued = false;    // un cambio inmediato anula lo que estaba en cola; updateScenes la vuelve a poner
+    player.setSnapshot (bs::PatternOps::buildSnapshot (session.recording, session.slices, session.pattern, groove, mix));
 
     // Un cambio inmediato anula el que estaba en cola: preparar el siguiente.
     if (evolving)
@@ -1180,6 +1378,7 @@ void BeatShufflerProcessor::getStateInformation (juce::MemoryBlock& destData)
         .setProperty (outputId, outputLevel->get(), nullptr)
         .setProperty (tourId, tourShown, nullptr)
         .setProperty (sectionFillsId, sectionFills, nullptr)
+        .setProperty (scenePatternsId, scenePatterns, nullptr)
         .setProperty (fillSeedId, (int) fillSeed, nullptr);
 
     // Los localizadores tambien: el proyecto suena igual aunque MASTER LINK no este
@@ -1193,6 +1392,23 @@ void BeatShufflerProcessor::getStateInformation (juce::MemoryBlock& destData)
             marks.appendChild (mark, nullptr);
         }
         tree.appendChild (marks, nullptr);
+    }
+
+    if (const auto all = allScenes(); activeScene != 0 && session.recording.isValid())
+    {
+        juce::ValueTree saved (scenesId);
+        saved.appendChild (bs::SessionIO::toValueTree (all.common), nullptr);
+        for (const auto& e : all.entries)
+        {
+            if (! e.own && e.key != activeScene)
+                continue;
+            juce::ValueTree scene (sceneId);
+            scene.setProperty (nameId, e.scene.name, nullptr).setProperty (indexId, e.scene.index, nullptr).setProperty (activeId, e.key == activeScene, nullptr);
+            if (e.own)
+                scene.appendChild (bs::SessionIO::toValueTree (e.pattern), nullptr);
+            saved.appendChild (scene, nullptr);
+        }
+        tree.appendChild (saved, nullptr);
     }
 
     tree.appendChild (bs::SessionIO::toValueTree (session), nullptr);
@@ -1251,6 +1467,13 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     sessionPlaying = false;
     sectionTicks = emptyReads = 0;
 
+    scenePatterns = (bool) tree.getProperty (scenePatternsId, false);
+    scenes = {};
+    activeScene = heardScene = 0;
+    sceneNames.clear();
+    sceneNotice.clear();
+    cancelQueuedScene();
+
     bs::Session loaded;
 
     if (bs::SessionIO::fromValueTree (tree.getChildWithName ("Session"), loaded))
@@ -1263,6 +1486,21 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
         // Proyectos guardados antes de existir el editor: patron original.
         if (session.pattern.hits.empty() && ! session.slices.empty())
             session.pattern = bs::PatternOps::makeOriginal (session.recording, session.slices);
+
+        // El patron de la escena activa es el de la sesion
+        const auto saved = tree.getChildWithName (scenesId);
+        scenes.common = saved.isValid() ? bs::SessionIO::patternFrom (saved.getChildWithName ("Pattern"), session) : session.pattern;
+        for (const auto& s : saved)
+        {
+            const bs::SceneId scene { s.getProperty (nameId).toString(), juce::jmax (0, (int) s.getProperty (indexId, 0)) };
+            if (! s.hasType (sceneId))
+                continue;
+            const int key = scenes.keyOf (scene);
+            if (const auto p = s.getChildWithName ("Pattern"); p.isValid())
+                scenes.store (key, bs::SessionIO::patternFrom (p, session));
+            if ((bool) s.getProperty (activeId, false))
+                activeScene = key;
+        }
 
         undoManager.clearUndoHistory();
         ++sessionVersion;

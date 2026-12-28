@@ -4,6 +4,7 @@
 #include "AnalysisThread.h"
 #include "dsp/SyncRecorder.h"
 #include "dsp/PatternPlayer.h"
+#include "model/ScenePatterns.h"
 #include "model/SessionState.h"
 #include "model/Pattern.h"
 #include "gen/PatternGenerator.h"
@@ -162,6 +163,20 @@ public:
     int getNumSectionFills() const noexcept              { return (int) fillPlan.size(); }
     double getHostPpq() const noexcept                   { return player.getHostPpq(); }
 
+    // --- Un patron por escena (con MASTER LINK) -------------------------------
+    /** Encendido, cada escena de la vista Session tiene su patron: al lanzarla suena el suyo, y lo que se edita es el de
+        la escena que suena. Apagado se queda el que hay; los demas se conservan. */
+    bool getScenePatterns() const noexcept               { return scenePatterns; }
+    void setScenePatterns (bool);
+    /** La escena cuyo patron se ve y se edita, o vacio. */
+    juce::String getSceneName() const;
+    /** La que ya esta preparada para entrar, o vacio. */
+    juce::String getNextSceneName() const;
+    /** Escenas con un patron propio. */
+    int getNumScenePatterns() const                      { return allScenes().countOwn(); }
+    /** Si lo ultimo que se ha deshecho o rehecho era de otra escena, su nombre (una sola vez). */
+    juce::String takeSceneNotice()                       { return std::exchange (sceneNotice, {}); }
+
     /** Numero de variaciones que ha aplicado Evolucionar (para la interfaz). */
     int getEvolveGeneration() const noexcept             { return evolveGeneration; }
 
@@ -183,6 +198,7 @@ private:
     {
         std::vector<bs::Slice> slices;
         bs::Pattern pattern;
+        int scene = 0;          // de que escena es el patron (ver ScenePatterns)
     };
 
     class EditAction;
@@ -205,6 +221,12 @@ private:
     void updateSectionFills();
     void readSections();
     void publishFills();
+    void updateScenes();
+    void enterScene (int key, bool alreadyPlaying);
+    void queueScene (int key, double beat);
+    void cancelQueuedScene();
+    /** Los patrones de todas las escenas, con el que se esta editando en su sitio. */
+    bs::ScenePatterns allScenes() const;
 
     bs::SyncRecorder recorder;
     bs::PatternPlayer player;
@@ -247,6 +269,18 @@ private:
     bool fillsStale = false, fillsPublished = false;
     int sectionTicks = 0, emptyReads = 0;
 
+    bool scenePatterns = false;
+    bs::ScenePatterns scenes;
+    int activeScene = 0;                    // de quien es session.pattern
+    int heardScene = 0;                     // la ultima que dijo Live
+    juce::uint32 sceneSince = 0;            // cuando se cambio de escena por ultima vez
+    juce::StringArray sceneNames;           // la lista de Live, para seguir a las que cambian de nombre
+    bool sceneQueued = false;
+    int queuedScene = 0;
+    double queuedSceneBeat = 0.0;
+    bool holdPlayback = false;
+    juce::String sceneNotice;
+
     std::atomic<double> lastBpm { 120.0 };
     std::atomic<int> lastNumerator { 4 }, lastDenominator { 4 };
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
@@ -271,7 +305,7 @@ private:
         float sensitivity = 0.5f;
         std::vector<bs::Slice> slices;
         std::shared_ptr<juce::AudioBuffer<float>> layers;
-        bs::Pattern pattern;
+        bs::ScenePatterns scenes;       // con el patron
         juce::String note;
         int separatedHits = 0, falseHitsRemoved = 0;
         bs::TomSource toms = bs::TomSource::Made;

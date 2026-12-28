@@ -84,8 +84,9 @@ public:
     PatternPlayer();
 
     // --- Hilo de mensajes ----------------------------------------------------
-    /** Cambia el patron ya (y anula cualquier cambio en cola). */
-    void setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot);
+    /** Cambia el patron ya (y anula cualquier cambio en cola). Con cutVoices = false, si es de la misma grabacion, lo que
+        esta sonando termina solo y el patron nuevo empieza por su siguiente golpe. */
+    void setSnapshot (std::shared_ptr<const PlaybackSnapshot> snapshot, bool cutVoices = true);
     void clear()                                            { setSnapshot (nullptr); }
 
     /** Cambia el patron cuando el DAW llegue a hostPpq (inicio de un compas),
@@ -165,7 +166,7 @@ private:
     // Compartido entre hilos
     juce::SpinLock pendingLock;
     std::shared_ptr<const PlaybackSnapshot> pending;
-    bool pendingValid = false;
+    bool pendingValid = false, pendingCut = false;
     std::shared_ptr<const PlaybackSnapshot> pendingQueued;
     double pendingQueuedPpq = 0.0;
     bool pendingQueuedValid = false;
