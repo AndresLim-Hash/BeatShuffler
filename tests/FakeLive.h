@@ -26,6 +26,9 @@ struct FakeLive
     int clips = 0, notes = 0, lastTicket = 0;
     juce::String clipName;
     double beats = 0.0;
+    int groups = 0, groupSize = 0, refuseAt = 0;     // refuseAt: el clip (contando desde 1) que Live no acepta
+    bool older = false;                 // un dispositivo que no sabe agrupar
+    juce::StringArray arrived;           // los clips que han llegado, en orden
 
     explicit FakeLive (masterlink::Receiver& r) : link (r)
     {
@@ -45,6 +48,8 @@ struct FakeLive
         Message ("/ml/clip").i (kind).s (name.toStdString()).s (file == juce::File() ? std::string() : file.getFullPathName().toStdString())
                             .i (warped ? 1 : 0).f ((float) start).f ((float) end).f ((float) bpm).f (0.0f).send (link);
     }
+
+    void song (const std::string& name) { Message ("/ml/song").s (name).s ("").send (link); }
 
     /** Los localizadores del Arrangement */
     void locators (const std::vector<std::pair<double, std::string>>& list)
@@ -84,6 +89,13 @@ struct FakeLive
             const std::string types (b + p);
             p += (types.size() / 4 + 1) * 4;
             const auto word = [&] (size_t at) { return (juce::uint32) juce::ByteOrder::bigEndianInt (b + at); };
+            if (address == "/ml/do/group")
+            {
+                ++groups;
+                groupSize = (int) word (p + 12);
+                Message ("/ml/done").i ((int) word (p + 8)).i (older ? 0 : 1).s (older ? "Orden desconocida" : "").send (link);
+                continue;
+            }
             if (address != "/ml/do/clip")
                 continue;
 
@@ -104,8 +116,10 @@ struct FakeLive
             if (notes < (int) word (after + 4))
                 continue;                       // faltan paquetes
             ++clips;
+            arrived.add (clipName);
+            const bool ok = reply == Reply::ok && clips != refuseAt;
             if (reply != Reply::silence)
-                Message ("/ml/done").i (ticket).i (reply == Reply::ok ? 1 : 0).s (reply == Reply::ok ? "" : "No hay sitio").send (link);
+                Message ("/ml/done").i (ticket).i (ok ? 1 : 0).s (ok ? "" : "No hay sitio").send (link);
         }
     }
 };

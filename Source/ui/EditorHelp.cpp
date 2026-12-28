@@ -344,7 +344,8 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
 
         case Section::Dice:
             add ("El dado", u8 ("Una fuente de ideas con tus propios sonidos. No repite lo que acaba de salir, respeta los candados y solo toca la zona marcada, si la hay."), whole);
-            add ("Tirar", u8 ("Un clic, un patrón nuevo. Si prefieres comparar, pide cuatro propuestas: aparecen A, B, C y D sobre el patrón, y te quedas con la que quieras."),
+            add ("Tirar", u8 ("Un clic, un patrón nuevo. Si prefieres comparar, pide cuatro propuestas: aparecen A, B, C y D sobre el patrón, y te quedas con la que quieras. "
+                              "Con MASTER LINK en tu proyecto, «A Live» crea un clip MIDI con cada una."),
                  around ({ &dice }), u8 ("Mayús + clic, o mantenlo pulsado."), u8 ("una barra con cuatro propuestas; cada letra suena al pulsarla."));
             add ("Los tres modos", u8 ("Variación renueva el ritmo entero. Fill deja el ritmo y remata el final. Caos baraja sin reglas: de cada diez tiradas, alguna es la que no se te habría ocurrido."),
                  around ({ &modeLabel, &modeButtons[0], &modeButtons[2] }), {}, {}, u8 ("Variación hasta que el ritmo te guste; luego Fill para el final."));
@@ -407,7 +408,7 @@ std::vector<bs::Guide::Step> BeatShufflerMainView::sectionSteps (Section section
                  [this] { return sendLiveButton.isVisible() ? sendLiveButton.getBounds().expanded (4) : sectionArea (Section::Export); },
                  u8 ("selecciona en Live la pista de tu Drum Rack y pulsa «MIDI a Live»."), u8 ("el clip aparece en esa pista, del largo exacto del loop."));
             add ("Carpeta y Exportar todo", u8 ("Lo que arrastras se guarda en Documentos\\BeatShuffler\\Exports, para que el DAW lo encuentre siempre. En Ableton, «Recopilar todo y guardar» lo copia al proyecto. "
-                                                "Exportar todo lo guarda donde tú digas."),
+                                                "Exportar todo lo guarda donde tú digas. Con MASTER LINK, el nombre empieza por la canción y la sección: «Canción - Estribillo - …»."),
                  around ({ &exportButton, &folderButton }));
             break;
 

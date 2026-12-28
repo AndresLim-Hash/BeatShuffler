@@ -107,6 +107,10 @@ public:
     int setKey (int root, int mask);
     /** Pista MIDI nueva, al final: a ella irá el siguiente createClip, si se pide después de su respuesta. */
     int createTrack (const std::string& name);
+    /** Los siguientes `count` (1-64) createClip, pedidos cada uno tras la respuesta del anterior, irán todos a la pista del
+        primero: la MIDI seleccionada o, si no lo es, una nueva con este nombre. Un dispositivo anterior al 28-12-2026 por la
+        noche contesta «Orden desconocida». */
+    int groupClips (int count, const std::string& trackName);
     /** Clip MIDI nuevo en la pista MIDI seleccionada o, si no lo es, en una nueva. Nunca pisa un clip. */
     int createClip (const std::string& name, double beats, const std::vector<Note>&);
     /** Solo con la canción parada. */

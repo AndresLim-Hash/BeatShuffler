@@ -46,9 +46,12 @@ namespace Exporter
 
     enum What : int { Audio = 1, Midi = 2, MidiOriginal = 4, Stems = 8, All = 15 };
 
-    /** Escribe lo pedido en la carpeta. Devuelve los archivos creados. */
+    /** Escribe lo pedido en la carpeta. Devuelve los archivos creados. place: lo que va delante del nombre (ver namePrefix). */
     Files exportTo (const Session& session, const Groove& groove, const juce::File& folder, int what,
-                    const MixState& mix = {});
+                    const MixState& mix = {}, const juce::String& place = {});
+
+    /** "Cancion - Seccion - ", para saber de donde es cada archivo; lo que no se sabe no se pone. El mismo formato que WAVIDI. */
+    juce::String namePrefix (const juce::String& song, const juce::String& section);
 }
 
 } // namespace bs

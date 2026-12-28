@@ -61,6 +61,10 @@ public:
 
     /** MASTER LINK, el dispositivo de Max for Live. Se escucha desde que se abre la ventana por primera vez. */
     masterlink::Receiver& link();
+    /** La cancion y la seccion de Live, segun MASTER LINK; vacias si no se saben (o el proyecto no se ha guardado).
+        La seccion es la escena del patron que se edita, la que suena, o el ultimo localizador por el que ha pasado la cancion. */
+    juce::String getSongName();
+    juce::String getSongSection();
     /** Un fallo al leer en segundo plano (una sola vez). */
     juce::String takeLoadError();
     /** De donde sale el tempo del archivo cargado ("del nombre"...); vacio en una grabacion. */
@@ -147,6 +151,7 @@ public:
     void makeCandidates (int count = 4);
     int getNumCandidates() const noexcept                { return (int) candidates.size(); }
     int getActiveCandidate() const noexcept              { return activeCandidate; }
+    const bs::Pattern& getCandidate (int index) const    { return candidates[(size_t) index]; }
     void auditionCandidate (int index);
     void acceptCandidate();
     void cancelCandidates();
@@ -289,6 +294,7 @@ private:
     juce::String sceneNotice;
 
     std::atomic<double> lastBpm { 120.0 };
+    std::atomic<double> songPpq { -1.0 };   // por donde va la cancion, tambien parada
     std::atomic<int> lastNumerator { 4 }, lastDenominator { 4 };
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
     juce::AudioParameterFloat* outputLevel = nullptr;

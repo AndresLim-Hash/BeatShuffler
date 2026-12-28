@@ -20,6 +20,10 @@ CandidatesBar::CandidatesBar()
     accept.onClick = [this] { if (onAccept) onAccept(); };
     cancel.setTooltip (u8 ("Descarta las cuatro y vuelve al patrón que tenías."));
     cancel.onClick = [this] { if (onCancel) onCancel(); };
+    live.setTooltip (u8 ("Crea en Ableton Live un clip MIDI con cada propuesta, para compararlas allí. Van a la pista MIDI seleccionada, o a una nueva, en la vista Session."));
+    live.setComponentID ("propuestas-a-live");
+    live.onClick = [this] { if (onSendToLive) onSendToLive(); };
+    addChildComponent (live);
     addAndMakeVisible (accept);
     addAndMakeVisible (cancel);
     recolour();
@@ -32,6 +36,17 @@ void CandidatesBar::setState (int numCandidates, int active)
         letters[(size_t) i].setVisible (i < numCandidates);
         letters[(size_t) i].setToggleState (i == active, juce::dontSendNotification);
     }
+}
+
+void CandidatesBar::setLive (bool connected, bool canSend)
+{
+    live.setEnabled (canSend);
+    if (live.isVisible() == connected)
+        return;
+
+    live.setVisible (connected);
+    setBounds (getBounds().withLeft (getRight() - width - (connected ? liveWidth : 0)));
+    resized();      // la barra puede tener ya ese ancho
 }
 
 void CandidatesBar::recolour()
@@ -66,6 +81,8 @@ void CandidatesBar::resized()
         b.setBounds (r.removeFromLeft (38).reduced (2, 0));
 
     r.removeFromLeft (8);
+    if (live.isVisible())
+        live.setBounds (r.removeFromLeft (liveWidth).reduced (2, 0));
     accept.setBounds (r.removeFromLeft (46).reduced (2, 0));
     cancel.setBounds (r.removeFromLeft (38).reduced (2, 0));
 }

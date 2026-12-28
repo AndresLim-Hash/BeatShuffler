@@ -16,7 +16,7 @@ Plugin VST3 y CLAP (y AU en Mac), y programa suelto, que graba un loop de bater�
 | Editor con vista de **Onda** y de **Carriles**, rejilla, swing, deshacer, **mute y solo** por carril y **zoom** | |
 | **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
 | **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
-| **Ableton Live, con MASTER LINK** (Max for Live, va en el instalador): *Clip de Live* carga el clip de audio seleccionado, *Fill de sección* toca un fill antes de cada localizador, *Patrón por escena* da a cada escena el suyo y *MIDI a Live* crea el del patrón. `Source/link/MasterLink` y `tools/instalador/master_link` son copias de la carpeta `MasterLink`: los cambios se hacen allí | Probarlo dentro de Live |
+| **Ableton Live, con MASTER LINK** (Max for Live, va en el instalador): *Clip de Live* carga el clip de audio seleccionado, *Fill de sección* toca un fill antes de cada localizador, *Patrón por escena* da a cada escena el suyo, *MIDI a Live* crea el del patrón y *A Live*, en la barra de propuestas, uno por cada propuesta. Lo que se exporta lleva delante la canción y la sección. `Source/link/MasterLink` y `tools/instalador/master_link` son copias de la carpeta `MasterLink`: los cambios se hacen allí | Probarlo dentro de Live |
 | **Programa suelto**, para usarlo sin DAW: transporte propio (tocar, parar, tempo), clips soltados y grabación por la tarjeta de sonido | Probarlo en Mac |
 | **Interfaz de la familia Blackpanda** (la de Reanima y apeSCape): modo noche y modo día, ventana escalable, medidores, tour, guía rápida, guía de cada sección y dos manuales en PDF | |
 | Todo se guarda con el proyecto (audio y capas en FLAC) | |
@@ -199,7 +199,7 @@ El shaker dentro de un loop suele salir como hat cerrado (mismo papel rítmico p
 | Control | Qué hace |
 |---|---|
 | Clic en el dado | Patrón nuevo al momento (Ctrl+Z para volver) |
-| Mayús + clic, o mantener pulsado | 4 propuestas: escucha A, B, C, D; **OK** para quedarte con una, **X** para descartar |
+| Mayús + clic, o mantener pulsado | 4 propuestas: escucha A, B, C, D; **OK** para quedarte con una, **X** para descartar; con MASTER LINK, **A Live** crea un clip con cada una |
 | **VARIACIÓN** | Cambia el patrón siguiendo el estilo, manteniendo sus apoyos (kick, backbeat) |
 | **FILL** | Remate al final de la zona (o del loop): 1 tiempo, 2 tiempos o 1 compás |
 | **CAOS** | Reorganiza sin reglas, con fusas y tresillos a intensidad alta |

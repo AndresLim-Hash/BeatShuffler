@@ -1291,6 +1291,18 @@ int main()
         check (midiFileOk && files.midiOriginal.existsAsFile(), "MIDI del patron y MIDI original en disco");
         check (files.stems.size() == (int) classes.size(), juce::String (files.stems.size()) + " stems en disco");
         folder.deleteRecursively();
+
+        // Con la cancion y la seccion de Live delante
+        const auto place = Exporter::namePrefix (juce::String::fromUTF8 ("  Mi canción: 2/4 "), "Estribillo");
+        check (place == juce::String::fromUTF8 ("Mi canción 24 - Estribillo - "), "nombre con cancion y seccion, sin caracteres prohibidos: " + place);
+        check (Exporter::namePrefix ({}, "Puente") == "Puente - " && Exporter::namePrefix ("Tema", {}) == "Tema - " && Exporter::namePrefix ({}, " ?? ").isEmpty(),
+               "lo que no se sabe no se pone");
+        check (Exporter::namePrefix (juce::String::repeatedString ("a", 90), juce::String::repeatedString ("b", 90)).length() == 30 + 24 + 6, "nombres largos, recortados");
+        const auto placed = Exporter::exportTo (es, gr, folder, Exporter::All, {}, place);
+        check (placed.audio.existsAsFile() && placed.midi.existsAsFile() && placed.midiOriginal.existsAsFile() && placed.stems.size() == (int) classes.size()
+                   && placed.audio.getFileName().startsWith (place + "BeatShuffler ") && placed.stems[0].getParentDirectory().getFileName().startsWith (place + "BeatShuffler "),
+               "los cuatro archivos llevan el nombre: " + placed.midi.getFileName());
+        folder.deleteRecursively();
     }
 
     // --- 11. Capas separadas, IA y aprendizaje --------------------------------------

@@ -97,6 +97,11 @@ private:
     void updateLive();
     void loadLiveClip();
     void sendMidiToLive();
+    void sendCandidatesToLive();
+    /** Un clip por patron, de uno en uno: cada orden espera la respuesta de la anterior. */
+    void sendToLive (const std::vector<std::pair<juce::String, bs::Pattern>>&);
+    void sendNextToLive();
+    void stopSending (const juce::String& message, bool warning);
     void loadDropped (const juce::StringArray&);
     /** Pone a cada control el color de su seccion en la paleta en uso. */
     void applyColours();
@@ -170,6 +175,10 @@ private:
     juce::TextButton exportButton { bs::u8 ("Exportar todo…") }, folderButton { "Carpeta" }, sendLiveButton { "MIDI a Live" };
     int liveTicket = 0;                 // la orden que espera respuesta de Live
     juce::uint32 liveSince = 0;
+    struct ClipForLive { juce::String name, label; double beats; std::vector<masterlink::Note> notes; };
+    std::vector<ClipForLive> toLive;    // lo que se esta enviando
+    size_t inLive = 0;                  // cuantos han llegado
+    bool grouping = false;              // la orden que espera es la de agrupar, no la de un clip
     std::unique_ptr<juce::FileChooser> chooser;
 
     juce::String flashText;

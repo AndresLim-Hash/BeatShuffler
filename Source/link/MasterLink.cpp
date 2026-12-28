@@ -378,6 +378,11 @@ int Receiver::createTrack (const std::string& name)
     return command ("/ml/do/track", { body (Writer().add (name)) }, ++tickets);
 }
 
+int Receiver::groupClips (int count, const std::string& trackName)
+{
+    return command ("/ml/do/group", { body (Writer().add (count).add (trackName)) }, ++tickets);
+}
+
 int Receiver::createClip (const std::string& name, double beats, const std::vector<Note>& notes)
 {
     std::vector<std::string> packets;

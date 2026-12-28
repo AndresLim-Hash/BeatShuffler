@@ -149,6 +149,8 @@ void BeatShufflerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     {
         if (const auto bpm = position->getBpm(); bpm.hasValue() && *bpm > 0.0)
             lastBpm = *bpm;
+        if (const auto ppq = position->getPpqPosition(); ppq.hasValue())
+            songPpq = *ppq;
 
         if (const auto meter = position->getTimeSignature(); meter.hasValue() && meter->numerator > 0 && meter->denominator > 0)
         {
@@ -1012,6 +1014,31 @@ bs::ScenePatterns BeatShufflerProcessor::allScenes() const
     auto all = scenes;
     all.store (activeScene, ! candidates.empty() ? candidateBase : evolving ? evolveBase : session.pattern);
     return all;
+}
+
+juce::String BeatShufflerProcessor::getSongName()
+{
+    auto& live = link();
+    return live.alive() ? juce::String::fromUTF8 (live.info().songName.c_str()).trim() : juce::String();
+}
+
+juce::String BeatShufflerProcessor::getSongSection()
+{
+    auto& live = link();
+    if (! live.alive())
+        return {};
+    if (scenePatterns && getSceneName().isNotEmpty())
+        return getSceneName();
+
+    const auto info = live.info();
+    if (info.scene >= 0)
+        return juce::String::fromUTF8 (info.sceneName.c_str()).trim();
+
+    const masterlink::Section* section = nullptr;
+    for (const auto& l : info.locators)
+        if (l.beat <= songPpq + 1.0e-3 && (section == nullptr || l.beat >= section->beat))
+            section = &l;
+    return section != nullptr ? juce::String::fromUTF8 (section->name.c_str()).trim() : juce::String();
 }
 
 juce::String BeatShufflerProcessor::getSceneName() const

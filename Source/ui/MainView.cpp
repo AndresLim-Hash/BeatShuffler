@@ -295,6 +295,7 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     candidatesBar.onAudition = [this] (int i) { processor.auditionCandidate (i); };
     candidatesBar.onAccept = [this] { processor.acceptCandidate(); };
     candidatesBar.onCancel = [this] { processor.cancelCandidates(); };
+    candidatesBar.onSendToLive = [this] { sendCandidatesToLive(); };
     addChildComponent (candidatesBar);
 
     // --- En directo ----------------------------------------------------------
@@ -589,7 +590,8 @@ juce::StringArray BeatShufflerMainView::exportForDrag (int what)
 
     // Se guardan en Documentos/BeatShuffler/Exports para que Ableton siempre
     // los encuentre (con "Recopilar todo y guardar" se copian al proyecto).
-    const auto files = bs::Exporter::exportTo (session, processor.getGroove(), bs::Exporter::defaultFolder(), what, processor.getExportMix());
+    const auto files = bs::Exporter::exportTo (session, processor.getGroove(), bs::Exporter::defaultFolder(), what, processor.getExportMix(),
+                                               bs::Exporter::namePrefix (processor.getSongName(), processor.getSongSection()));
 
     for (const auto& f : { files.audio, files.midi, files.midiOriginal })
         if (f.existsAsFile())
@@ -619,7 +621,8 @@ void BeatShufflerMainView::exportAllTo()
 
                               const auto folder = fc.getResult();
                               const auto files = bs::Exporter::exportTo (safe->processor.getSession(), safe->processor.getGroove(),
-                                                                         folder, bs::Exporter::All, safe->processor.getExportMix());
+                                                                         folder, bs::Exporter::All, safe->processor.getExportMix(),
+                                                                         bs::Exporter::namePrefix (safe->processor.getSongName(), safe->processor.getSongSection()));
                               const int count = (files.audio.existsAsFile() ? 1 : 0) + (files.midi.existsAsFile() ? 1 : 0)
                                               + (files.midiOriginal.existsAsFile() ? 1 : 0) + files.stems.size();
                               safe->flash ("exportados " + juce::String (count) + " archivos en " + folder.getFileName());
@@ -688,6 +691,8 @@ void BeatShufflerMainView::updateLive()
     if (const auto elsewhere = processor.takeSceneNotice(); elsewhere.isNotEmpty())
         flash (u8 ("ese cambio era de otra escena: ") + elsewhere.substring (0, 40));
 
+    candidatesBar.setLive (connected, liveTicket == 0 && ! busy);
+
     if (liveClipButton.isVisible())
     {
         const auto info = link.info();
@@ -708,13 +713,18 @@ void BeatShufflerMainView::updateLive()
             const bool answered = info.answer.ticket == liveTicket;
             if (answered || juce::Time::getMillisecondCounter() - liveSince > bs::LiveClips::patience)
             {
-                liveTicket = 0;     // antes de avisar: flash() vuelve a pasar por aqui
                 if (! answered)
-                    flash (u8 ("Live no ha contestado. Mira si ha llegado antes de repetirlo"), true);
+                    stopSending (u8 ("Live no ha contestado. Mira si ha llegado antes de repetirlo"), true);
                 else if (info.answer.ok)
-                    flash (u8 ("clip MIDI creado en Live, en la vista Session"));
+                {
+                    if (! std::exchange (grouping, false))
+                        ++inLive;
+                    sendNextToLive();
+                }
+                else if (grouping && info.answer.error == "Orden desconocida")
+                    stopSending (u8 ("tu MASTER LINK es anterior: vuelve a ponerlo desde el navegador de Live"), true);
                 else
-                    flash (info.answer.error.empty() ? u8 ("Live no lo ha aceptado") : juce::String::fromUTF8 (info.answer.error.c_str()), true);
+                    stopSending (info.answer.error.empty() ? u8 ("Live no lo ha aceptado") : juce::String::fromUTF8 (info.answer.error.c_str()), true);
             }
         }
     }
@@ -737,22 +747,90 @@ void BeatShufflerMainView::loadLiveClip()
 
 void BeatShufflerMainView::sendMidiToLive()
 {
-    const auto& session = processor.getSession();
-    if (! session.recording.isValid() || liveTicket != 0)
+    sendToLive ({ { juce::String(), processor.getPattern() } });
+}
+
+void BeatShufflerMainView::sendCandidatesToLive()
+{
+    std::vector<std::pair<juce::String, bs::Pattern>> patterns;
+    for (int i = 0; i < processor.getNumCandidates(); ++i)
+        patterns.push_back ({ juce::String::charToString ((juce::juce_wchar) ('A' + i)), processor.getCandidate (i) });
+    sendToLive (patterns);
+}
+
+void BeatShufflerMainView::sendToLive (const std::vector<std::pair<juce::String, bs::Pattern>>& patterns)
+{
+    if (! processor.getSession().recording.isValid() || liveTicket != 0)
         return;
 
-    const auto midi = bs::LiveClips::fromMidiFile (bs::Exporter::buildMidi (session, processor.getGroove(), false, processor.getExportMix()));
-    if (midi.notes.empty())
-        return flash (u8 ("no hay golpes que enviar: están todos en silencio"), true);
-    if (midi.notes.size() > bs::LiveClips::maxNotes)
-        return flash (u8 ("el patrón tiene demasiados golpes para enviarlo: arrástralo como MIDI"), true);
+    toLive.clear();
+    inLive = 0;
+    grouping = false;
 
-    liveTicket = processor.link().createClip ("BeatShuffler", session.recording.lengthInQuarters(), midi.notes);
+    const auto section = bs::Exporter::namePrefix ({}, processor.getSongSection()).upToLastOccurrenceOf (" - ", false, false);
+    auto session = processor.getSession();
+    for (const auto& [label, pattern] : patterns)
+    {
+        session.pattern = pattern;
+        auto midi = bs::LiveClips::fromMidiFile (bs::Exporter::buildMidi (session, processor.getGroove(), false, processor.getExportMix()));
+        if (midi.notes.size() > bs::LiveClips::maxNotes)
+        {
+            toLive.clear();
+            return flash (u8 ("el patrón tiene demasiados golpes para enviarlo: arrástralo como MIDI"), true);
+        }
+        if (! midi.notes.empty())
+            toLive.push_back ({ "BeatShuffler" + (label.isEmpty() ? label : " " + label) + (section.isEmpty() ? section : " - " + section),
+                                label, session.recording.lengthInQuarters(), std::move (midi.notes) });
+    }
+    if (toLive.empty())
+        return flash (u8 ("no hay golpes que enviar: están todos en silencio"), true);
+
+    // Juntos: sin esto, con una pista que no es MIDI seleccionada, Live haria una pista por clip
+    if (toLive.size() > 1)
+    {
+        grouping = true;
+        liveTicket = processor.link().groupClips ((int) toLive.size(), "BeatShuffler");
+        liveSince = juce::Time::getMillisecondCounter();
+        if (liveTicket == 0)
+            return stopSending (u8 ("MASTER LINK no contesta. Comprueba que sigue en una pista del proyecto"), true);
+        flash (u8 ("enviando las propuestas a Live…"));
+    }
+    else
+        sendNextToLive();
+}
+
+void BeatShufflerMainView::sendNextToLive()
+{
+    if (inLive >= toLive.size())
+        return stopSending (toLive.size() > 1 ? juce::String (toLive.size()) + u8 (" clips MIDI creados en Live, en la vista Session")
+                                              : u8 ("clip MIDI creado en Live, en la vista Session"), false);
+
+    const auto& clip = toLive[inLive];
+    liveTicket = processor.link().createClip (clip.name.toStdString(), clip.beats, clip.notes);
     liveSince = juce::Time::getMillisecondCounter();
     if (liveTicket == 0)
-        flash (u8 ("MASTER LINK no contesta. Comprueba que sigue en una pista del proyecto"), true);
-    else
+        stopSending (u8 ("MASTER LINK no contesta. Comprueba que sigue en una pista del proyecto"), true);
+    else if (toLive.size() == 1)
         flash (u8 ("enviando el patrón a Live…"));
+}
+
+void BeatShufflerMainView::stopSending (const juce::String& message, bool warning)
+{
+    juce::String arrived;
+    if (warning && inLive > 0)
+    {
+        arrived = "solo han llegado ";
+        for (size_t i = 0; i < inLive; ++i)
+            arrived << (i == 0 ? "" : i + 1 == inLive ? " y " : ", ") << toLive[i].label;
+        if (inLive == 1)
+            arrived = "solo ha llegado " + toLive[0].label;
+        arrived << ": ";
+    }
+    liveTicket = 0;     // antes de avisar: flash() vuelve a pasar por updateLive
+    grouping = false;
+    toLive.clear();
+    inLive = 0;
+    flash (arrived + message, warning);
 }
 
 bool BeatShufflerMainView::isInterestedInFileDrag (const juce::StringArray&)
@@ -1330,7 +1408,10 @@ void BeatShufflerMainView::resized()
         r.removeFromBottom (2);
         waveform.setBounds (r);
         patternView.setBounds (r);
-        candidatesBar.setBounds (r.getRight() - 354, r.getY() + 30, 344, 40);
+        {
+            const int wide = bs::CandidatesBar::width + (processor.link().alive() ? bs::CandidatesBar::liveWidth : 0);
+            candidatesBar.setBounds (r.getRight() - 10 - wide, r.getY() + 30, wide, 40);
+        }
     }
 
     // Llevar al DAW

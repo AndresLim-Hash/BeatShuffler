@@ -1839,20 +1839,92 @@ private:
         report (analysed && rec.bars == 2 && std::abs (rec.bpm - bpm) < 0.01 && plugin.getTempoSource() == "del clip de Live" && ! plugin.getPattern().hits.empty(),
                 "Clip de Live carga su trozo: " + juce::String (rec.bars) + " compases, " + juce::String (rec.bpm, 2) + " BPM, " + juce::String ((int) plugin.getPattern().hits.size()) + " golpes");
 
-        const auto notes = [&]
+        const auto notesOf = [&] (const bs::Pattern& pattern)
         {
-            const auto midi = bs::Exporter::buildMidi (plugin.getSession(), plugin.getGroove(), false, plugin.getExportMix());
+            auto session = plugin.getSession();
+            session.pattern = pattern;
+            const auto midi = bs::Exporter::buildMidi (session, plugin.getGroove(), false, plugin.getExportMix());
             int n = 0;
             for (const auto* e : *midi.getTrack (0))
                 n += e->message.isNoteOn() ? 1 : 0;
             return n;
         };
+        const auto notes = [&] { return notesOf (plugin.getPattern()); };
         report (until ([&] { return send->isEnabled(); }, 1.0), "con patron, MIDI a Live se enciende");
         send->onClick();
         report (! send->isEnabled(), "mientras espera a Live no se puede repetir");
         const bool arrived = until ([&] { return live.clips == 1 && send->isEnabled(); }, 3.0);
         report (arrived && live.notes == notes() && live.beats == 8.0 && live.clipName == "BeatShuffler",
                 "MIDI a Live crea el clip: " + juce::String (live.notes) + " de " + juce::String (notes()) + " notas, " + juce::String (live.beats, 2) + " pulsos");
+
+        // La cancion y la seccion, en el nombre
+        FakePlayHead head;
+        plugin.setPlayHead (&head);
+        const auto section = [&]
+        {
+            juce::AudioBuffer<float> block (2, blockSize);
+            juce::MidiBuffer none;
+            block.clear();
+            plugin.processBlock (block, none);
+            return plugin.getSongSection();
+        };
+        live.song ("Verano");
+        live.locators ({ { 0.0, "Intro" }, { 32.0, "Estribillo" }, { 64.0, "Final" } });
+        head.samplePos = (juce::int64) std::llround (8.0 * spq);
+        const auto first = section();
+        head.samplePos = (juce::int64) std::llround (32.0 * spq);
+        const auto second = section();
+        report (plugin.getSongName() == "Verano" && first == "Intro" && second == "Estribillo", "la seccion es el ultimo localizador: " + first + ", " + second);
+        live.scene (2, "Puente");
+        report (section() == "Puente", "y con clips de Session en marcha, la escena: " + section());
+        live.scene (3, "");
+        report (section().isEmpty(), "una escena sin nombre no pone nada");
+        live.scene (2, "Puente");
+
+        // Las propuestas del dado, cada una en su clip
+        auto* strip = view.findChildWithID ("propuestas");
+        auto* all = dynamic_cast<juce::Button*> (strip->findChildWithID ("propuestas-a-live"));
+        plugin.makeCandidates (4);
+        report (until ([&] { return strip->isVisible() && all->isVisible() && all->isEnabled(); }, 1.0) && view.getLocalBounds().contains (strip->getBounds())
+                    && strip->getLocalBounds().contains (all->getBounds()) && all->getWidth() >= 50 && all->getHeight() >= 24, "con propuestas y MASTER LINK, sale A Live");
+        for (const bool day : { false, true })
+        {
+            view.setDayMode (day);
+            const auto picture = outDir.getChildFile (day ? "propuestas-a-live-dia.png" : "propuestas-a-live.png");
+            picture.deleteFile();
+            juce::FileOutputStream out (picture);
+            juce::PNGImageFormat().writeImageToStream (view.createComponentSnapshot (view.getLocalBounds(), true, 1.5f), out);
+        }
+        view.setDayMode (false);
+        live.arrived.clear();
+        live.clips = 0;
+        const int groupsBefore = live.groups;
+        all->onClick();
+        report (! all->isEnabled() && ! send->isEnabled(), "mientras las envia no se puede repetir");
+        const bool four = until ([&] { return all->isEnabled(); }, 5.0);
+        report (four && live.groups == groupsBefore + 1 && live.groupSize == 4 && live.arrived.joinIntoString ("|")
+                    == "BeatShuffler A - Puente|BeatShuffler B - Puente|BeatShuffler C - Puente|BeatShuffler D - Puente",
+                "llegan las cuatro, en orden y juntas: " + live.arrived.joinIntoString (", "));
+        report (plugin.getNumCandidates() == 4 && live.notes == notesOf (plugin.getCandidate (3)), "la ultima lleva las notas de la D, y siguen ahi para elegir");
+
+        live.clips = 0;
+        live.refuseAt = 3;
+        all->onClick();
+        until ([&] { return all->isEnabled(); }, 5.0);
+        until ([] { return false; }, 0.5);
+        report (live.clips == 3, "si Live no acepta la tercera, no sigue: " + juce::String (live.clips) + " pedidas");
+        live.refuseAt = 0;
+
+        live.clips = 0;
+        live.older = true;
+        all->onClick();
+        until ([&] { return all->isEnabled(); }, 5.0);
+        report (live.clips == 0, "con un MASTER LINK anterior no manda nada: serian cuatro pistas");
+        live.older = false;
+        plugin.cancelCandidates();
+        plugin.setPlayHead (nullptr);
+        live.clips = 1;
+        live.scene (-1);
 
         live.reply = FakeLive::Reply::error;
         send->onClick();

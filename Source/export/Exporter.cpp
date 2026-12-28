@@ -175,14 +175,24 @@ juce::String baseName (const Session& session)
          + juce::Time::getCurrentTime().formatted ("%H-%M-%S");
 }
 
-Files exportTo (const Session& session, const Groove& groove, const juce::File& folder, int what, const MixState& mix)
+juce::String namePrefix (const juce::String& song, const juce::String& section)
+{
+    const auto part = [] (const juce::String& text, int longest)
+    {
+        const auto clean = juce::File::createLegalFileName (text).substring (0, longest).trim();
+        return clean.isEmpty() ? juce::String() : clean + " - ";
+    };
+    return part (song, 30) + part (section, 24);
+}
+
+Files exportTo (const Session& session, const Groove& groove, const juce::File& folder, int what, const MixState& mix, const juce::String& place)
 {
     Files files;
 
     if (! session.recording.isValid() || ! folder.createDirectory())
         return files;
 
-    const auto base = baseName (session);
+    const auto base = place + baseName (session);
     const double sr = session.recording.sampleRate;
 
     if ((what & Audio) != 0)
