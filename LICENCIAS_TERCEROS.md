@@ -12,6 +12,7 @@ BeatShuffler es para uso personal y de investigación. Esta copia lleva pesos de
 ## Redes, ritmos y sonidos
 
 - **Red HQ:** arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa y A. Défossez, 2023), con inferencia propia y entrenada para este proyecto. Solo para uso personal y de investigación.
+- **Red HQ grande:** HT-RoFormer afinado para este proyecto a partir de los pesos públicos `Sucial/drumsep-ht-roformer`, con inferencia propia. Su autor no permite el uso comercial. Solo para uso personal; detalles en `models/ROFORMER_DRUMS_LICENSE.txt`.
 - **Segundo detector de golpes:** ADTOF (M. Zehren, M. Alunno y P. Bientinesi, 2023), CC BY-NC-SA 4.0, solo para uso no comercial. https://github.com/MZehren/ADTOF
 - **Fills:** Groove MIDI Dataset (J. Gillick, A. Roberts, J. Engel, D. Eck y D. Bamman, Google LLC, 2019), CC BY 4.0.
 - **Grooves y fills de EZdrummer:** de la biblioteca MIDI con licencia del usuario. No se pueden repartir.

@@ -429,16 +429,17 @@ int main (int argc, char* argv[])
             }
 
             network.seconds += separationSeconds;
-            const int groupOfStem[] = { 0, 1, 3, 2, 4 };   // Kick, Snare, Toms, HiHat, Cymbals
+            const int groupOfStem[] = { 0, 1, 3, 2, 4 };   // Kick, Snare, Toms, HiHat, Cymbals (la percusion no tiene pista real)
             std::array<std::vector<float>, numGroups> est;
             for (auto& e : est) e.assign ((size_t) n, 0.0f);
-            for (int k = 0; k < StemSeparator::NumStems; ++k)
+            for (int k = 0; k < (int) std::size (groupOfStem); ++k)
                 if (stems[(size_t) k] != nullptr)
                 {
                     const auto m = monoOf (*stems[(size_t) k], n);
                     for (int i = 0; i < n; ++i) est[(size_t) groupOfStem[k]][(size_t) i] += m[(size_t) i];
                 }
-            evaluate (network, est, truth, mix, std::vector<float> ((size_t) n, 0.0f));
+            const auto& percussion = stems[StemSeparator::Percussion];
+            evaluate (network, est, truth, mix, percussion != nullptr ? monoOf (*percussion, n) : std::vector<float> ((size_t) n, 0.0f));
         }
         std::cout << "  " << it.name << std::endl;
     }

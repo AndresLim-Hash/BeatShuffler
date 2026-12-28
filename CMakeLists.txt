@@ -59,6 +59,7 @@ set(BEATSHUFFLER_ENGINE_SOURCES
     Source/dsp/AddedKit.cpp
     Source/dsp/CoincidenceRepair.cpp
     Source/dsp/DemucsNet.cpp
+    Source/dsp/RoformerNet.cpp
     Source/dsp/LayerSeparator.cpp
     Source/dsp/ContinuousSeparator.cpp
     Source/dsp/TailCleaner.cpp
@@ -117,10 +118,10 @@ clap_juce_extensions_plugin(TARGET BeatShuffler
     CLAP_ID "com.blackpanda.beatshuffler"
     CLAP_FEATURES audio-effect drum sampler stereo)
 
-# Recursos que van dentro del plugin (Contents/Resources): nuestra red de separacion HQ,
+# Recursos que van dentro del plugin (Contents/Resources): las dos redes de separacion HQ,
 # los toms sampleados, la biblioteca de referencias de la IA y los manuales.
 set(BEATSHUFFLER_RESOURCES)
-foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt adtof_drums.bsnn ADTOF_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt perc_machine.flac perc_acoustic.flac)
+foreach(res htdemucs_drums.bsnn HTDEMUCS_DRUMS_LICENSE.txt roformer_drums.bsnn ROFORMER_DRUMS_LICENSE.txt adtof_drums.bsnn ADTOF_LICENSE.txt references.bsref tom_samples.flac TOM_SAMPLES_LICENSE.txt perc_machine.flac perc_acoustic.flac)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
         list(APPEND BEATSHUFFLER_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/${res}")
     endif()
@@ -198,6 +199,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
     beatshuffler_tool(BeatShufflerGoldenCheck tests/GoldenCheck.cpp ENGINE) # huella exacta: una limpieza no puede cambiarla
     beatshuffler_tool(BeatShufflerLoadCheck tests/PluginLoadCheck.cpp DEFINES JUCE_PLUGINHOST_VST3=1)   # host minimo: carga el .vst3
     beatshuffler_tool(BeatShufflerDemucsCheck tests/DemucsCheck.cpp Source/dsp/DemucsNet.cpp)           # la red en C++ frente a PyTorch
+    beatshuffler_tool(BeatShufflerRoformerCheck tests/RoformerCheck.cpp ENGINE)             # la red grande frente a PyTorch
     beatshuffler_tool(BeatShufflerHitListenerCheck tests/HitListenerCheck.cpp ENGINE)       # ADTOF en C++ frente a PyTorch
 
     # Las redes, junto a la prueba que las usa: sin ellas el plugin analiza en FAST y con un solo oido
@@ -205,7 +207,7 @@ if(BEATSHUFFLER_BUILD_TESTS)
         add_custom_command(TARGET ${tool} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/models/adtof_drums.bsnn" "$<TARGET_FILE_DIR:${tool}>/")
     endforeach()
-    foreach(tool BeatShufflerHqCheck BeatShufflerAudioCheck BeatShufflerUICheck BeatShufflerCancelCheck BeatShufflerGoldenCheck)
+    foreach(tool BeatShufflerHqCheck BeatShufflerAudioCheck BeatShufflerUICheck BeatShufflerCancelCheck BeatShufflerGoldenCheck BeatShufflerRoformerCheck)
         if(TARGET ${tool} AND BEATSHUFFLER_RESOURCES)
             add_custom_command(TARGET ${tool} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BEATSHUFFLER_RESOURCES} "$<TARGET_FILE_DIR:${tool}>/")

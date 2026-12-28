@@ -153,10 +153,10 @@ public:
     /** Golpes propios de cada pista de la red (muestra del ataque). */
     using StemAttacks = std::array<std::vector<juce::int64>, StemSeparator::NumStems>;
 
-    /** Pista con la que se queda un golpe de percusion, que no tiene pista propia en la red: la que mas
-        suena en su ataque, sin contar las que tienen un golpe suyo en ese momento (si no, se llevaba su
-        audio y un kick quedaba mudo en su carril). -1 si ninguna de las libres suena de verdad: esa
-        percusion no es un sonido aparte, solo lo que ya tocan los demas. */
+    /** Pista con la que se queda un golpe de percusion: la de percusion, si la red la da y suena en su
+        ataque. Si no, la que mas suena, sin contar las que tienen un golpe suyo en ese momento (si no,
+        se llevaba su audio y un kick quedaba mudo en su carril). -1 si ninguna de las libres suena de
+        verdad: esa percusion no es un sonido aparte, solo lo que ya tocan los demas. */
     static int stemForPercussion (const StemSeparator::Stems& stems, const StemAttacks& own, juce::int64 attack, double sampleRate);
 
     /** Sensibilidad que recibe el detector de inicios. Con la red, el centro de la

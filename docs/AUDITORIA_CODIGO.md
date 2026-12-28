@@ -129,3 +129,20 @@ Un WAV o un AIFF cortado (una copia a medias) antes se cargaba con el resto en s
 - Nada se ha escuchado ni probado en Ableton.
 
 Los siguientes pasos están en [HOJA_DE_RUTA.md](HOJA_DE_RUTA.md).
+
+## HQ con dos redes (28-12-2026)
+
+La red grande (HT-RoFormer afinada, 6 pistas) separa, y HTDemucs ayuda con el hi-hat. Medido con los mismos audios antes y después:
+
+| Cuánto queda del golpe en su pista | Antes | Ahora |
+|---|---|---|
+| Caja bajo el kick, mezclas del usuario (31 golpes) | 40 % | 89 % |
+| Hat bajo la caja, mezclas del usuario (22) | 64 % | 80 % |
+| Hat bajo la caja, IDMT (111) | 56 % | 81 % |
+| Hat bajo el kick, IDMT (96) | 87 % | 97 % |
+
+SDR de los stems exportados: mezclas del usuario, kick 16,3 a 22,0, caja 8,7 a 13,7, toms 12,2 a 17,3, hat 6,6 a 6,9 dB. IDMT (12 loops), kick 23,0 a 25,7, caja 8,1 a 11,2, hat 3,9 a 5,4 dB.
+
+Lo que empeora: con kick, caja y hat a la vez la caja baja del 94 al 70 % (solo 2 golpes medidos); el detector no encuentra más hats bajo la caja (sobre el 63 %); HQ tarda unas 3,5 veces más.
+
+Sin el archivo de la red grande, las huellas de `GoldenCheck` son idénticas a las de antes. La combinación en C++ coincide con la de Python a -104 dB o menos (`BeatShufflerRoformerCheck --combina`).

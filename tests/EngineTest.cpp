@@ -1408,7 +1408,7 @@ int main()
                    "el golpe limpio se guarda con el proyecto");
         }
 
-        // La percusion no tiene pista en la red: no puede quitarle la suya a un golpe que suena a la vez
+        // La percusion sin pista propia no puede quitarle la suya a un golpe que suena a la vez
         {
             const double rate = 44100.0;
             const int at = 22050;
@@ -1439,6 +1439,12 @@ int main()
             own[StemSeparator::Kick] = { at + 44000 };
             check (DrumAnalyzer::stemForPercussion (st, own, at, rate) == StemSeparator::Kick,
                    "un golpe lejano no reserva su pista");
+            st[StemSeparator::Percussion] = stemAt (0.3f);
+            check (DrumAnalyzer::stemForPercussion (st, own, at, rate) == StemSeparator::Percussion,
+                   "percusion con pista propia que suena: se queda la suya, aunque otra suene mas");
+            st[StemSeparator::Percussion] = nullptr;
+            check (DrumAnalyzer::stemForPercussion (st, own, at, rate) == StemSeparator::Kick,
+                   "sin la red grande no hay pista de percusion: como antes");
         }
 
         // Aprendizaje: tras corregir un golpe, uno igual sale con el tipo corregido.

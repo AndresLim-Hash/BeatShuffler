@@ -86,11 +86,12 @@ jobs:
             codesign --verify --deep --strict "$bundle"
             lipo "$bundle/Contents/MacOS/BeatShuffler" -verify_arch arm64 x86_64
             ls -la "$bundle/Contents/Resources"
-            for f in htdemucs_drums.bsnn adtof_drums.bsnn references.bsref tom_samples.flac perc_acoustic.flac perc_machine.flac BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf; do
+            for f in htdemucs_drums.bsnn roformer_drums.bsnn adtof_drums.bsnn references.bsref tom_samples.flac perc_acoustic.flac perc_machine.flac BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf; do
               test -s "$bundle/Contents/Resources/$f"
             done
             # un puntero de Git LFS pesa 130 bytes: la red de verdad, mas de 50 MB
             test "$(stat -f%z "$bundle/Contents/Resources/htdemucs_drums.bsnn")" -gt 50000000
+            test "$(stat -f%z "$bundle/Contents/Resources/roformer_drums.bsnn")" -gt 300000000
           done
           ls -la /Applications/Blackpanda/BeatShuffler /Applications/Blackpanda/BeatShuffler/Manual
           killall -9 AudioComponentRegistrar 2>/dev/null || true
