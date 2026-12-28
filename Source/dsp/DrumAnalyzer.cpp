@@ -241,7 +241,27 @@ namespace
         }
     }
 
-    /** Stems continuos desde las pistas de la red HQ (HTDemucs): cada tipo se queda con la pista de
+    /** Tipos que recoge la pista de percusion. El shaker es de las dos: la red grande lo oye como
+        percusion y la pequena como hi-hat. */
+    bool isPercussion (DrumClass c)     { return stemOf (c) < 0 || c == DrumClass::Shaker; }
+
+    bool belongsTo (DrumClass c, int stem)
+    {
+        return stem == StemSeparator::Percussion ? isPercussion (c) : stemOf (c) == stem;
+    }
+
+    /** Lo que suena una pista en los 50 ms que siguen a un ataque. */
+    float levelAt (const juce::AudioBuffer<float>& stem, juce::int64 attack, double sampleRate)
+    {
+        const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) stem.getNumSamples() - 1, attack);
+        const int count = juce::jmin (stem.getNumSamples() - from, (int) (0.05 * sampleRate));
+        float level = 0.0f;
+        for (int ch = 0; ch < stem.getNumChannels(); ++ch)
+            level += stem.getRMSLevel (ch, from, count);
+        return level;
+    }
+
+    /** Stems continuos desde las pistas de la red HQ: cada tipo se queda con la pista de
         su familia desde cada golpe suyo hasta el golpe siguiente de esa familia (de su tipo o de
         otro, como un hat abierto que corta el cerrado), con un fundido corto en el cambio. Lo que
         la red pone en una familia sin golpes va al tipo del golpe anterior, de cualquier familia:
@@ -254,7 +274,7 @@ namespace
         if (hits.empty() || numSamples <= 0)
             return out;
 
-        // La percusion no tiene pista en la red: cada golpe se queda con la que mas suena en su ataque
+        // Percusion sin pista propia: cada golpe se queda con la que mas suena en su ataque
         // (un timbal suele caer en la de toms). Sin esto, un solo golpe de percusion en todo el loop
         // dejaba toda la grabacion sin las pistas de la red.
         DrumAnalyzer::StemAttacks own;
@@ -270,7 +290,13 @@ namespace
             const int native = stemOf (h.cls);
             if (native < 0 && ! anyStem)
                 return out;
-            family.push_back (native >= 0 ? native : DrumAnalyzer::stemForPercussion (stems, own, h.attack, sampleRate));
+            const auto& percussion = stems[StemSeparator::Percussion];
+            const auto& hat = stems[StemSeparator::HiHat];
+            if (h.cls == DrumClass::Shaker && percussion != nullptr && hat != nullptr
+                && levelAt (*percussion, h.attack, sampleRate) > levelAt (*hat, h.attack, sampleRate))
+                family.push_back (StemSeparator::Percussion);
+            else
+                family.push_back (native >= 0 ? native : DrumAnalyzer::stemForPercussion (stems, own, h.attack, sampleRate));
         }
 
         for (const auto& h : hits)
@@ -397,21 +423,17 @@ namespace
 int DrumAnalyzer::stemForPercussion (const StemSeparator::Stems& stems, const StemAttacks& own, juce::int64 attack, double sampleRate)
 {
     const auto sameMoment = (juce::int64) (0.03 * sampleRate);
-    const int span = (int) (0.05 * sampleRate);
     int best = -1;
-    float loudest = 0.0f, loudestFree = -1.0f;
+    float loudest = 0.0f, loudestFree = -1.0f, percussion = 0.0f;
     for (int f = 0; f < StemSeparator::NumStems; ++f)
     {
         const auto& stem = stems[(size_t) f];
         if (stem == nullptr || stem->getNumSamples() <= 0)
             continue;
 
-        const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) stem->getNumSamples() - 1, attack);
-        const int count = juce::jmin (stem->getNumSamples() - from, span);
-        float energy = 0.0f;
-        for (int ch = 0; ch < stem->getNumChannels(); ++ch)
-            energy += stem->getRMSLevel (ch, from, count);
-
+        const float energy = levelAt (*stem, attack, sampleRate);
+        if (f == StemSeparator::Percussion)
+            percussion = energy;
         loudest = juce::jmax (loudest, energy);
         const auto& hits = own[(size_t) f];
         const bool taken = std::any_of (hits.begin(), hits.end(), [&] (juce::int64 at) { return std::abs (at - attack) < sameMoment; });
@@ -421,6 +443,8 @@ int DrumAnalyzer::stemForPercussion (const StemSeparator::Stems& stems, const St
             best = f;
         }
     }
+    if (percussion > 0.0f && percussion >= 0.1f * loudest)
+        return StemSeparator::Percussion;
     return best >= 0 && loudestFree >= 0.1f * loudest ? best : -1;   // 20 dB por debajo ya es lo que se cuela de otra pista
 }
 
@@ -1051,7 +1075,10 @@ bool Analysis::separateIntoStems()
             if (result.cancelled)
                 return false;
             if (haveStems)
+            {
                 result.stems = stems;
+                result.note = juce::String::fromUTF8 (error.toRawUTF8());
+            }
             if (! haveStems)
             {
                 result.note = juce::String::fromUTF8 ("HQ falló (") + error + juce::String::fromUTF8 ("): se usó FAST");
@@ -2505,6 +2532,7 @@ void Analysis::addHitsFromStems()
     for (const auto& s : slices)
     {
         if (stemOf (s.cls) >= 0) present.insert (stemOf (s.cls));
+        if (isPercussion (s.cls)) present.insert (StemSeparator::Percussion);
         nextGroup = juce::jmax (nextGroup, s.group + 1);
     }
 
@@ -2578,7 +2606,7 @@ void Analysis::addHitsFromStems()
             float bestScore = -1.0f, heardScore = -1.0f;
             for (int c = 0; c < numDrumClasses; ++c)
             {
-                if (stemOf ((DrumClass) c) == f && sc[(size_t) c] > bestScore)
+                if (belongsTo ((DrumClass) c, f) && sc[(size_t) c] > bestScore)
                 {
                     bestScore = sc[(size_t) c];
                     cls = (DrumClass) c;
@@ -2596,7 +2624,8 @@ void Analysis::addHitsFromStems()
             // golpe que ya hay ahi, es ese golpe y no otro (crearlo le quitaba su sonido). Un
             // golpe suelto, sin nada cerca, tiene que sonar a su familia. (Los platos reales
             // sobre un kick suelen sonarle a hat: esos si se quedan.)
-            if (host != nullptr ? stemOf (heard) == stemOf (host->cls) : stemOf (heard) != f)
+            // A la percusion siempre se le pide: cae en su pista parte de los hats de algunas maquinas.
+            if (host != nullptr && f != StemSeparator::Percussion ? stemOf (heard) == stemOf (host->cls) : ! belongsTo (heard, f))
                 continue;
 
             s.cls = cls;

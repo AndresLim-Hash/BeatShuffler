@@ -169,8 +169,8 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     separationButtons[1].setTooltip (u8 ("Separa los instrumentos que suenan a la vez (kick con hat, caja con crash) usando los golpes limpios de tu "
                                          "propia grabación. Es inmediato. Al cambiar de modo se vuelve a analizar."));
     separationButtons[2].setTooltip (bs::StemSeparator::isModelAvailable()
-        ? u8 ("Una red neuronal saca cada instrumento a su pista a lo largo de todo el loop: kick, caja, toms, hats y platos. "
-              "Es la mejor calidad y tarda unos segundos; el progreso se ve arriba.")
+        ? u8 ("Dos redes neuronales sacan cada instrumento a su pista a lo largo de todo el loop: kick, caja, toms, hats, platos y "
+              "percusión. Es la mejor calidad, pero tarda más de lo que dura el loop; el progreso se ve arriba.")
         : u8 ("La mejor calidad, pero falta su archivo (htdemucs_drums.bsnn) dentro del plugin. Mientras tanto se usa FAST."));
     separationButtons[3].setTooltip (u8 ("Para una pista que ya es un solo instrumento: solo caja, solo toms, solo hats. No separa, y todos los golpes "
                                          "son de ese instrumento."));

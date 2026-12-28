@@ -9,7 +9,7 @@ Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo 
 | Grabación sincronizada de 2, 4, 8 o 16 compases, empezando en el compás | Reentrenar la red HQ con las librerías nuevas |
 | **Soltar un clip de audio** en la ventana, desde el explorador o desde el DAW (WAV, AIFF, FLAC, MP3, OGG) | Probar el arrastre desde Ableton |
 | **IA local** (sin conexión): 23 familias, 21 variantes, acústico/electrónico y descarte de golpes falsos, entrenada con ~63.000 samples | |
-| **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (nuestra red HTDemucs en C++) | |
+| **Separación de capas** (kick + hat a la vez → dos golpes): modos **FAST** y **HQ** (dos redes en C++: HT-RoFormer y HTDemucs) | |
 | **Stems continuos**: cada instrumento en su pista a lo largo de todo el loop, que suman la grabación | |
 | **Aprende de tus correcciones** y puede corregir todos los golpes iguales de una vez | |
 | Reproducción sincronizada, con corte por instrumento y fundidos cruzados que no tocan el ataque (el recorte empieza 2 ms antes de donde sube el golpe) | |
@@ -58,7 +58,7 @@ Clic derecho en un golpe → elige el tipo. Con **Todos los iguales (N golpes)**
 |---|---|
 | **NO** | Cada golpe tal cual |
 | **FAST** | Aprende el sonido de cada instrumento de sus golpes limpios en tu propia grabación y separa los golpes con capas (NMF con plantillas + máscaras de Wiener). Rápido |
-| **HQ** | Separa toda la grabación con **nuestra red** (HTDemucs entrenada para batería e implementada en C++ dentro del plugin) en kick, caja, toms, hi-hat y platos, y saca los stems de esas pistas. Es el modo de mejor calidad y funciona a cualquier frecuencia de muestreo (el plugin convierte a 44,1 kHz para la red y vuelve, sin que los stems dejen de sumar la grabación). Corre en segundo plano con la mitad de los hilos del procesador, para dejar los demás al DAW; se puede cancelar y tarda menos de lo que dura la grabación. Si no encuentra el modelo usa **FAST** |
+| **HQ** | Separa toda la grabación con **dos redes** implementadas en C++ dentro del plugin, en kick, caja, toms, hi-hat, platos y percusión, y saca los stems de esas pistas. Un HT-RoFormer afinado para batería hace la separación, y nuestra HTDemucs ayuda con el hi-hat, donde es mejor en cajas de ritmos. Si falta el archivo grande (`roformer_drums.bsnn`) separa solo HTDemucs, sin pista de percusión. Es el modo de mejor calidad y funciona a cualquier frecuencia de muestreo (el plugin convierte a 44,1 kHz para la red y vuelve, sin que los stems dejen de sumar la grabación). Corre en segundo plano con la mitad de los hilos del procesador, para dejar los demás al DAW; se puede cancelar y tarda más de lo que dura la grabación. Si no encuentra el modelo usa **FAST** |
 | **STEM** | La grabación es **un solo instrumento** (una pista de caja, de toms, de hats...): no se separan capas y todos los golpes quedan en la misma familia (la de la mayoría). Evita, por ejemplo, que un tom grave salga como kick |
 
 **Cambiar de modo sin esperar:** lo generado con cada modo se queda en memoria, con tus ediciones, y volver a ese modo es instantáneo. Se vuelve a generar si cambias la sensibilidad o reabres el proyecto, porque en el proyecto solo se guarda el modo activo. Al cambiar la sensibilidad en HQ la separación de la red tampoco se repite: solo la detección de golpes (32 s de audio: de 22,3 a 2,7 s, con un resultado idéntico). Una grabación o un clip nuevos empiezan de cero. El historial de deshacer se vacía al cambiar de modo, y con audios muy largos se guardan menos modos (1 GB como máximo).
@@ -111,7 +111,7 @@ Límite conocido: en batería tocada alrededor del 63 % del hat que coincide con
 
 Sigue la perilla de sensibilidad. Sin `adtof_drums.bsnn` junto al plugin, el análisis queda como antes. `BeatShufflerHitListenerCheck` comprueba que la versión en C++ da lo mismo que la original, y `--oido 0|1` en `BeatShufflerCoincideEval` y `BeatShufflerGmdEval` mide lo que aporta (resultados en [docs/SEGUNDO_OIDO.md](docs/SEGUNDO_OIDO.md)).
 
-Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`).
+Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa, A. Défossez, ICASSP 2023; código original MIT) con inferencia propia en C++. Pesos entrenados para este proyecto: **solo uso personal y de investigación, no se distribuyen** (`models/HTDEMUCS_DRUMS_LICENSE.txt`). La segunda red es un HT-RoFormer afinado a partir de unos pesos públicos cuyo autor no permite el uso comercial, con las mismas condiciones (`models/ROFORMER_DRUMS_LICENSE.txt`).
 
 Red del segundo oído: ADTOF, Frame_RNN (M. Zehren, M. Alunno y P. Bientinesi, *Signals* 2023), con inferencia propia en C++. Pesos originales con licencia **CC BY-NC-SA 4.0: solo uso no comercial** (`models/ADTOF_LICENSE.txt`).
 

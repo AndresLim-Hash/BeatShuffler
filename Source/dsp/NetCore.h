@@ -62,8 +62,10 @@ struct Tensor
 
 using NetTensors = std::map<std::string, Tensor>;
 
-/** Lee una red (por su nombre: kick, snare, htdemucs...) del archivo. */
-inline bool loadNet (const juce::File& file, const std::string& wanted, NetTensors& out, juce::String& error)
+/** Lee una red (por su nombre: htdemucs, roformer...) del archivo y entrega cada tensor, aun en float16,
+    a sink (nombre, dimensiones, valores). */
+template <typename Sink>
+bool readNet (const juce::File& file, const std::string& wanted, Sink&& sink, juce::String& error)
 {
     juce::FileInputStream in (file);
     if (! in.openedOk())
@@ -113,12 +115,9 @@ inline bool loadNet (const juce::File& file, const std::string& wanted, NetTenso
 
             std::vector<juce::uint16> half (total);
             in.read (half.data(), (int) (total * 2));
-            Tensor tensor;
-            tensor.dims = dims;
-            tensor.data.resize (total);
-            for (size_t i = 0; i < total; ++i)
-                tensor.data[i] = halfToFloat (juce::ByteOrder::swapIfBigEndian (half[i]));
-            out[tname] = std::move (tensor);
+            for (auto& h : half)
+                h = juce::ByteOrder::swapIfBigEndian (h);
+            sink (tname, dims, std::move (half));
         }
 
         if (keep)
@@ -127,6 +126,20 @@ inline bool loadNet (const juce::File& file, const std::string& wanted, NetTenso
 
     error = "el modelo no tiene la red " + juce::String (wanted);
     return false;
+}
+
+/** Lee una red entera, con los pesos en float32. */
+inline bool loadNet (const juce::File& file, const std::string& wanted, NetTensors& out, juce::String& error)
+{
+    return readNet (file, wanted, [&out] (const std::string& name, const std::vector<int>& dims, std::vector<juce::uint16>&& half)
+    {
+        Tensor tensor;
+        tensor.dims = dims;
+        tensor.data.resize (half.size());
+        for (size_t i = 0; i < half.size(); ++i)
+            tensor.data[i] = halfToFloat (half[i]);
+        out[name] = std::move (tensor);
+    }, error);
 }
 
 //==============================================================================

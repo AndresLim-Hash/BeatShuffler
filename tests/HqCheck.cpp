@@ -102,7 +102,7 @@ namespace
             {
                 double s = -in.getSample (ch, i);
                 for (const auto& st : stems)
-                    s += st->getSample (ch, i);
+                    if (st != nullptr) s += st->getSample (ch, i);
                 d += s * s;
                 e += (double) in.getSample (ch, i) * in.getSample (ch, i);
             }
@@ -229,7 +229,7 @@ namespace
         }
         double worst = 0.0;
         for (const auto& s : stems)
-            worst = juce::jmax (worst, toneLevel (*s, 14100.0, sr));
+            if (s != nullptr) worst = juce::jmax (worst, toneLevel (*s, 14100.0, sr));
         const double level = 20.0 * std::log10 (worst / 0.5 + 1.0e-12);
         check (level < -60.0, "tono de 30 kHz: pliegue en 14,1 kHz a " + juce::String (level, 1) + " dB");
     }
@@ -262,7 +262,7 @@ namespace
             bool clean = ok;
             if (ok)
                 for (const auto& s : stems)
-                    clean = clean && allFinite (*s) && s->getMagnitude (0, n) < 1.0e-6f;
+                    clean = clean && s != nullptr && allFinite (*s) && s->getMagnitude (0, n) < 1.0e-6f;
             check (clean, "silencio digital: pistas en silencio");
             check (runPlugin (silence, sr, bpm, 2).finite, "silencio digital: analisis completo");
         }
@@ -289,7 +289,7 @@ namespace
             bool finite = ok;
             if (ok)
                 for (const auto& s : stems)
-                    finite = finite && allFinite (*s);
+                    finite = finite && s != nullptr && allFinite (*s);
             check (finite, "un NaN y un infinito en la entrada: las pistas siguen siendo validas");
         }
     }

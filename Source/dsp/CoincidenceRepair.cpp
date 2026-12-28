@@ -134,6 +134,7 @@ namespace
         int bestLag = 0;
         for (int lag = -reach; lag <= reach; ++lag)
         {
+            Cancellation::check();
             double cross = 0.0, hitEnergy = 0.0, mixEnergy = 0.0;
             for (int ch = 0; ch < numChannels; ++ch)
                 for (int i = 1; i < span; ++i)

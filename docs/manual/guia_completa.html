@@ -66,10 +66,10 @@ por un golpe para ver qué cree que es, con qué seguridad y a qué sample se pa
 <table><thead><tr><th>Modo</th><th>Qué hace</th><th>Cuándo</th></tr></thead><tbody>
 <tr><td class="m">NO</td><td>Cada golpe queda entero, con todo lo que sonaba a la vez</td><td>Solo quieres cambiar el orden, con el sonido intacto</td></tr>
 <tr><td class="m">FAST</td><td>Busca un kick limpio y un hat limpio en tu grabación y con ellos separa los que suenan juntos. Inmediato</td><td>Probar ideas y cajas de ritmos con golpes iguales</td></tr>
-<tr><td class="m">HQ</td><td>Una red neuronal saca kick, caja, toms, hats y platos a su pista, de principio a fin</td><td>El resultado final, los stems y la batería tocada</td></tr>
+<tr><td class="m">HQ</td><td>Dos redes neuronales sacan kick, caja, toms, hats, platos y percusión a su pista, de principio a fin</td><td>El resultado final, los stems y la batería tocada</td></tr>
 <tr><td class="m">STEM</td><td>La pista ya es un solo instrumento: no separa y todos los golpes son de ese instrumento</td><td>La caja o los toms de una multipista</td></tr>
 </tbody></table>
-<ul><li>HQ trabaja en segundo plano y suele tardar menos de lo que dura la grabación. Usa la mitad del procesador, para dejar el resto al DAW.</li>
+<ul><li>HQ trabaja en segundo plano y tarda más de lo que dura la grabación. Usa la mitad del procesador, para dejar el resto al DAW.</li>
 <li>Al volver a un modo ya usado recuperas al instante su patrón, con tus cambios. Al reabrir el proyecto, solo se conserva el modo activo.</li>
 <li>El historial de deshacer se vacía al cambiar de modo.</li></ul>
 <div class="caja limite"><span class="et">Límite conocido</span><p>En batería tocada, parte del hat que coincide con una caja se queda en la pista de la caja. Si mueves esa caja, puede oírse un resto del hat.</p></div>
@@ -211,11 +211,11 @@ aprendido de tus correcciones) se guarda aparte, en tu usuario.</p>
 <tr><td>Latencia</td><td>Ninguna</td></tr>
 <tr><td>Parámetros del DAW</td><td>Uno: Salida, de silencio a +6 dB</td></tr>
 <tr><td>Grabación</td><td>2, 4, 8 o 16 compases; clips de hasta 10 minutos</td></tr>
-<tr><td>Separación HQ</td><td>Red Hybrid Transformer Demucs con inferencia propia. Trabaja a 44,1 kHz y vuelve a la frecuencia del proyecto</td></tr>
+<tr><td>Separación HQ</td><td>Redes HT-RoFormer e Hybrid Transformer Demucs con inferencia propia. Trabaja a 44,1 kHz y vuelve a la frecuencia del proyecto</td></tr>
 </tbody></table>
 <h3>Con qué está hecho</h3>
 <ul>
-<li>Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa y A. Défossez, 2023), entrenada para este proyecto. Uso personal y de investigación.</li>
+<li>Red HQ: arquitectura Hybrid Transformer Demucs (S. Rouard, F. Massa y A. Défossez, 2023), entrenada para este proyecto, y un HT-RoFormer afinado a partir de pesos públicos (Sucial) que no permiten el uso comercial. Uso personal y de investigación.</li>
 <li>Segundo detector de golpes: ADTOF (M. Zehren, M. Alunno y P. Bientinesi, 2023), licencia CC BY-NC-SA 4.0, solo para uso no comercial.</li>
 <li>Fills reales: Groove MIDI Dataset (J. Gillick, A. Roberts, J. Engel, D. Eck y D. Bamman, Google LLC, 2019), licencia CC BY 4.0.</li>
 <li>Toms sampleados: StemGMD, licencia CC BY 4.0.</li>

@@ -177,7 +177,7 @@ namespace
         int levelHits = 0;
     };
 
-    /** Las cinco pistas de la red en un WAV de 10 canales en coma flotante. */
+    /** Las pistas de la red en un WAV de 12 canales en coma flotante. */
     bool readStems (juce::AudioFormatManager& fm, const juce::File& file, int numSamples, StemSeparator::Stems& stems)
     {
         if (! file.existsAsFile())
@@ -205,7 +205,8 @@ namespace
         juce::AudioBuffer<float> all (2 * StemSeparator::NumStems, stems[0]->getNumSamples());
         for (int f = 0; f < StemSeparator::NumStems; ++f)
             for (int ch = 0; ch < 2; ++ch)
-                all.copyFrom (2 * f + ch, 0, *stems[(size_t) f], ch, 0, all.getNumSamples());
+                if (stems[(size_t) f] != nullptr) all.copyFrom (2 * f + ch, 0, *stems[(size_t) f], ch, 0, all.getNumSamples());
+                else all.clear (2 * f + ch, 0, all.getNumSamples());
         std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
         juce::WavAudioFormat wav;
         if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (all.getNumChannels()).withBitsPerSample (32)

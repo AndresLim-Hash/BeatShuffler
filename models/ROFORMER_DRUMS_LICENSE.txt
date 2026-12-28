@@ -1,0 +1,13 @@
+roformer_drums.bsnn: red HT-RoFormer de bateria (6 pistas: kick, caja, hi-hat, toms, platos y
+percusion), solo para uso personal y de investigacion. No se distribuye ni se usa con fines
+comerciales.
+
+Pesos de partida: Sucial/drumsep-ht-roformer (Hugging Face). Su autor no permite el uso
+comercial y no publica una licencia mas concreta. La inferencia de este plugin es una
+reimplementacion propia en C++.
+
+Afinada por BeatShuffler (diciembre de 2026) con:
+- StemGMD (A. I. Mezza et al., 2024) y Groove MIDI Dataset (Magenta, Google), CC BY 4.0.
+- Kits de DrumGizmo, Virtuosity Drums y Versilian Community Sample Library, con licencias libres.
+- Grooves MIDI de EZdrummer (Toontrack) de la licencia del usuario.
+- La coleccion de cajas de ritmos y pistas propias del usuario.

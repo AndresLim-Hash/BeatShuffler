@@ -11,7 +11,7 @@ $stage = Join-Path $env:TEMP ('BeatShufflerInno_' + [guid]::NewGuid().ToString('
 $out = Join-Path $root 'dist'
 
 # Sin sus recursos el plugin abre, pero se queda sin HQ, sin segundo oido o sin kits: mejor no empaquetar.
-$needed = 'htdemucs_drums.bsnn', 'adtof_drums.bsnn', 'references.bsref', 'tom_samples.flac', 'perc_acoustic.flac', 'perc_machine.flac', 'BeatShuffler-Guia-rapida.pdf', 'BeatShuffler-Guia-completa.pdf'
+$needed = 'htdemucs_drums.bsnn', 'roformer_drums.bsnn', 'adtof_drums.bsnn', 'references.bsref', 'tom_samples.flac', 'perc_acoustic.flac', 'perc_machine.flac', 'BeatShuffler-Guia-rapida.pdf', 'BeatShuffler-Guia-completa.pdf'
 foreach ($dir in "$art\VST3\BeatShuffler.vst3\Contents\Resources", "$art\CLAP\BeatShuffler.resources") {
     foreach ($file in $needed) { if (-not (Test-Path "$dir\$file")) { throw "Falta $file en $dir. Compila antes BeatShuffler_VST3 y BeatShuffler_CLAP." } }
 }

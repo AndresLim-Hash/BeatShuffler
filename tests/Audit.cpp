@@ -3594,7 +3594,7 @@ int main (int argc, char** argv)
                         std::array<std::vector<float>, 6> est;
                         for (auto& t : est) t.assign (N, 0.0f);
                         const int groupOfStem[] = { 0, 1, 3, 2, 4 };
-                        for (int k = 0; k < StemSeparator::NumStems; ++k)
+                        for (int k = 0; k < (int) std::size (groupOfStem); ++k)
                             if (stems[(size_t) k] != nullptr)
                             {
                                 const auto m = monoOf (*stems[(size_t) k], N);
