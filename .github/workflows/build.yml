@@ -82,7 +82,7 @@ jobs:
           sudo installer -pkg "/tmp/bsdmg/Instalar BeatShuffler.pkg" -target / -verboseR
           hdiutil detach /tmp/bsdmg
           P=/Library/Audio/Plug-Ins
-          for bundle in $P/VST3/Blackpanda/BeatShuffler.vst3 $P/Components/BeatShuffler.component $P/CLAP/Blackpanda/BeatShuffler.clap; do
+          for bundle in $P/VST3/Blackpanda/BeatShuffler.vst3 $P/Components/BeatShuffler.component $P/CLAP/Blackpanda/BeatShuffler.clap /Applications/Blackpanda/BeatShuffler/BeatShuffler.app; do
             codesign --verify --deep --strict "$bundle"
             lipo "$bundle/Contents/MacOS/BeatShuffler" -verify_arch arm64 x86_64
             ls -la "$bundle/Contents/Resources"
@@ -107,4 +107,4 @@ jobs:
           VERSION=$(sed -n 's/^project(BeatShuffler VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           gh release create "mac-$VERSION-${GITHUB_SHA::7}" dist/BeatShuffler-*-macOS.dmg dist/BeatShuffler-*-macOS.pkg \
              --target "$GITHUB_SHA" --prerelease --title "BeatShuffler $VERSION para macOS (${GITHUB_SHA::7})" \
-             --notes "Imagen de disco (.dmg) con el instalador universal (Apple Silicon e Intel, macOS 11 o posterior: VST3, AU y CLAP), el LÉEME y los manuales. Uso personal: no la repartas. Sin firmar por Apple: la primera vez, clic derecho sobre el .pkg > Abrir."
+             --notes "Imagen de disco (.dmg) con el instalador universal (Apple Silicon e Intel, macOS 11 o posterior: VST3, AU, CLAP y programa suelto), el LÉEME y los manuales. Uso personal: no la repartas. Sin firmar por Apple: la primera vez, clic derecho sobre el .pkg > Abrir."

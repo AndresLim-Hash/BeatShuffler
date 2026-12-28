@@ -113,8 +113,9 @@ BeatShufflerMainView::BeatShufflerMainView (BeatShufflerProcessor& p)
     }
 
     // --- Grabar --------------------------------------------------------------
-    recordButton.setTooltip (u8 ("Graba la batería que suena en la pista. Púlsalo y dale a Play en el DAW: empieza en el siguiente compás y para solo. "
-                                 "Otro clic lo cancela."));
+    recordButton.setTooltip (processor.isStandalone() ? u8 ("Graba lo que entra por tu tarjeta de sonido. Púlsalo y dale a Tocar, arriba: empieza en el siguiente compás y para solo. Otro clic lo cancela.")
+                                                      : u8 ("Graba la batería que suena en la pista. Púlsalo y dale a Play en el DAW: empieza en el siguiente compás y para solo. "
+                                                            "Otro clic lo cancela."));
     recordButton.onClick = [this]
     {
         const auto state = processor.getRecorder().getState();
@@ -927,7 +928,7 @@ void BeatShufflerMainView::refreshFromProcessor()
     if (state == State::Armed)
     {
         recordButton.setMode (bs::RecordButton::Mode::Armed, 0.0f);
-        say ("ARMADO", u8 ("dale a Play en el DAW: graba desde el siguiente compás"), Palette::danger);
+        say ("ARMADO", processor.isStandalone() ? u8 ("dale a Tocar: graba desde el siguiente compás") : u8 ("dale a Play en el DAW: graba desde el siguiente compás"), Palette::danger);
         waveform.showEmpty (u8 ("Esperando al siguiente compás…\n") + juce::String (recorder.getArmedBars()) + " compases");
         lastSessionVersion = -1;
     }
@@ -960,7 +961,7 @@ void BeatShufflerMainView::refreshFromProcessor()
         switch (recorder.getLastError())
         {
             case Error::TooLong:           say ("AVISO", u8 ("la grabación es demasiado larga para este tempo"), Palette::warning); break;
-            case Error::TransportStopped:  say ("AVISO", u8 ("grabación cancelada: el DAW se paró antes de terminar"), Palette::warning); break;
+            case Error::TransportStopped:  say ("AVISO", processor.isStandalone() ? u8 ("grabación cancelada: se ha parado antes de terminar") : u8 ("grabación cancelada: el DAW se paró antes de terminar"), Palette::warning); break;
             case Error::SampleRateChanged: say ("AVISO", u8 ("grabación cancelada: cambió la frecuencia de muestreo"), Palette::warning); break;
             case Error::None:              break;
         }
@@ -1032,9 +1033,11 @@ void BeatShufflerMainView::refreshFromProcessor()
                     say ("LISTO", u8 ("graba la pista o suelta aquí un clip de audio"), Palette::good);
             }
 
-            waveform.showEmpty (u8 ("Pulsa el botón rojo y dale a Play en tu DAW\n"
+            waveform.showEmpty ((processor.isStandalone() ? u8 ("Suelta aquí un clip de audio y dale a Tocar\n") : u8 ("Pulsa el botón rojo y dale a Play en tu DAW\n"))
+                                + (processor.isStandalone() ? u8 ("O graba lo que entra por tu tarjeta de sonido con el botón rojo.")
+                                : u8 (
                                     "Graba 2, 4, 8 o 16 compases de batería desde el siguiente compás.\n"
-                                    "O suelta aquí un clip de audio."));
+                                    "O suelta aquí un clip de audio.")));
             if (lastSessionVersion != -2)
             {
                 legend.update ({}, {}, 0);

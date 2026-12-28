@@ -50,14 +50,18 @@ es.CompVst3=Plugin VST3 (Ableton Live, Cubase, Studio One, FL Studio...)
 en.CompVst3=VST3 plugin (Ableton Live, Cubase, Studio One, FL Studio...)
 es.CompClap=Plugin CLAP (Bitwig, REAPER, FL Studio...)
 en.CompClap=CLAP plugin (Bitwig, REAPER, FL Studio...)
+es.CompApp=Programa BeatShuffler, para usarlo sin DAW
+en.CompApp=BeatShuffler program, to use it without a DAW
+es.OpenApp=Abrir BeatShuffler
+en.OpenApp=Open BeatShuffler
 es.CompManual=Guía rápida y Guía completa (PDF)
 en.CompManual=Quick guide and full guide (PDF, in Spanish)
 es.TypeFull=Instalación completa
 en.TypeFull=Full installation
 es.TypeCustom=Personalizada
 en.TypeCustom=Custom
-es.CloseLive=Cierra Ableton Live antes de continuar.%n%nCuando lo hayas cerrado, pulsa Reintentar.
-en.CloseLive=Please close Ableton Live before continuing.%n%nPress Retry once it is closed.
+es.CloseLive=Cierra Ableton Live y BeatShuffler antes de continuar.%n%nCuando lo hayas cerrado, pulsa Reintentar.
+en.CloseLive=Please close Ableton Live and BeatShuffler before continuing.%n%nPress Retry once it is closed.
 es.NeedAdmin=Hace falta permiso de administrador para instalar los plugins.
 en.NeedAdmin=Administrator permission is needed to install the plugins.
 es.BackupFailed=No se ha podido guardar una copia de la versión instalada. Cierra tu DAW y vuelve a intentarlo.
@@ -74,6 +78,7 @@ Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 [Components]
 Name: "vst3"; Description: "{cm:CompVst3}"; Types: full custom
 Name: "clap"; Description: "{cm:CompClap}"; Types: full
+Name: "programa"; Description: "{cm:CompApp}"; Types: full
 Name: "manual"; Description: "{cm:CompManual}"; Types: full
 
 [InstallDelete]
@@ -86,6 +91,10 @@ Type: filesandordirs; Name: "{code:Comun}\CLAP\Blackpanda\BeatShuffler.resources
 [Files]
 Source: "{#Origen}\VST3\BeatShuffler.vst3\*"; DestDir: "{code:Comun}\VST3\Blackpanda\BeatShuffler.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Origen}\CLAP\BeatShuffler.clap"; DestDir: "{code:Comun}\CLAP\Blackpanda"; Components: clap; Flags: ignoreversion
+; las redes y los sonidos son los mismos en los tres: el instalador lleva una sola copia
+Source: "{#Origen}\CLAP\BeatShuffler.resources\*"; DestDir: "{code:Comun}\VST3\Blackpanda\BeatShuffler.vst3\Contents\Resources"; Components: vst3; Flags: ignoreversion
+Source: "{#Origen}\Standalone\BeatShuffler.exe"; DestDir: "{app}"; Components: programa; Flags: ignoreversion
+Source: "{#Origen}\CLAP\BeatShuffler.resources\*"; DestDir: "{app}\BeatShuffler.resources"; Components: programa; Flags: ignoreversion
 ; un .clap de Windows es un archivo suelto: sus redes y sonidos van en la carpeta de al lado
 Source: "{#Origen}\CLAP\BeatShuffler.resources\*"; DestDir: "{code:Comun}\CLAP\Blackpanda\BeatShuffler.resources"; Components: clap; Flags: ignoreversion
 Source: "{#Origen}\Manual\*.pdf"; DestDir: "{app}\Manual"; Components: manual; Flags: ignoreversion
@@ -93,11 +102,13 @@ Source: "{#Origen}\licencia.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "beatshuffler.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
+Name: "{group}\BeatShuffler"; Filename: "{app}\BeatShuffler.exe"; Components: programa; Check: not EnPrueba
 Name: "{group}\BeatShuffler · Guía rápida"; Filename: "{app}\Manual\BeatShuffler-Guia-rapida.pdf"; Components: manual; Check: not EnPrueba
 Name: "{group}\BeatShuffler · Guía completa"; Filename: "{app}\Manual\BeatShuffler-Guia-completa.pdf"; Components: manual; Check: not EnPrueba
 Name: "{group}\{cm:UninstallProgram,BeatShuffler}"; Filename: "{uninstallexe}"; IconFilename: "{app}\beatshuffler.ico"; Check: not EnPrueba
 
 [Run]
+Filename: "{app}\BeatShuffler.exe"; Description: "{cm:OpenApp}"; Components: programa; Flags: postinstall nowait skipifsilent unchecked
 Filename: "{app}\Manual\BeatShuffler-Guia-rapida.pdf"; Description: "{cm:OpenQuick}"; Components: manual; Flags: postinstall shellexec nowait skipifsilent unchecked
 
 [UninstallDelete]
@@ -119,7 +130,7 @@ end;
 function LiveRunning(): Boolean;
 var Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{cmd}'), '/c tasklist /FI "IMAGENAME eq Ableton*" /NH | find /I "Ableton" >nul', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Result := Exec(ExpandConstant('{cmd}'), '/c tasklist /NH | findstr /I /B "Ableton BeatShuffler.exe" >nul', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
 function WaitForLive(): Boolean;

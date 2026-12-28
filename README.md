@@ -1,6 +1,6 @@
 # BeatShuffler
 
-Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo recorta golpe a golpe, identifica cada sonido y lo reorganiza en patrones nuevos.
+Plugin VST3 y CLAP (y AU en Mac), y programa suelto, que graba un loop de batería desde tu DAW, lo recorta golpe a golpe, identifica cada sonido y lo reorganiza en patrones nuevos.
 
 ## Estado: fase 7 (IA ampliada y compilación de Mac)
 
@@ -17,6 +17,7 @@ Plugin VST3 y CLAP (y AU en Mac) que graba un loop de batería desde tu DAW, lo 
 | **Dado** 3D con **49 géneros** (o *Sin género*), que respetan sus patrones en variación, frase y fill | |
 | **Arrastrar al DAW**: audio, MIDI, MIDI original y stems; botón **Exportar todo** | |
 | **Ableton Live, con MASTER LINK** (Max for Live, va en el instalador): *Clip de Live* carga el clip de audio seleccionado, *Fill de sección* toca un fill antes de cada localizador, *Patrón por escena* da a cada escena el suyo y *MIDI a Live* crea el del patrón. `Source/link/MasterLink` y `tools/instalador/master_link` son copias de la carpeta `MasterLink`: los cambios se hacen allí | Probarlo dentro de Live |
+| **Programa suelto**, para usarlo sin DAW: transporte propio (tocar, parar, tempo), clips soltados y grabación por la tarjeta de sonido | Probarlo en Mac |
 | **Interfaz de la familia Blackpanda** (la de Reanima y apeSCape): modo noche y modo día, ventana escalable, medidores, tour, guía rápida, guía de cada sección y dos manuales en PDF | |
 | Todo se guarda con el proyecto (audio y capas en FLAC) | |
 
@@ -236,17 +237,18 @@ Cierra Ableton y abre `dist\Instalar BeatShuffler <versión>.exe`. Pide permiso 
 |---|---|
 | VST3 | `C:\Program Files\Common Files\VST3\Blackpanda\BeatShuffler.vst3` |
 | CLAP | `C:\Program Files\Common Files\CLAP\Blackpanda\BeatShuffler.clap` y su carpeta `BeatShuffler.resources` |
+| Programa suelto | `C:\Program Files\Blackpanda\BeatShuffler\BeatShuffler.exe`, en el menú Inicio |
 | Manuales y desinstalador | `C:\Program Files\Blackpanda\BeatShuffler` |
 
 La versión que hubiera se guarda en `%LOCALAPPDATA%\Blackpanda\BeatShuffler\copia_anterior`. Después, en Ableton: *Preferencias → Plug-ins → Rescan*. Ableton no usa CLAP: ese formato es para Bitwig, REAPER o FL Studio.
 
-Para hacer el instalador: compila `BeatShuffler_VST3` y `BeatShuffler_CLAP` y ejecuta `empaquetar.ps1` (necesita Inno Setup 7). La versión sale de `CMakeLists.txt`. Se puede probar sin tocar el sistema: `"Instalar BeatShuffler.exe" /CURRENTUSER /PRUEBA=C:\carpeta /DIR=C:\carpeta\app /VERYSILENT`. Mientras se desarrolla, `install.ps1` copia solo el VST3.
+Para hacer el instalador: compila `BeatShuffler_VST3`, `BeatShuffler_CLAP` y `BeatShuffler_Standalone` y ejecuta `empaquetar.ps1` (necesita Inno Setup 7). La versión sale de `CMakeLists.txt`. Se puede probar sin tocar el sistema: `"Instalar BeatShuffler.exe" /CURRENTUSER /PRUEBA=C:\carpeta /DIR=C:\carpeta\app /VERYSILENT`. Mientras se desarrolla, `install.ps1` copia solo el VST3.
 
-No hay aplicación independiente: BeatShuffler graba y suena con el transporte del DAW, y sin él no haría nada.
+El programa suelto es el mismo plugin con un transporte propio (`dsp/StandaloneTransport`) y una barra encima (`ui/StandaloneBar`): 4/4, de 40 a 240 BPM, y toma el tempo del clip o de la sesión que se abre. Las redes y los sonidos van una sola vez en el instalador y se copian con cada formato (unos 450 MB cada uno).
 
 ## Instalar en Mac
 
-Abre el `.dmg` y haz doble clic en *Instalar BeatShuffler.pkg*: VST3, Audio Unit y CLAP, binario universal (Intel y Apple Silicon, macOS 11 o posterior). No está firmado por Apple: la primera vez, clic derecho sobre el `.pkg` → *Abrir*.
+Abre el `.dmg` y haz doble clic en *Instalar BeatShuffler.pkg*: VST3, Audio Unit, CLAP y programa suelto, binario universal (Intel y Apple Silicon, macOS 11 o posterior). No está firmado por Apple: la primera vez, clic derecho sobre el `.pkg` → *Abrir*.
 
 El `.dmg` lo hace GitHub en cada subida a `main` (`.github/workflows/build.yml`, que llama a `build_mac.sh`): compila, pasa las pruebas y `auval`, lo instala como un usuario, comprueba lo instalado y lo publica en la pestaña *Releases* del repositorio, que es privado. En un Mac propio basta con `./build_mac.sh`.
 

@@ -1,6 +1,7 @@
 """Construye los dos manuales en PDF:  python docs/manual/construir.py [--revisar]
 
-Fuentes: guia_rapida.html, guia_completa.html, estilo.css y capturas/ (BeatShufflerUICheck docs/manual/capturas manual).
+Fuentes: guia_rapida.html, guia_completa.html, estilo.css y capturas/ (BeatShufflerUICheck docs/manual/capturas manual;
+suelto.png, de la parte «suelto»).
 Las marcas numeradas (<!--MARCAS id:n ...-->) se colocan solas sobre su control, con capturas/controles.json.
 Necesita Google Chrome, PyMuPDF y Pillow. Mismo método que los manuales de Reanima y Singer Loop.
 Los PDF van dentro del plugin (Contents/Resources): el menú ? los abre."""

@@ -140,7 +140,9 @@ void BeatShufflerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
     juce::Optional<juce::AudioPlayHead::PositionInfo> position;
 
-    if (auto* hostPlayHead = getPlayHead())
+    if (auto* own = getStandaloneTransport())
+        position = own->advance (numSamples, getSampleRate());
+    else if (auto* hostPlayHead = getPlayHead())
         position = hostPlayHead->getPosition();
 
     if (position.hasValue())
@@ -1247,6 +1249,13 @@ void BeatShufflerProcessor::timerCallback()
     player.collectGarbage();
 }
 
+/** Sin DAW, el tempo es el de lo que se carga: asi suena como era. Luego se cambia en la barra. */
+void BeatShufflerProcessor::followRecordingTempo()
+{
+    if (auto* own = getStandaloneTransport(); own != nullptr && session.recording.bpm > 0.0)
+        own->setBpm (session.recording.bpm);
+}
+
 void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
 {
     evolving = false;
@@ -1257,6 +1266,7 @@ void BeatShufflerProcessor::installRecording (bs::Recording&& recording)
     session.slices.clear();
     session.pattern = {};
     scenes.reset ({});
+    followRecordingTempo();
     session.selectionStart = session.selectionEnd = 0.0;
     modeResults.clear();
     resetNetworkStems();
@@ -1479,6 +1489,7 @@ void BeatShufflerProcessor::setStateInformation (const void* data, int sizeInByt
     if (bs::SessionIO::fromValueTree (tree.getChildWithName ("Session"), loaded))
     {
         session = std::move (loaded);
+        followRecordingTempo();
         modeResults.clear();
         resetNetworkStems();
         recentRolls.clear();

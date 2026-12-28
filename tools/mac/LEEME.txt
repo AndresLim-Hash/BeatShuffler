@@ -14,7 +14,7 @@ Dónde se instala (para todos los usuarios del Mac):
   VST3: /Library/Audio/Plug-Ins/VST3/Blackpanda/BeatShuffler.vst3
   AU:   /Library/Audio/Plug-Ins/Components/BeatShuffler.component
   CLAP: /Library/Audio/Plug-Ins/CLAP/Blackpanda/BeatShuffler.clap
-  Guías y desinstalador: /Applications/Blackpanda/BeatShuffler
+  Programa suelto (sin DAW), guías y desinstalador: /Applications/Blackpanda/BeatShuffler
   MASTER LINK (Ableton Live): tu User Library. Búscalo en el navegador de Live; hace falta Max for Live
 
 DESINSTALAR

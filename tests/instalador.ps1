@@ -21,6 +21,7 @@ Ok ($c -eq 0 -and (Version $puesto) -like "$nueva*") "instala el VST3 $(Version 
 Ok (-not (Test-Path "$Carpeta\VST3\BeatShuffler.vst3") -and (Version "$Carpeta\copia_anterior\BeatShuffler.vst3") -eq $viejo) "retira la $viejo de la raiz, y la guarda antes"
 Ok ((Test-Path "$Carpeta\CLAP\Blackpanda\BeatShuffler.clap") -and (Test-Path "$Carpeta\CLAP\Blackpanda\BeatShuffler.resources") -and (Get-Item "$app\Manual\BeatShuffler-Guia-rapida.pdf").Length -gt 100000 -and (Get-Item "$app\Manual\BeatShuffler-Guia-completa.pdf").Length -gt 100000) 'pone el CLAP con sus redes, y las dos guias'
 $link = "$Carpeta\User Library\Presets\MIDI Effects\Max MIDI Effect\MASTER LINK.amxd"; $bueno = (Get-FileHash "$raiz\tools\instalador\master_link\MASTER LINK.amxd").Hash
+Ok ((Version $puesto) -and (Get-Item "$app\BeatShuffler.exe").VersionInfo.FileVersion -like "$nueva*" -and (@("$app\BeatShuffler.resources", "$Carpeta\CLAP\Blackpanda\BeatShuffler.resources", "$Carpeta\VST3\Blackpanda\BeatShuffler.vst3\Contents\Resources" | ForEach-Object { (Get-FileHash "$_\roformer_drums.bsnn").Hash } | Select-Object -Unique).Count -eq 1)) 'pone el programa suelto, y los tres llevan la misma red'
 Ok ((Get-FileHash $link).Hash -eq $bueno -and (Get-FileHash "$app\MASTER LINK\MASTER LINK.amxd").Hash -eq $bueno -and (Test-Path "$app\MASTER LINK\LEEME.txt")) 'pone MASTER LINK en la biblioteca de Live y en su carpeta'
 Set-Content $link 'uno mas viejo'; (Get-Item $link).LastWriteTime = [datetime] '2026-01-01'
 $c = Instala 'encima.txt'

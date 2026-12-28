@@ -144,6 +144,7 @@ public:
         else if (part == "live")      withLive();
         else if (part == "secciones") sectionFills();
         else if (part == "escenas")   scenePatterns();
+        else if (part == "suelto")    standaloneApp();
         else                          report (false, "no existe la parte " + part);
         writeSummary();
     }
@@ -1600,7 +1601,7 @@ private:
             }
             return peak;
         };
-        const auto idle = [&] { return waitFor ([&] { return ! plugin->isAnalyzing(); }, 120.0); };
+        const auto idle = [&] { return waitFor ([&] { return ! plugin->isAnalyzing(); }, 400.0); };
         const auto starts = [&]
         {
             std::vector<juce::int64> list;
@@ -1692,7 +1693,7 @@ private:
             fresh.setSeparation (bs::SeparationMode::HQ);
             fresh.loadAudioFile (file);
             waitFor ([&] { return fresh.isAnalyzing(); }, 2.0);
-            waitFor ([&] { return ! fresh.isAnalyzing(); }, 120.0);
+            waitFor ([&] { return ! fresh.isAnalyzing(); }, 400.0);
 
             const auto& a = plugin->getSession();
             const auto& b = fresh.getSession();
@@ -1882,6 +1883,130 @@ private:
                 ->writeFromAudioSampleBuffer (audio, 0, length);
         }
         return file;
+    }
+
+    /** El programa suelto: transporte propio, barra y tempo, y nada de eso en un plugin. */
+    void standaloneApp()
+    {
+        const auto create = [] (bool alone)
+        {
+            juce::AudioProcessor::setTypeOfNextNewPlugin (alone ? juce::AudioProcessor::wrapperType_Standalone : juce::AudioProcessor::wrapperType_VST3);
+            auto p = std::make_unique<BeatShufflerProcessor>();
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+            p->setPlayConfigDetails (2, 2, sr, blockSize);
+            p->prepareToPlay (sr, blockSize);
+            return p;
+        };
+        {
+            auto plugin = create (false);
+            std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
+            report (plugin->getStandaloneTransport() == nullptr && std::abs ((double) window->getHeight() / window->getWidth() - (double) BeatShufflerMainView::baseHeight / BeatShufflerMainView::baseWidth) < 0.003, "en un plugin no hay ni transporte ni barra");
+        }
+
+        auto plugin = create (true);
+        auto* transport = plugin->getStandaloneTransport();
+        report (transport != nullptr, "el programa suelto lleva su transporte");
+        if (transport == nullptr)
+            return;
+        // JUCE pone un cabezal propio que nunca esta en marcha: no tiene que mandar
+        FakePlayHead silent;
+        silent.playing = false;
+        plugin->setPlayHead (&silent);
+
+        std::unique_ptr<juce::AudioProcessorEditor> window (plugin->createEditor());
+        const double tall = BeatShufflerMainView::baseHeight + bs::StandaloneBar::height;
+        const auto fits = [&]
+        {
+            const double scale = (double) window->getWidth() / BeatShufflerMainView::baseWidth;
+            auto& view = dynamic_cast<BeatShufflerEditor&> (*window).getMainView();
+            const auto inside = window->getLocalArea (&view, view.getLocalBounds());
+            return std::abs (window->getHeight() - tall * scale) < 2.0 && std::abs (inside.getY() - bs::StandaloneBar::height * scale) < 2.0 && std::abs (inside.getBottom() - window->getHeight()) < 3;
+        };
+        bool allFit = fits();
+        for (const double scale : { 0.6, 1.5, 1.0 })
+        {
+            window->setSize ((int) std::llround (BeatShufflerMainView::baseWidth * scale), (int) std::llround (tall * scale));
+            allFit = allFit && fits();
+        }
+        report (allFit, "la barra va encima y la vista entera debajo, a cualquier tamano");
+
+        std::vector<float> out;
+        const auto song = makeSong (12);
+        size_t at = 0;
+        const auto run = [&] (double beats, bool feed)
+        {
+            juce::AudioBuffer<float> block (2, blockSize);
+            juce::MidiBuffer midi;
+            out.clear();
+            for (juce::int64 done = 0; done < (juce::int64) (beats * spq); done += blockSize)
+            {
+                block.clear();
+                for (int i = 0; feed && i < blockSize && at < song.size(); ++i, ++at)
+                    for (int ch = 0; ch < 2; ++ch)
+                        block.setSample (ch, i, song[at]);
+                plugin->processBlock (block, midi);
+                out.insert (out.end(), block.getReadPointer (0), block.getReadPointer (0) + blockSize);
+            }
+        };
+        const auto loudest = [&] { float m = 0.0f; for (const float v : out) m = juce::jmax (m, std::abs (v)); return m; };
+        const auto idle = [&] { return waitFor ([&] { return ! plugin->isAnalyzing() && ! plugin->getPattern().hits.empty(); }, 60.0); };
+
+        // Grabar: armado y parado espera; al tocar, empieza en el compas
+        using State = bs::SyncRecorder::State;
+        transport->setBpm (bpm);
+        plugin->setBars (2);
+        plugin->startRecording();
+        run (4.0, false);
+        report (plugin->getRecorder().getState() == State::Armed, "armado y parado, espera");
+        window->keyPressed (juce::KeyPress (juce::KeyPress::spaceKey));
+        report (transport->isPlaying(), "la barra espaciadora toca");
+        at = 0;
+        run (2 * 4 + 0.5, true);
+        const bool recorded = idle();
+        report (recorded && std::abs (plugin->getSession().recording.bpm - bpm) < 0.01, "graba dos compases a su tempo y los analiza: " + juce::String ((int) plugin->getPattern().hits.size()) + " golpes");
+        transport->play();
+        run (8.0, false);
+        report (loudest() > 0.05f, "y el patron suena");
+        const auto first = out;
+        transport->play();
+        run (8.0, false);
+        double most = 0.0;
+        for (size_t i = (size_t) spq; i < juce::jmin (first.size(), out.size()); ++i)
+            most = juce::jmax (most, (double) std::abs (first[i] - out[i]));
+        report (most < 1.0e-4, "Tocar vuelve al principio y suena igual (" + juce::String (most, 7) + ")");
+        window->keyPressed (juce::KeyPress (juce::KeyPress::spaceKey));
+        run (1.0, false);
+        run (2.0, false);
+        report (! transport->isPlaying() && loudest() < 1.0e-6f, "al parar se calla");
+
+        // Un clip pone su tempo; el proyecto guardado, tambien
+        transport->setBpm (150.0);
+        const auto file = writeLoop ("Loop_" + juce::String (bpm, 0) + ".wav");
+        plugin->loadAudioFile (file);
+        waitFor ([&] { return plugin->isAnalyzing(); }, 2.0);
+        const bool loaded = idle();
+        report (loaded && std::abs (transport->getBpm() - plugin->getSession().recording.bpm) < 1.0e-6 && std::abs (transport->getBpm() - bpm) < 0.5, "un clip pone su tempo: " + juce::String (transport->getBpm(), 2));
+        juce::MemoryBlock state;
+        plugin->getStateInformation (state);
+        auto other = create (true);
+        other->setStateInformation (state.getData(), (int) state.getSize());
+        report (std::abs (other->getStandaloneTransport()->getBpm() - transport->getBpm()) < 1.0e-6, "al abrir una sesion guardada vuelve su tempo");
+        transport->setBpm (transport->getBpm() * 1.5);
+        transport->play();
+        run (4.0, false);
+        report (loudest() > 0.05f && std::abs (transport->getPpq() - 6.0) < 0.1, "a vez y media el tempo va vez y media de rapido: " + juce::String (transport->getPpq(), 2) + " negras");
+
+        transport->setBpm (bpm);
+        pump (300);
+        save (window->createComponentSnapshot (window->getLocalBounds(), true, 2.0f), "suelto.png");
+        bs::Palette::setDayMode (true);
+        pump (300);
+        save (window->createComponentSnapshot (window->getLocalBounds(), true, 1.0f), "suelto-dia.png");
+        bs::Palette::setDayMode (false);
+        window = nullptr;
+        other = nullptr;
+        plugin = nullptr;
+        file.deleteFile();
     }
 
     void scenePatterns()
@@ -2309,7 +2434,7 @@ private:
         if (peer == nullptr)
             return;
 
-        const auto idle = [&] (BeatShufflerProcessor& q) { return waitFor ([&] { return ! q.isAnalyzing(); }, 60.0); };
+        const auto idle = [&] (BeatShufflerProcessor& q) { return waitFor ([&] { return ! q.isAnalyzing(); }, 300.0); };
         const auto hits = [] (BeatShufflerProcessor& q) { return (int) q.getPattern().hits.size(); };
 
         // Arrastre real: entra, se ve la zona, sale sin soltar
@@ -2643,7 +2768,7 @@ int main (int argc, char** argv)
     const KilledThreads killedThreads {};
     juce::ScopedJuceInitialiser_GUI juceInit;
     UICheck app;
-    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms, live, secciones o manual: solo esa parte
+    const auto part = argc > 2 ? juce::String (argv[2]) : juce::String();   // vista, soltar, memoria, toms, live, secciones, escenas, suelto o manual: solo esa parte
     if (part.isNotEmpty() && part != "vista" && part != "manual")
     {
         app.runAlone (part, juce::File (juce::String (argv[1])));

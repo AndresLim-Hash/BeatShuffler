@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-project(BeatShuffler VERSION 0.20.0 LANGUAGES C CXX)      # 0.<ronda>.0
+project(BeatShuffler VERSION 0.21.0 LANGUAGES C CXX)      # 0.<ronda>.0
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,7 +33,10 @@ juce_add_plugin(BeatShuffler
     BUNDLE_ID "com.blackpanda.beatshuffler"
     PLUGIN_MANUFACTURER_CODE Btsf
     PLUGIN_CODE Bsh1
-    FORMATS VST3 AU
+    FORMATS VST3 AU Standalone
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/tools/instalador/icono.png"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "BeatShuffler graba la bateria que entra por tu tarjeta de sonido."
     PRODUCT_NAME "BeatShuffler"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
@@ -96,6 +99,11 @@ set(BEATSHUFFLER_UI_SOURCES
     Source/ui/Logo.cpp)
 
 target_sources(BeatShuffler PRIVATE ${BEATSHUFFLER_UI_SOURCES} ${BEATSHUFFLER_ENGINE_SOURCES})
+
+# El programa suelto, con su propio archivo de sesion
+target_sources(BeatShuffler_Standalone PRIVATE Source/StandaloneApp.cpp)
+target_compile_definitions(BeatShuffler_Standalone PRIVATE JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
+target_include_directories(BeatShuffler_Standalone PRIVATE Source)
 target_include_directories(BeatShuffler PRIVATE Source)
 
 target_compile_definitions(BeatShuffler PUBLIC
@@ -132,12 +140,12 @@ foreach(guide BeatShuffler-Guia-rapida.pdf BeatShuffler-Guia-completa.pdf)
 endforeach()
 
 if(BEATSHUFFLER_RESOURCES)
-    foreach(fmt VST3 AU CLAP)
+    foreach(fmt VST3 AU CLAP Standalone)
         if(TARGET BeatShuffler_${fmt})
             set(resources_dir "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/../Resources")
-            if(fmt STREQUAL "CLAP" AND NOT APPLE)
-                # En Windows un .clap es un archivo suelto: sus recursos van en una carpeta al lado
-                set(resources_dir "$<TARGET_FILE_DIR:BeatShuffler_CLAP>/BeatShuffler.resources")
+            if(fmt MATCHES "CLAP|Standalone" AND NOT APPLE)
+                # En Windows un .clap y el programa son archivos sueltos: sus recursos van en una carpeta al lado
+                set(resources_dir "$<TARGET_FILE_DIR:BeatShuffler_${fmt}>/BeatShuffler.resources")
             endif()
             add_custom_command(TARGET BeatShuffler_${fmt} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${resources_dir}"

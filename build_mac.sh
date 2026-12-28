@@ -36,17 +36,18 @@ JOBS=$(sysctl -n hw.ncpu)
 cmake -S . -B "$BUILD" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 cmake --build "$BUILD" --config Release -j "$JOBS" \
-      --target BeatShuffler_VST3 BeatShuffler_AU BeatShuffler_CLAP BeatShufflerTests BeatShufflerUICheck
+      --target BeatShuffler_VST3 BeatShuffler_AU BeatShuffler_CLAP BeatShuffler_Standalone BeatShufflerTests BeatShufflerUICheck
 
 VST3="$ART/VST3/BeatShuffler.vst3"
 AU="$ART/AU/BeatShuffler.component"
 CLAP="$ART/CLAP/BeatShuffler.clap"
-for bundle in "$VST3" "$AU" "$CLAP"; do
+APP="$ART/Standalone/BeatShuffler.app"
+for bundle in "$VST3" "$AU" "$CLAP" "$APP"; do
     [ -d "$bundle" ] || fail "no se ha generado $bundle"
 done
 
 say "Comprobando que los binarios son universales"
-for binary in "$VST3/Contents/MacOS/BeatShuffler" "$AU/Contents/MacOS/BeatShuffler" "$CLAP/Contents/MacOS/BeatShuffler"; do
+for binary in "$VST3/Contents/MacOS/BeatShuffler" "$AU/Contents/MacOS/BeatShuffler" "$CLAP/Contents/MacOS/BeatShuffler" "$APP/Contents/MacOS/BeatShuffler"; do
     archs=$(lipo -archs "$binary")
     echo "$(basename "$(dirname "$(dirname "$(dirname "$binary")")")"): $archs"
     [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || fail "$binary no es universal ($archs)"
@@ -74,7 +75,7 @@ run_test interfaz "$(find_exe BeatShufflerUICheck)" "$PWD/$BUILD/capturas" vista
 # --- Firma ad hoc -------------------------------------------------------------------------------------------
 # Sin certificado de Apple Developer: firma ad hoc, la mínima para que los Mac con Apple Silicon carguen el plugin.
 say "Firma ad hoc"
-for bundle in "$VST3" "$AU" "$CLAP"; do
+for bundle in "$VST3" "$AU" "$CLAP" "$APP"; do
     codesign --force --deep --sign - "$bundle"
     codesign --verify --deep --strict "$bundle" || fail "la firma de $bundle no es válida"
 done
@@ -110,18 +111,19 @@ mkdir -p "$STAGE/vst3/Library/Audio/Plug-Ins/VST3/Blackpanda" \
 ditto "$VST3" "$STAGE/vst3/Library/Audio/Plug-Ins/VST3/Blackpanda/BeatShuffler.vst3"
 ditto "$AU" "$STAGE/au/Library/Audio/Plug-Ins/Components/BeatShuffler.component"
 ditto "$CLAP" "$STAGE/clap/Library/Audio/Plug-Ins/CLAP/Blackpanda/BeatShuffler.clap"
+mkdir -p "$STAGE/app/Applications/Blackpanda/BeatShuffler"; ditto "$APP" "$STAGE/app/Applications/Blackpanda/BeatShuffler/BeatShuffler.app"
 mkdir -p "$STAGE/docs/Applications/Blackpanda/BeatShuffler/Manual"; cp docs/manual/*.pdf LICENCIAS_TERCEROS.md "$STAGE/docs/Applications/Blackpanda/BeatShuffler/Manual/"
 
 cat > "$STAGE/docs/Applications/Blackpanda/BeatShuffler/Desinstalar BeatShuffler.command" <<'EOF'
 #!/bin/bash
 # Quita BeatShuffler de este Mac. Tus proyectos no se tocan.
-echo "Se van a borrar el VST3, el AU, el CLAP y el manual de BeatShuffler. Pedirá tu contraseña de administrador."
+echo "Se van a borrar el VST3, el AU, el CLAP, el programa y el manual de BeatShuffler. Pedirá tu contraseña de administrador."
 sudo rm -rf "/Library/Audio/Plug-Ins/VST3/Blackpanda/BeatShuffler.vst3" \
             "/Library/Audio/Plug-Ins/Components/BeatShuffler.component" \
             "/Library/Audio/Plug-Ins/CLAP/Blackpanda/BeatShuffler.clap" \
             "/Applications/Blackpanda/BeatShuffler"
 sudo rmdir "/Library/Audio/Plug-Ins/VST3/Blackpanda" "/Library/Audio/Plug-Ins/CLAP/Blackpanda" "/Applications/Blackpanda" 2>/dev/null
-for id in com.blackpanda.beatshuffler.vst3 com.blackpanda.beatshuffler.au com.blackpanda.beatshuffler.clap com.blackpanda.beatshuffler.docs; do
+for id in com.blackpanda.beatshuffler.vst3 com.blackpanda.beatshuffler.au com.blackpanda.beatshuffler.clap com.blackpanda.beatshuffler.app com.blackpanda.beatshuffler.docs; do
     sudo pkgutil --forget "$id" >/dev/null 2>&1
 done
 killall -9 AudioComponentRegistrar 2>/dev/null
@@ -178,6 +180,7 @@ make_component() {
 make_component vst3 com.blackpanda.beatshuffler.vst3 "$STAGE/scripts"
 make_component au com.blackpanda.beatshuffler.au
 make_component clap com.blackpanda.beatshuffler.clap
+make_component app com.blackpanda.beatshuffler.app
 make_component docs com.blackpanda.beatshuffler.docs "$STAGE/scripts_docs"
 
 mkdir -p "$STAGE/resources"
@@ -189,7 +192,7 @@ cat > "$STAGE/resources/bienvenida.html" <<EOF
 <li><b>VST3</b> en /Library/Audio/Plug-Ins/VST3/Blackpanda</li>
 <li><b>Audio Unit</b> en /Library/Audio/Plug-Ins/Components (Logic, GarageBand y Ableton con AU)</li>
 <li><b>CLAP</b> en /Library/Audio/Plug-Ins/CLAP/Blackpanda</li>
-<li>El <b>manual</b> y el desinstalador en /Applications/Blackpanda/BeatShuffler</li>
+<li>El <b>programa BeatShuffler</b>, para usarlo sin DAW, el <b>manual</b> y el desinstalador en /Applications/Blackpanda/BeatShuffler</li>
 <li><b>MASTER LINK</b>, el dispositivo de Max for Live, en tu User Library: búscalo en el navegador de Live</li>
 </ul>
 <p>Cierra tu DAW antes de continuar. En «Personalizar» puedes elegir qué formatos instalar.</p>
@@ -209,6 +212,7 @@ cat > "$STAGE/distribution.xml" <<EOF
         <line choice="vst3"/>
         <line choice="au"/>
         <line choice="clap"/>
+        <line choice="app"/>
         <line choice="docs"/>
     </choices-outline>
     <choice id="vst3" title="VST3" description="Para Ableton Live, Cubase, Studio One, Reaper, FL Studio…">
@@ -220,12 +224,16 @@ cat > "$STAGE/distribution.xml" <<EOF
     <choice id="clap" title="CLAP" description="Para Bitwig, Reaper y otros DAW con CLAP.">
         <pkg-ref id="com.blackpanda.beatshuffler.clap"/>
     </choice>
+    <choice id="app" title="Programa BeatShuffler" description="Para usarlo sin DAW. En /Applications/Blackpanda/BeatShuffler.">
+        <pkg-ref id="com.blackpanda.beatshuffler.app"/>
+    </choice>
     <choice id="docs" title="Manual, MASTER LINK y desinstalador" description="MASTER LINK comunica Ableton Live con BeatShuffler. En /Applications/Blackpanda/BeatShuffler.">
         <pkg-ref id="com.blackpanda.beatshuffler.docs"/>
     </choice>
     <pkg-ref id="com.blackpanda.beatshuffler.vst3" version="$VERSION">vst3.pkg</pkg-ref>
     <pkg-ref id="com.blackpanda.beatshuffler.au" version="$VERSION">au.pkg</pkg-ref>
     <pkg-ref id="com.blackpanda.beatshuffler.clap" version="$VERSION">clap.pkg</pkg-ref>
+    <pkg-ref id="com.blackpanda.beatshuffler.app" version="$VERSION">app.pkg</pkg-ref>
     <pkg-ref id="com.blackpanda.beatshuffler.docs" version="$VERSION">docs.pkg</pkg-ref>
 </installer-gui-script>
 EOF
@@ -235,7 +243,7 @@ productbuild --distribution "$STAGE/distribution.xml" --package-path "$STAGE/com
              --resources "$STAGE/resources" "$OUT" >/dev/null
 
 say "Contenido del instalador"
-pkgutil --payload-files "$OUT" | grep -E "\.(vst3|component|clap|pdf|command|amxd)$" || fail "el instalador no contiene lo esperado"
+pkgutil --payload-files "$OUT" | grep -E "\.(vst3|component|clap|app|pdf|command|amxd)$" || fail "el instalador no contiene lo esperado"
 
 # --- Imagen de disco (.dmg) con el instalador, el LÉEME y el manual --------------------------------------------
 say "Creando la imagen de disco"

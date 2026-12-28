@@ -69,6 +69,7 @@ def lateral(e):
 INST.mkdir(exist_ok=True)
 tam = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 caps = [icono(n) for n in tam]
+icono(512).save(INST.parent / "icono.png")      # el del programa suelto (CMakeLists)
 caps[-1].save(INST / "beatshuffler.ico", sizes=[(n, n) for n in tam], append_images=caps[:-1])
 for p in (100, 125, 150, 175, 200):
     lateral(p / 100).save(INST / f"lateral_{p}.bmp")

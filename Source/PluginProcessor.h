@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "AnalysisThread.h"
+#include "dsp/StandaloneTransport.h"
 #include "dsp/SyncRecorder.h"
 #include "dsp/PatternPlayer.h"
 #include "model/ScenePatterns.h"
@@ -188,12 +189,17 @@ public:
     double getLoopPosition() const noexcept              { return player.getLoopPosition(); }
     double getHostBpm() const noexcept                   { return lastBpm.load(); }
 
+    bool isStandalone() const noexcept                   { return wrapperType == wrapperType_Standalone; }
+    /** El programa suelto no tiene DAW: lleva su propio transporte. En un plugin, nullptr. */
+    bs::StandaloneTransport* getStandaloneTransport() noexcept   { return wrapperType == wrapperType_Standalone ? &standalone : nullptr; }
+
     /** Picos de entrada y salida desde la ultima lectura (para el medidor). */
     float takeInputPeak() noexcept                       { return inputPeak.exchange (0.0f); }
     float takeOutputPeak() noexcept                      { return outputPeak.exchange (0.0f); }
 
 private:
     std::shared_ptr<masterlink::Receiver> masterLink;
+    bs::StandaloneTransport standalone;
     struct EditState
     {
         std::vector<bs::Slice> slices;
@@ -206,6 +212,7 @@ private:
     void timerCallback() override;
     void startAnalysis();
     void installRecording (bs::Recording&&);
+    void followRecordingTempo();
     void finishFileLoad();
     void rememberCurrentMode();
     bool restoreMode (bs::SeparationMode);
