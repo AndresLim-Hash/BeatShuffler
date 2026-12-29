@@ -1,0 +1,24 @@
+﻿# Genera el instalador de macOS (pkg) con build_mac.sh en un Mac de GitHub y lo deja como artefacto descargable.
+# Solo se lanza a mano: Actions > este flujo > Run workflow.
+name: macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar y empaquetar
+        run: |
+          chmod +x build_mac.sh
+          ./build_mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador-macos
+          path: dist/*
